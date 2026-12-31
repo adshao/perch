@@ -4,9 +4,13 @@
 
 [getperch.org](https://getperch.org) · [Guide](https://getperch.org/docs/) · [Skill for agents](skills/perch/SKILL.md)
 
-AI writes the code and the proof, and you read the rule. Contracts are written in Rattle, a general language like Rust that Anthropic made for x86 programs. Perch compiles it to EVM bytecode and proves rules about that bytecode. It does the same for existing Solidity contracts.
+Perch is a Rust-like language for smart contracts, and a prover for rules about them. You set the rules, and AI writes the code and the proofs. It has these goals:
 
-Tests cover the calls that somebody thought of. With Perch you write the rules that a contract must keep, such as “nobody else can lower your deposit”, and prove that its bytecode keeps them whoever calls it, with whatever input, in whatever state. Two independent kernels check the proof. They read the bytecode, so neither the source nor the compiler has to be trusted.
+- **Correctness**: a rule is proved of the EVM bytecode that runs on the chain, for every caller, every input and every state that it covers. Each proof says what it assumes.
+- **Little to trust**: two independent kernels check each proof. The compiler, the scripts that search for proofs and the AI that writes them can all be wrong without a false rule passing.
+- **For any contract**: new ones are written in Rattle, a language like Rust. For those in Solidity, also when they are on the chain already, the bytecode is enough.
+
+We built Perch because AI writes more and more code, faster than people can read it, while contracts hold money and are hard to change once they are deployed. Tests cover the calls that somebody thought of. A rule such as “nobody else can lower your deposit” is short enough for a person to read, and a machine can check its proof. Such proofs used to take experts a long time. Now AI can write them.
 
 > [!WARNING]
 > This is a research prototype without a security audit. Don't use it as the only protection for funds.
