@@ -35,6 +35,7 @@ MISTAKES = [
         MANY + "    let mut n = 0;\n    {\n        let mut loud = Items::new(1);\n        loud.push(Loud { at: &mut n });\n    }\n",
         "do something when they are dropped",
     ),
+    ("a contract in the source, which nothing would check", "src/contract.rt", MANY, MANY.replace(" {", "\n    ensures { 1 ≡ 2 }\n{"), "`ensures` isn't checked by Perch"),
     ("lists of flags with `loose`", "perch.toml", 'name = "lists"\n', 'name = "lists"\nloose = true\n', "with `loose`"),
 ]
 

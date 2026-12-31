@@ -1,8 +1,10 @@
 # Perch
 
-**Formal verification for smart contracts: write down the rules, and prove that no call can break them.**
+**The language for the AI era, with formal proofs built in. For smart contracts.**
 
 [getperch.org](https://getperch.org) · [Guide](https://getperch.org/docs/) · [Skill for agents](skills/perch/SKILL.md)
+
+AI writes the code and the proof, and you read the rule. Contracts are written in Rattle, a language like Rust, and compile to EVM bytecode. Perch proves rules about existing Solidity contracts too.
 
 Tests cover the calls that somebody thought of. With Perch you write the rules that a contract must keep, such as “nobody else can lower your deposit”, and prove that its bytecode keeps them whoever calls it, with whatever input, in whatever state. Two independent kernels check the proof. They read the bytecode, so neither the source nor the compiler has to be trusted.
 

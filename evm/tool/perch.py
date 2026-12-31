@@ -189,8 +189,19 @@ def origin(project, better, rattle):
     return {"version": version.VERSION, "rattle": rattle, "plain": not better, "source": "0x" + source.hexdigest()}
 
 
+def no_contracts(project):
+    """Rattle's own contracts would look as if they were proved, but nothing here checks them. So refuse them."""
+    for path in sorted((project / "src").rglob("*.rt")):
+        # Without comments and strings, but with the same lines.
+        text = re.sub(r'//[^\n]*|/\*.*?\*/|"(?:\\.|[^"\\])*"', lambda m: "\n" * m[0].count("\n"), path.read_text(), flags=re.S)
+        if found := re.search(r"\b(requires|ensures|invariant)\b", text):
+            line = text[: found.start()].count("\n") + 1
+            raise Failure(f"{path.relative_to(project)}:{line}: `{found[0]}` isn't checked by Perch. Write the rule in proofs/src, where it is proved of the bytecode")
+
+
 def compile_project(project, better=True, certified=False):
     config = read(project)
+    no_contracts(project)
     data, codes = embedded(project, config)
     abi = bindings(project, config, codes)
     name = config["name"]

@@ -6,7 +6,7 @@ license: Apache-2.0
 
 # Perch
 
-Perch is formal verification for smart contracts: you write down the rules that a contract must keep, and prove that its EVM bytecode keeps them in every call. Two kernels check each proof, so nobody has to trust the compiler or the scripts. Paths here start at the root of Perch's repository.
+Perch is a language for smart contracts with formal proofs built in. You write the code and the proof, and people read the rule. It proves rules about Solidity contracts too. You write down the rules that a contract must keep, and prove that its EVM bytecode keeps them in every call. Two kernels check each proof, so nobody has to trust the compiler or the scripts. Paths here start at the root of Perch's repository.
 
 Choose by what you have:
 
