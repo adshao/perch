@@ -1,0 +1,46 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- Rules of a share vault, written without reference to any implementation.
+-- One virtual unit of assets and of shares keeps both divisors positive.
+from native.Nat use div-mul-le_self, lt-div-mul-add, mul-le-mul_right
+from std.Path use ap, transport
+from RattleGenerated.Prelude use inl, inr, ℕ, ◌+◌, ◌-◌, ◌*◌, ◌/◌, ◌≤◌, ◌<◌, ◌≡◌, ◌⊎◌
+
+abbrev pub cap : ℕ
+cap = 18446744073709551615
+
+abbrev pub quote : ℕ → ℕ → ℕ → ℕ
+quote n top bottom = n * (top + 1) / (bottom + 1)
+
+-- Rule 1. Assets per share after a call are at least those before it.
+abbrev pub Fair : ℕ → ℕ → ℕ → ℕ → Type 0
+Fair a s a' s' = (a + 1) * (s' + 1) ≤ (a' + 1) * (s + 1)
+
+-- Rule 2. The caller receives less than one unit under the exact quotient.
+abbrev pub Tight : ℕ → ℕ → ℕ → ℕ → Type 0
+Tight n top bottom got = n * (top + 1) < (got + 1) * (bottom + 1)
+
+pub floor-below : (n t b : ℕ) → quote n t b * (b + 1) ≤ n * (t + 1)
+floor-below n t b = div-mul-le_self (n * (t + 1)) (b + 1)
+
+pub floor-tight : (n t b : ℕ) → Tight n t b (quote n t b)
+floor-tight n t b = omega (lt-div-mul-add {a = n * (t + 1)} {b = b + 1} omega)
+
+pub deposit-fair : (a s n m : ℕ) → m * (a + 1) ≤ n * (s + 1) → Fair a s (a + n) (s + m)
+deposit-fair a s n m h = omega
+
+-- Assets leaving the vault never exceed what it holds.
+pub redeem-funded : (a s n : ℕ) → n ≤ s → quote n a s ≤ a
+redeem-funded a s n h =
+  let cases : (quote n a s ≤ a) ⊎ (a + 1 ≤ quote n a s) = omega in
+  elim cases [ inl ok ↦ ok
+    | inr big ↦ absurd (omega (floor-below n a s, mul-le-mul_right (a + 1) h, mul-le-mul_right (s + 1) big)) ]
+
+redeem-sums : (d p e n : ℕ) → p * (e + n + 1) ≤ n * (d + p + 1) → Fair (d + p) (e + n) d e
+redeem-sums d p e n h = omega
+
+pub redeem-fair : (a s n p : ℕ) → n ≤ s → p ≤ a → p * (s + 1) ≤ n * (a + 1) → Fair a s (a - p) (s - n)
+redeem-fair a s n p hn hp h =
+  let left : a - p + p ≡ a = omega in
+  let right : s - n + n ≡ s = omega in
+  let start : p * (s - n + n + 1) ≤ n * (a - p + p + 1) = omega (h, ap (λ x. p * (x + 1)) right, ap (λ x. n * (x + 1)) left) in
+  transport (λ i. Fair (left i) (right i) (a - p) (s - n)) (redeem-sums (a - p) p (s - n) n start)

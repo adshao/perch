@@ -1,0 +1,67 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- What the source semantics of the vaults share.
+pub data Arg : Type 0 where
+  reg num : ℕ → Arg
+
+abbrev cat : ℕ → ℕ → ℕ → ℕ
+cat width v rest = v + 256 ^ width * rest
+
+abbrev argSize : Arg → ℕ
+argSize (reg r) = 2
+argSize (num v) = 11
+abbrev argWire : Arg → ℕ → ℕ
+argWire (reg r) t = cat 1 0 (cat 1 r t)
+argWire (num v) t = cat 3 263681 (cat 8 v t)
+
+-- Comparison is the only operator without an overflow mode.
+abbrev modeSize : ℕ → ℕ
+modeSize op = isEq (compare op 23) 0 1
+
+-- Strict arithmetic. `bad` stands for a result out of range. It is `invalid` below, so a theorem about a
+-- flow also says that no operation in it overflows or divides by zero.
+abbrev strict : {A : Type 0} → A → ℕ → ℕ → ℕ → (ℕ → A) → A
+strict bad op x y f =
+  isEq (compare op 0) (isGt (compare (2 ^ 128) (x + y)) (f (x + y)) bad)
+  (isEq (compare op 1) (isGt (compare y x) bad (f (x - y)))
+  (isEq (compare op 2) (isGt (compare (2 ^ 128) (x * y)) (f (x * y)) bad)
+  (isEq (compare op 3) (isEq (compare y 0) bad (f (x / y)))
+  (isEq (compare op 23) (f (bitLT (compare x y))) bad))))
+
+abbrev argOf : Store → Arg → ℕ
+argOf regs (reg r) = regs r
+argOf regs (num v) = v
+
+-- One accepted condition for one function, as in Rules.
+abbrev pub Meets : Type 0 → Outcome → Store → Outcome → Type 0
+Meets ok good old o = (ok → o ≡ good) × ((ok → ⊥) → o ≡ undone old)
+
+gtWhen : (P : Outcome → Type 0) → (x y : ℕ) → (p q : Outcome) → y < x → P p → (o : Ordering) → Order x y o → P (isGt o p q)
+gtWhen P x y p q h hit lt k = absurd omega
+gtWhen P x y p q h hit eq k = absurd omega
+gtWhen P x y p q h hit gt k = hit
+pub fits : (P : Outcome → Type 0) → (x y : ℕ) → (p q : Outcome) → y < x → P p → P (isGt (compare x y) p q)
+fits P x y p q h hit = gtWhen P x y p q h hit (compare x y) (order x y)
+
+leWhen : (P : Outcome → Type 0) → (x y : ℕ) → (p q : Outcome) → x ≤ y → P q → (o : Ordering) → Order x y o → P (isGt o p q)
+leWhen P x y p q h hit lt k = hit
+leWhen P x y p q h hit eq k = hit
+leWhen P x y p q h hit gt k = absurd omega
+pub covers : (P : Outcome → Type 0) → (x y : ℕ) → (p q : Outcome) → x ≤ y → P q → P (isGt (compare x y) p q)
+covers P x y p q h hit = leWhen P x y p q h hit (compare x y) (order x y)
+
+posWhen : (P : Outcome → Type 0) → (y : ℕ) → (p q : Outcome) → 0 < y → P q → (o : Ordering) → Order y 0 o → P (isEq o p q)
+posWhen P y p q h hit lt k = absurd omega
+posWhen P y p q h hit eq k = absurd omega
+posWhen P y p q h hit gt k = hit
+pub positive : (P : Outcome → Type 0) → (y : ℕ) → (p q : Outcome) → 0 < y → P q → P (isEq (compare y 0) p q)
+positive P y p q h hit = posWhen P y p q h hit (compare y 0) (order y 0)
+
+pub smallProduct : (x y : ℕ) → x < 2 ^ 64 → y ≤ 2 ^ 64 → x * y < 2 ^ 128
+smallProduct x y hx hy =
+  let same : x ≤ x = omega in
+  let top : x * y ≤ x * 2 ^ 64 = mul-le-mul same hy in omega
+
+pub decide : {ok : Type 0} → {old : Store} → {good x y : Outcome} → ok ⊎ (ok → ⊥) →
+  Meets ok good old x → (ok → y ≡ good) → ((ok → ⊥) → y ≡ undone old) → y ≡ x
+decide (inl h) f g k = g h ∙ sym (f.0 h)
+decide (inr h) f g k = k h ∙ sym (f.1 h)

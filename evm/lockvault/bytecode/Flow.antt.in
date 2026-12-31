@@ -1,0 +1,184 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- Checked MIR over the vault's accessors. Register 0 borrows the vault, 1 is
+-- the caller, and 2 and 3 are the arguments. An address is one number here.
+pub data Flow : Type 0 where
+  accept : Flow
+  move : ℕ → Arg → Flow → Flow
+  calc : ℕ → ℕ → Arg → Arg → Flow → Flow
+  borrow : ℕ → Flow → Flow
+  same : ℕ → ℕ → ℕ → Flow → Flow
+  total : ℕ → ℕ → ℕ → Flow → Flow
+  held : ℕ → ℕ → ℕ → Flow → Flow
+  setTotal : ℕ → ℕ → ℕ → Arg → Flow → Flow
+  setHeld : ℕ → ℕ → ℕ → ℕ → Flow → Flow
+  leave : ℕ → ℕ → Flow → Flow
+  -- A request to the token, 1 to collect and 0 to pay out, and what comes after it.
+  ask : ℕ → ℕ → ℕ → ℕ → ℕ → Flow → Flow
+  -- The message to a borrower, with two numbers, and what comes after it.
+  inform : ℕ → ℕ → ℕ → ℕ → ℕ → Flow → Flow
+
+abbrev flowCount : Flow → ℕ
+flowCount accept = 2
+flowCount (move d a t) = suc (flowCount t)
+flowCount (calc op d a b t) = suc (flowCount t)
+flowCount (borrow d t) = suc (flowCount t)
+flowCount (same d x y t) = suc (flowCount t)
+flowCount (total s d b t) = suc (flowCount t)
+flowCount (held d b w t) = suc (flowCount t)
+flowCount (setTotal s d b x t) = suc (flowCount t)
+flowCount (setHeld d b w x t) = suc (flowCount t)
+flowCount (leave r v t) = suc (flowCount t)
+flowCount (ask k d b w x t) = suc (flowCount t)
+flowCount (inform d b w x y t) = suc (flowCount t)
+
+abbrev flowSize : Flow → ℕ
+flowSize accept = 16
+flowSize (move d a t) = 3 + argSize a + flowSize t
+flowSize (calc op d a b t) = 6 + modeSize op + argSize a + argSize b + flowSize t
+flowSize (borrow d t) = 8 + flowSize t
+flowSize (same d x y t) = 21 + flowSize t
+flowSize (total s d b t) = 19 + flowSize t
+flowSize (held d b w t) = 21 + flowSize t
+flowSize (setTotal s d b x t) = 19 + argSize x + flowSize t
+flowSize (setHeld d b w x t) = 23 + flowSize t
+flowSize (leave r v t) = 20 + flowSize t
+flowSize (ask k d b w x t) = 23 + flowSize t
+flowSize (inform d b w x y t) = 25 + flowSize t
+
+-- One of three things, by the slot that a number of the vault is in: 0, 1 or 4.
+abbrev pick : {A : Type 0} → ℕ → A → A → A → A
+pick s a b c = isEq (compare s 0) a (isEq (compare s 1) b c)
+
+-- A direct call names its callee by the callee's identifier.
+abbrev callWire : ℕ → ℕ → ℕ → ℕ → ℕ → ℕ
+callWire d callee n size rest = cat 1 4 (cat 1 d (cat 1 0 (cat 8 callee (cat 1 0 (cat 1 (n + 1) (cat 4 size rest))))))
+abbrev regWire : ℕ → ℕ → ℕ
+regWire r t = cat 1 0 (cat 1 r t)
+
+abbrev endWire : ℕ → ℕ
+endWire k = cat 1 0 (cat 1 k (cat 1 0 (cat 10 65793 (cat 2 13 (cat 1 k 1)))))
+abbrev flowWire : ℕ → Flow → ℕ
+flowWire k accept = endWire k
+flowWire k (ask out d b w x t) =
+  callWire d (isEq (compare out 0) @pay@ @pull@) 3 6 (regWire b (regWire w (regWire x (flowWire k t))))
+flowWire k (inform d b w x y t) =
+  callWire d @tell@ 4 8 (regWire b (regWire w (regWire x (regWire y (flowWire k t)))))
+flowWire k (move d a t) = cat 1 0 (cat 1 d (cat 1 0 (argWire a (flowWire k t))))
+flowWire k (calc op d a b t) =
+  cat 1 0 (cat 1 d (cat 1 2 (cat 1 op (cat (modeSize op) 0 (cat 2 1030 (argWire a (argWire b (flowWire k t))))))))
+flowWire k (borrow d t) = cat 1 0 (cat 1 d (cat 6 13035896846 (flowWire k t)))
+flowWire k (same d x y t) = callWire d @same@ 2 4 (regWire x (regWire y (flowWire k t)))
+flowWire k (total s d b t) = callWire d (pick s @assets@ @supply@ @lock@) 1 2 (regWire b (flowWire k t))
+flowWire k (held d b w t) = callWire d @held@ 2 4 (regWire b (regWire w (flowWire k t)))
+flowWire k (setTotal s d b x t) =
+  callWire d (pick s @set_assets@ @set_supply@ @set_lock@) 2 (2 + argSize x) (regWire b (argWire x (flowWire k t)))
+flowWire k (setHeld d b w x t) =
+  callWire d @set_held@ 3 6 (regWire b (regWire w (regWire x (flowWire k t))))
+flowWire k (leave r v t) = cat 2 8 (cat 1 r (cat 5 2818 (cat 12 (65805 + v * 2 ^ 24) (flowWire k t))))
+
+-- `head` is the signature and the local types, which Python alone reads.
+abbrev recordOf : ℕ → ℕ → ℕ → Flow → ℕ
+recordOf size head k f = cat size head (cat 1 (suc (flowCount f)) (cat 4 (flowSize f) (flowWire k f)))
+
+abbrev takes : ℕ → ℕ
+takes zero = 0
+takes (suc k) = 1
+-- A request by its kind in main.rt's log: 0 to pay out, 1 to collect, 2 to tell.
+abbrev pub wanted : ℕ → (self who n m : ℕ) → Store → Request
+wanted zero self who n m s = pay who n s
+wanted (suc zero) self who n m s = pull self who n s
+wanted (suc (suc k)) self who n m s = tell who n m
+
+-- The accessors read and write the words that Rules gives a meaning. `orig` is
+-- the storage before the call, to which a failure returns.
+abbrev pub answered : Store → Reply → Outcome → Outcome
+answered orig r o =
+  isEq (compare r.good 0) (isEq (compare (sized r) 0) (undone orig) (passed orig))
+    (isGt (compare 32 (sized r)) (undone orig) (isEq (compare r.word 1) o (undone orig)))
+abbrev pub eval : Call → Store → Flow → Store → Store → Outcome
+eval c orig accept db regs = delivered db 1
+eval c orig (move d a t) db regs = eval c orig t db (set regs d (argOf regs a))
+eval c orig (calc op d a b t) db regs = strict invalid op (argOf regs a) (argOf regs b) (λ v. eval c orig t db (set regs d v))
+eval c orig (borrow d t) db regs = eval c orig t db (set regs d 0)
+eval c orig (same d x y t) db regs = eval c orig t db (set regs d (bitEQ (compare (regs x) (regs y))))
+eval c orig (total s d b t) db regs = eval c orig t db (set regs d (db s))
+eval c orig (held d b w t) db regs = eval c orig t db (set regs d (db (slot c (regs w))))
+eval c orig (setTotal s d b x t) db regs = eval c orig t (set db s (argOf regs x)) (set regs d 0)
+eval c orig (setHeld d b w x t) db regs = eval c orig t (set db (slot c (regs w)) (regs x)) (set regs d 0)
+eval c orig (leave r v t) db regs =
+  isEq (compare (regs r) 0) (eval c orig t db regs) (isEq (compare v 0) (undone orig) (delivered db 1))
+eval c orig (ask k d b w x t) db regs =
+  asked (wanted (takes k) c.self (regs w) (regs x) 0 db) db (λ r now. answered orig r (eval c orig t now (set regs d 0)))
+eval c orig (inform d b w x y t) db regs =
+  asked (wanted 2 c.self (regs w) (regs x) (regs y) db) db (λ r now. answered orig r (eval c orig t now (set regs d 0)))
+
+abbrev pub source : Flow → Call → Store → Outcome
+source f c db = eval c db f db (set (set (set (λ k. 0) 1 c.caller) 2 c.arg) 3 c.other)
+
+-- What a reply does to the rest of a function.
+answeredWhen : (o1 o2 o3 o4 : Ordering) → (old : Store) → (r : Reply) → (ok : Type 0) → (new : Store) → (o : Outcome) →
+  Order r.good 0 o1 → Order (sized r) 0 o2 → Order 32 (sized r) o3 → Order r.word 1 o4 → (Good r → Meets ok (delivered new 1) old o) →
+  Settled old r ok new (isEq o1 (isEq o2 (undone old) (passed old)) (isGt o3 (undone old) (isEq o4 o (undone old))))
+answeredWhen lt o2 o3 o4 old r ok new o h1 h2 h3 h4 f = absurd omega
+answeredWhen eq lt o3 o4 old r ok new o h1 h2 h3 h4 f = absurd omega
+answeredWhen eq eq o3 o4 old r ok new o h1 h2 h3 h4 f = ((λ g z. refl), (λ g z. absurd omega), (λ g k. absurd (omega (g, h1))), (λ g n. absurd omega))
+answeredWhen eq gt o3 o4 old r ok new o h1 h2 h3 h4 f = ((λ g z. absurd omega), (λ g z. refl), (λ g k. absurd (omega (g, h1))), (λ g n. absurd omega))
+answeredWhen gt o2 gt o4 old r ok new o h1 h2 h3 h4 f = ((λ g z. absurd omega), (λ g z. absurd omega), (λ g k. absurd (omega (g, h3))), (λ g n. refl))
+answeredWhen gt o2 lt lt old r ok new o h1 h2 h3 h4 f = ((λ g z. absurd omega), (λ g z. absurd omega), (λ g k. absurd (omega (g, h4))), (λ g n. refl))
+answeredWhen gt o2 lt gt old r ok new o h1 h2 h3 h4 f = ((λ g z. absurd omega), (λ g z. absurd omega), (λ g k. absurd (omega (g, h4))), (λ g n. refl))
+answeredWhen gt o2 eq lt old r ok new o h1 h2 h3 h4 f = ((λ g z. absurd omega), (λ g z. absurd omega), (λ g k. absurd (omega (g, h4))), (λ g n. refl))
+answeredWhen gt o2 eq gt old r ok new o h1 h2 h3 h4 f = ((λ g z. absurd omega), (λ g z. absurd omega), (λ g k. absurd (omega (g, h4))), (λ g n. refl))
+answeredWhen gt o2 lt eq old r ok new o h1 h2 h3 h4 f =
+  let good : Good r = (omega, omega, h4) in
+  ((λ g z. absurd omega), (λ g z. absurd omega), (λ g k. (f good).0 k), (λ g n. (f good).1 (n good)))
+answeredWhen gt o2 eq eq old r ok new o h1 h2 h3 h4 f =
+  let good : Good r = (omega, omega, h4) in
+  ((λ g z. absurd omega), (λ g z. absurd omega), (λ g k. (f good).0 k), (λ g n. (f good).1 (n good)))
+pub answers : (old : Store) → (r : Reply) → (ok : Type 0) → (new : Store) → (o : Outcome) → (Good r → Meets ok (delivered new 1) old o) →
+  Settled old r ok new (answered old r o)
+answers old r ok new o f =
+  answeredWhen (compare r.good 0) (compare (sized r) 0) (compare 32 (sized r)) (compare r.word 1) old r ok new o
+    (order r.good 0) (order (sized r) 0) (order 32 (sized r)) (order r.word 1) f
+
+-- What the checked source has to do: ask if `ok` holds, and fail otherwise.
+abbrev pub Begins : (ok : Type 0) → Store → Request → Store → (Reply → Store → Outcome → Type 0) → Outcome → Type 0
+Begins ok old q here end o = (ok → Asking o q here end) × ((ok → ⊥) → o ≡ undone old)
+
+goodWhen : (o1 o3 o4 : Ordering) → (old : Store) → (r : Reply) → (o : Outcome) →
+  Order r.good 0 o1 → Order 32 (sized r) o3 → Order r.word 1 o4 → Good r →
+  isEq o1 (isEq (compare (sized r) 0) (undone old) (passed old)) (isGt o3 (undone old) (isEq o4 o (undone old))) ≡ o
+goodWhen lt o3 o4 old r o h1 h3 h4 good = absurd omega
+goodWhen eq o3 o4 old r o h1 h3 h4 good = absurd (omega (good, h1))
+goodWhen gt gt o4 old r o h1 h3 h4 good = absurd (omega (good, h3))
+goodWhen gt lt lt old r o h1 h3 h4 good = absurd (omega (good, h4))
+goodWhen gt lt gt old r o h1 h3 h4 good = absurd (omega (good, h4))
+goodWhen gt eq lt old r o h1 h3 h4 good = absurd (omega (good, h4))
+goodWhen gt eq gt old r o h1 h3 h4 good = absurd (omega (good, h4))
+goodWhen gt lt eq old r o h1 h3 h4 good = refl
+goodWhen gt eq eq old r o h1 h3 h4 good = refl
+pub answered-good : (old : Store) → (r : Reply) → (o : Outcome) → Good r → answered old r o ≡ o
+answered-good old r o good =
+  goodWhen (compare r.good 0) (compare 32 (sized r)) (compare r.word 1) old r o (order r.good 0) (order 32 (sized r)) (order r.word 1) good
+badWhen : (o1 o2 o3 o4 : Ordering) → (old : Store) → (r : Reply) → (o p : Outcome) →
+  Order r.good 0 o1 → Order 32 (sized r) o3 → Order r.word 1 o4 → (Good r → ⊥) →
+  isEq o1 (isEq o2 (undone old) (passed old)) (isGt o3 (undone old) (isEq o4 o (undone old)))
+  ≡ isEq o1 (isEq o2 (undone old) (passed old)) (isGt o3 (undone old) (isEq o4 p (undone old)))
+badWhen lt o2 o3 o4 old r o p h1 h3 h4 bad = absurd omega
+badWhen eq o2 o3 o4 old r o p h1 h3 h4 bad = refl
+badWhen gt o2 gt o4 old r o p h1 h3 h4 bad = refl
+badWhen gt o2 lt lt old r o p h1 h3 h4 bad = refl
+badWhen gt o2 lt gt old r o p h1 h3 h4 bad = refl
+badWhen gt o2 eq lt old r o p h1 h3 h4 bad = refl
+badWhen gt o2 eq gt old r o p h1 h3 h4 bad = refl
+badWhen gt o2 lt eq old r o p h1 h3 h4 bad = absurd (bad (omega, omega, h4))
+badWhen gt o2 eq eq old r o p h1 h3 h4 bad = absurd (bad (omega, omega, h4))
+pub answered-bad : (old : Store) → (r : Reply) → (o p : Outcome) → (Good r → ⊥) → answered old r o ≡ answered old r p
+answered-bad old r o p bad =
+  badWhen (compare r.good 0) (compare (sized r) 0) (compare 32 (sized r)) (compare r.word 1) old r o p (order r.good 0) (order 32 (sized r)) (order r.word 1) bad
+pub proceeds : (old : Store) → (r : Reply) → (then : Outcome → Type 0) → (o : Outcome) → (Good r → then o) → Goes old r then (answered old r o)
+proceeds old r then o f =
+  let none_ : Settled old r ⊥ (λ k. 0) (answered old r (undone old)) = answers old r ⊥ (λ k. 0) (undone old) (λ g. ((λ k. absurd k), (λ n. refl))) in
+  ((λ g z. answered-bad old r o (undone old) (λ good. omega (good, g)) ∙ none_.0 g z),
+   (λ g z. answered-bad old r o (undone old) (λ good. omega (good, g)) ∙ none_.1 g z),
+   (λ good. subst then (sym (answered-good old r o good)) (f good)),
+   (λ g bad. answered-bad old r o (undone old) bad ∙ none_.3 g (λ good k. k)))

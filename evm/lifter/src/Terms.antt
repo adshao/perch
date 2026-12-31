@@ -1,0 +1,376 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- Words that depend on what isn't known yet: the call, the storage at its start, and hashes.
+from Prim.Native.Nat use ℕ, bit_or, bit_xor, suc, zero, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌%◌, ◌^◌, ◌<◌, ◌≤◌
+from lifter.Program use Result, nothing
+from lifter.World use Answer, Bytes, Call, Chain, Ending, Outside, Request, W, World, binary, fetch, over, unary, code_of
+from native.Bool use eqb, eqb-eq-true_iff, leb, leb-eq-true_iff, leb-eq-false_iff, ltb
+from native.Bits use bit_and-le_left, bit_or-div-two-pow, bit_xor-div-two-pow
+from native.Nat use div-eq_of_lt, div-le_self, mod-add-div, mod-lt, one-le-pow, pow-le-pow_right, pow-suc
+from std.Bool use Bool, cond, false, true
+from std.List use List, []
+from std.Option use Option, none, some
+from std.Path use ap, refl, ◌∙◌, ◌≡◌
+
+mutual
+  -- Where bytes come from that weren't written as words: the call, the contract's own code, the answer with
+  -- this number, or the code of that account at some time and after so many calls, as for `asked`.
+  pub data Source : Type 0 where
+    sent coded : Source
+    answered : ℕ → Source
+    theirs : Exp → ℕ → ℕ → Source
+  pub data Exp : Type 0 where
+    num : ℕ → Exp
+    -- 0 the caller, 1 the value sent, 2 this contract, 3 the size of the input, 4 that of the code.
+    atom : ℕ → Exp
+    -- 32 bytes of the input, from there on.
+    input : Exp → Exp
+    -- The same of the contract's own code.
+    code_at : Exp → Exp
+    -- What this key had in storage, or in transient storage, when the call began, or after so many
+    -- calls to other contracts.
+    held kept : ℕ → Exp → Exp
+    -- What such a call gave: its word, how many bytes, and 32 of these from there on.
+    got long : ℕ → Exp
+    reply : ℕ → ℕ → Exp
+    -- 32 bytes of answer 0 from there on. Where a run is followed from its middle, that is the memory it has there.
+    recalled : Exp → Exp
+    uno : ℕ → Exp → Exp
+    duo : ℕ → Exp → Exp → Exp
+    -- a + b or a * b, and what is left after division by m.
+    trio : ℕ → Exp → Exp → Exp → Exp
+    hashed : Data → Exp
+    asked : ℕ → Exp → ℕ → ℕ → Exp
+    -- What the function with this number gives, which has a proof of its own.
+    named : ℕ → Exp → Exp
+  -- Bytes: so many, which are this number, and then the others.
+  pub data Data : Type 0 where
+    empty : Data
+    part : ℕ → Exp → Data → Data
+    -- Those of a source from there on, and how many.
+    slice : Source → Exp → Exp → Data → Data
+    -- Zeros behind so many bytes, up to a multiple of 32.
+    fill : Exp → Data → Data
+
+abbrev pub both : {P Q R : Type 0} → (P → Q → R) → Option P → Option Q → Option R
+both f (some p) (some q) = some (f p q)
+both f _ _ = none
+
+abbrev from_test : {P : Type 0} → (t : Bool) → (t ≡ true → P) → Option P
+from_test true f = some (f refl)
+from_test false f = none
+
+abbrev pub alike : (a b : ℕ) → Option (a ≡ b)
+alike a b = from_test (eqb a b) (eqb-eq-true_iff a b).0
+
+-- Whether two terms are written alike, with a proof if they are.
+abbrev mutual
+  pub alike_source : (r s : Source) → Option (r ≡ s)
+  alike_source sent sent = some refl
+  alike_source coded coded = some refl
+  alike_source (answered i) (answered j) = both (λ p (q : Unit {0}). ap answered p) (alike i j) (some tt)
+  alike_source (theirs a k u) (theirs b m v) = both (λ q r. λ i. theirs (q i) (r.0 i) (r.1 i)) (same a b) (both {R = (k ≡ m) × (u ≡ v)} (λ r s. (r, s)) (alike k m) (alike u v))
+  alike_source _ _ = none
+  pub same : (a b : Exp) → Option (a ≡ b)
+  same (num a) (num b) = both (λ p (q : Unit {0}). ap num p) (alike a b) (some tt)
+  same (atom a) (atom b) = both (λ p (q : Unit {0}). ap atom p) (alike a b) (some tt)
+  same (input a) (input b) = both (λ p (q : Unit {0}). ap input p) (same a b) (some tt)
+  same (code_at a) (code_at b) = both (λ p (q : Unit {0}). ap code_at p) (same a b) (some tt)
+  same (recalled a) (recalled b) = both (λ p (q : Unit {0}). ap recalled p) (same a b) (some tt)
+  same (held k a) (held m b) = both (λ q r. λ i. held (q i) (r i)) (alike k m) (same a b)
+  same (kept k a) (kept m b) = both (λ q r. λ i. kept (q i) (r i)) (alike k m) (same a b)
+  same (got a) (got b) = both (λ p (q : Unit {0}). ap got p) (alike a b) (some tt)
+  same (long a) (long b) = both (λ p (q : Unit {0}). ap long p) (alike a b) (some tt)
+  same (reply k a) (reply m b) = both (λ q r. λ i. reply (q i) (r i)) (alike k m) (alike a b)
+  same (uno o a) (uno p b) = both (λ q r. λ i. uno (q i) (r i)) (alike o p) (same a b)
+  same (duo o a b) (duo p x y) = both (λ q r. λ i. duo (q i) (r.0 i) (r.1 i)) (alike o p) (both {R = (a ≡ x) × (b ≡ y)} (λ r s. (r, s)) (same a x) (same b y))
+  same (trio o a b m) (trio p x y n) = both (λ q r. λ i. trio (q i) (r.0 i) (r.1.0 i) (r.1.1 i)) (alike o p)
+    (both {R = (a ≡ x) × ((b ≡ y) × (m ≡ n))} (λ r s. (r, s)) (same a x) (both {R = (b ≡ y) × (m ≡ n)} (λ r s. (r, s)) (same b y) (same m n)))
+  same (hashed a) (hashed b) = both (λ p (q : Unit {0}). ap hashed p) (same_data a b) (some tt)
+  same (asked o a k u) (asked p b m v) = both (λ q r. λ i. asked (q i) (r.0 i) (r.1.0 i) (r.1.1 i)) (alike o p)
+    (both {R = (a ≡ b) × ((k ≡ m) × (u ≡ v))} (λ r s. (r, s)) (same a b) (both {R = (k ≡ m) × (u ≡ v)} (λ r s. (r, s)) (alike k m) (alike u v)))
+  same (named k a) (named l b) = both (λ q r. λ i. named (q i) (r i)) (alike k l) (same a b)
+  same _ _ = none
+  pub same_data : (d e : Data) → Option (d ≡ e)
+  same_data empty empty = some refl
+  same_data (part n a d) (part m b e) = both (λ q r. λ i. part (q i) (r.0 i) (r.1 i)) (alike n m) (both {R = (a ≡ b) × (d ≡ e)} (λ r s. (r, s)) (same a b) (same_data d e))
+  same_data (slice r a n d) (slice s b m e) = both (λ q r. λ i. slice (q i) (r.0 i) (r.1.0 i) (r.1.1 i)) (alike_source r s)
+    (both {R = (a ≡ b) × ((n ≡ m) × (d ≡ e))} (λ r s. (r, s)) (same a b) (both {R = (n ≡ m) × (d ≡ e)} (λ r s. (r, s)) (same n m) (same_data d e)))
+  same_data (fill n d) (fill m e) = both (λ q r. λ i. fill (q i) (r i)) (same n m) (same_data d e)
+  same_data _ _ = none
+
+-- What a call meets: `answers` is what it gets from each call that it makes, in this order.
+-- `names` has functions for `named`.
+--
+-- The rest is for runs in which some stretches have a proof of their own. `loose` is whether a run may also not end, or
+-- undo everything, without a word about that. `fates` is what becomes of the stretches, by their numbers.
+pub record Scene (Rest : Type 0) : Type 0 where
+  pub outside : Outside Rest
+  pub call : Call
+  pub first : Chain Rest
+  -- How often anything was asked before.
+  pub since : ℕ
+  pub answers : ℕ → Answer Rest
+  pub names : ℕ → ℕ → ℕ
+  pub loose : Bool
+  pub fates : ℕ → List ℕ → World Rest → Result (World Rest) (Ending Rest)
+
+-- A whole run.
+abbrev pub plainly : {Rest : Type 0} → Outside Rest → Call → Chain Rest → (ℕ → Answer Rest) → (ℕ → ℕ → ℕ) → Scene Rest
+plainly O C c f names = record { outside = O; call = C; first = c; since = 0; answers = f; names = names; loose = false; fates = λ _ _ _. nothing }
+
+-- The chain at the start, or right after that answer.
+abbrev pub chain_at : {Rest : Type 0} → Scene Rest → ℕ → Chain Rest
+chain_at G zero = G.first
+chain_at G (suc i) = (G.answers i).chain
+
+-- What has to be true of it: words are below 2^256, and nobody sends 4 GiB.
+pub record Fair {Rest : Type 0} (G : Scene Rest) : Type 0 where
+  pub caller : G.call.caller < 2 ^ 160
+  pub value : G.call.value < W
+  pub self : G.call.self < 2 ^ 160
+  pub size : G.call.size < 2 ^ 32
+  pub code_size : G.call.code_size < W
+  pub inputs : (i : ℕ) → G.call.input i < 256
+  pub codes : (i : ℕ) → G.call.code i < 256
+  pub storage : (k i : ℕ) → (chain_at G k).storage i < W
+  pub transient : (k i : ℕ) → (chain_at G k).transient i < W
+  pub hash : (n x : ℕ) → G.outside.hash n x < W
+  pub asks : (o a k i : ℕ) → G.outside.asks o a k (chain_at G i).rest < W
+  pub named : (k x : ℕ) → G.names k x < W
+  pub results : (i : ℕ) → (G.answers i).result < W
+  pub sizes : (i : ℕ) → (G.answers i).size < 2 ^ 32
+  pub replies : (i j : ℕ) → (G.answers i).bytes j < 256
+  pub writes : G.call.reads ≡ false
+  -- STATICCALL changes nothing.
+  pub static : (r : Request) → (c : Chain Rest) → r.kind ≡ 250 → (G.outside.calls r c).chain ≡ c
+
+-- The next multiple of 32, and how far it is.
+abbrev pub up : ℕ → ℕ
+up n = (n + 31) / 32 * 32
+abbrev pub gap : ℕ → ℕ
+gap n = up n - n
+
+mod _ {Rest : Type 0} (G : Scene Rest) where
+  abbrev pub atoms : ℕ → ℕ
+  atoms zero = G.call.caller
+  atoms (suc zero) = G.call.value
+  atoms (suc (suc zero)) = G.call.self
+  atoms (suc (suc (suc zero))) = G.call.size
+  atoms _ = G.call.code_size
+
+  -- The number that a term stands for. `total` puts its bytes behind those of `acc`, and `width` counts them.
+  abbrev mutual
+    pub bytes_from : Source → Bytes
+    bytes_from sent = G.call.input
+    bytes_from coded = G.call.code
+    bytes_from (answered i) = (G.answers i).bytes
+    bytes_from (theirs a k i) = code_of G.outside (eval a) (k + G.since) (chain_at G i).rest
+    pub eval : Exp → ℕ
+    eval (num n) = n % W
+    eval (atom i) = atoms i
+    eval (input a) = fetch 32 G.call.input (eval a)
+    eval (code_at a) = fetch 32 G.call.code (eval a)
+    eval (recalled a) = fetch 32 (G.answers 0).bytes (eval a)
+    eval (held k a) = (chain_at G k).storage (eval a)
+    eval (kept k a) = (chain_at G k).transient (eval a)
+    eval (got i) = (G.answers i).result
+    eval (long i) = (G.answers i).size
+    eval (reply i a) = fetch 32 (G.answers i).bytes a
+    eval (uno o a) = unary o (eval a)
+    eval (duo o a b) = binary o (eval a) (eval b)
+    eval (trio o x y m) = over (eval m) (cond (eqb o 8) (eval x + eval y) (eval x * eval y))
+    eval (hashed d) = G.outside.hash (width d) (total d 0)
+    eval (asked o a k i) = G.outside.asks o (eval a) (k + G.since) (chain_at G i).rest
+    eval (named k a) = G.names k (eval a)
+    pub total : Data → ℕ → ℕ
+    total empty acc = acc
+    total (part n a d) acc = total d (acc * 256 ^ n + eval a)
+    total (slice r a n d) acc = total d (acc * 256 ^ eval n + fetch (eval n) (bytes_from r) (eval a))
+    total (fill n d) acc = total d (acc * 256 ^ gap (eval n))
+    pub width : Data → ℕ
+    width empty = 0
+    width (part n a d) = n + width d
+    width (slice r a n d) = eval n + width d
+    width (fill n d) = gap (eval n) + width d
+
+-- Results are words.
+half : W ≡ 2 ^ 255 + 2 ^ 255
+half = refl
+
+small-cond : (t : Bool) → {x y : ℕ} → x < W → y < W → cond t x y < W
+small-cond true h k = h
+small-cond false h k = k
+
+mod-small : (x : ℕ) → x % W < W
+mod-small x = mod-lt x omega
+
+over-small : (m x : ℕ) → m < W → over m x < W
+over-small m x h = go (eqb m 0) refl
+  where
+    go : (t : Bool) → eqb m 0 ≡ t → cond t 0 (x % m) < W
+    go true q = omega
+    go false q = omega (mod-lt x {m = m} (grind q), h)
+
+signed-small : (s : Bool) → (x : ℕ) → x < W → lifter.World.signed s x < W
+signed-small true x h = mod-small _
+signed-small false x h = h
+
+bit-small : (t : Bool) → lifter.World.bit t < W
+bit-small true = omega
+bit-small false = omega
+
+size-small : (x : ℕ) → x < W → lifter.World.size_of x < W
+size-small x h = go (lifter.World.below x) refl
+  where
+    go : (t : Bool) → leb (2 ^ 255) x ≡ t → cond t (W - x) x < W
+    go true q = omega (h, (leb-eq-true_iff (2 ^ 255) x).0 q)
+    go false q = h
+
+-- x to the y stays a word.
+power-small : (n x y : ℕ) → lifter.World.power n x y < W
+unfolding lifter.World.power
+power-small zero x y = omega
+power-small (suc n) x y = mod-small _
+
+pub or-small : (a b : ℕ) → a < W → b < W → bit_or a b < W
+or-small a b h k = small-by (bit_or a b) (bit_or-div-two-pow 256 a b ∙ cong2 (div-eq_of_lt h) (div-eq_of_lt k))
+  where
+    cong2 : {x y : ℕ} → x ≡ 0 → y ≡ 0 → bit_or x y ≡ 0
+    cong2 p q = (λ i. bit_or (p i) (q i)) ∙ refl
+    small-by : (x : ℕ) → x / 2 ^ 256 ≡ 0 → x < W
+    small-by x q = omega (q, mod-lt x {m = W} omega, mod-add-div x W)
+
+xor-small : (a b : ℕ) → a < W → b < W → bit_xor a b < W
+xor-small a b h k = small-by (bit_xor a b) (bit_xor-div-two-pow 256 a b ∙ cong2 (div-eq_of_lt h) (div-eq_of_lt k))
+  where
+    cong2 : {x y : ℕ} → x ≡ 0 → y ≡ 0 → bit_xor x y ≡ 0
+    cong2 p q = (λ i. bit_xor (p i) (q i)) ∙ refl
+    small-by : (x : ℕ) → x / 2 ^ 256 ≡ 0 → x < W
+    small-by x q = omega (q, mod-lt x {m = W} omega, mod-add-div x W)
+
+extend-small : (k x : ℕ) → x < W → lifter.World.extend k x < W
+extend-small k x h = go (leb 31 k) refl
+  where
+    z : ℕ
+    z = 2 ^ (8 * k + 7)
+    in_low : (t : Bool) → k < 31 → cond t (x % (2 * z) + (W - 2 * z)) (x % (2 * z)) < W
+    in_low t l =
+      let up : 2 ^ (8 * k + 7) ≤ 2 ^ 255 = pow-le-pow_right {n = 2} omega {i = 8 * k + 7} {j = 255} (omega l) in
+      let pos : 0 < 2 ^ (8 * k + 7) = one-le-pow (8 * k + 7) 2 omega in
+      let r : x % (2 * z) < 2 * z = mod-lt x (omega pos) in
+      small-cond t (omega (up, r, half)) (omega (up, r, half))
+    go : (t : Bool) → leb 31 k ≡ t → cond t x (cond (leb z (x % (2 * z))) (x % (2 * z) + (W - 2 * z)) (x % (2 * z))) < W
+    go true q = h
+    go false q = in_low _ ((leb-eq-false_iff 31 k).0 q)
+
+pub binary-small : (o a b : ℕ) → a < W → b < W → binary o a b < W
+unfolding binary
+binary-small o a b h k =
+  let quotient : (x y : ℕ) → x < W → x / y < W = λ x y l. omega (div-le_self x y, l) in
+  small-cond (leb o 11)
+    (small-cond (eqb o 1) (mod-small _) (small-cond (eqb o 2) (mod-small _) (small-cond (eqb o 3) (mod-small _) (small-cond (eqb o 4) (quotient a b h)
+    (small-cond (eqb o 5) (signed-small _ _ (quotient _ _ (size-small a h))) (small-cond (eqb o 6) (over-small b a k)
+    (small-cond (eqb o 7) (signed-small _ _ (over-small _ _ (size-small b k))) (small-cond (eqb o 10) (power-small 256 a b) (extend-small a b k)))))))))
+  (small-cond (leb o 22)
+    (small-cond (eqb o 16) (bit-small _) (small-cond (eqb o 17) (bit-small _) (small-cond (eqb o 18) (bit-small _)
+    (small-cond (eqb o 19) (bit-small _) (small-cond (eqb o 20) (bit-small _) (omega (bit_and-le_left a b, h)))))))
+    (small-cond (eqb o 23) (or-small a b h k) (small-cond (eqb o 24) (xor-small a b h k) (small-cond (eqb o 26) (small-cond (ltb a 32) (omega (mod-lt (b / 256 ^ (31 - a)) {m = 256} omega)) omega)
+    (small-cond (eqb o 27) (small-cond (ltb a 256) (mod-small _) omega) (small-cond (eqb o 28) (small-cond (ltb a 256) (quotient b _ k) omega)
+      (small-cond (ltb a 256) (small-cond (lifter.World.below b) omega (quotient b _ k)) (small-cond (lifter.World.below b) omega omega))))))))
+
+pub unary-small : (o a : ℕ) → a < W → unary o a < W
+unfolding unary
+unary-small o a h = small-cond (eqb o 21) (bit-small _) (small-cond (eqb o 25) omega (small-cond (eqb a 0) omega omega))
+
+pub fetch-small : (n : ℕ) → (m : Bytes) → (a : ℕ) → ((i : ℕ) → m i < 256) → fetch n m a < 256 ^ n
+unfolding fetch
+fetch-small zero m a h = omega
+fetch-small (suc n) m a h = omega (fetch-small n m a h, h (a + n), pow-suc 256 n)
+
+mod _ {Rest : Type 0} (G : Scene Rest) (fair : Fair G) where
+  atoms-small : (i : ℕ) → atoms G i < W
+  atoms-small zero = omega fair.caller
+  atoms-small (suc zero) = fair.value
+  atoms-small (suc (suc zero)) = omega fair.self
+  atoms-small (suc (suc (suc zero))) = omega (fair.size)
+  atoms-small (suc (suc (suc (suc i)))) = fair.code_size
+
+  pub eval-small : (x : Exp) → eval G x < W
+  eval-small (num n) = mod-small n
+  eval-small (atom i) = atoms-small i
+  eval-small (input a) = fetch-small 32 G.call.input _ fair.inputs
+  eval-small (code_at a) = fetch-small 32 G.call.code _ fair.codes
+  eval-small (recalled a) = fetch-small 32 _ _ (fair.replies 0)
+  eval-small (held k a) = fair.storage k _
+  eval-small (kept k a) = fair.transient k _
+  eval-small (got i) = fair.results i
+  eval-small (long i) = omega (fair.sizes i)
+  eval-small (reply i a) = fetch-small 32 _ a (fair.replies i)
+  eval-small (uno o a) = unary-small o _ (eval-small a)
+  eval-small (duo o a b) = binary-small o _ _ (eval-small a) (eval-small b)
+  eval-small (trio o x y m) = over-small _ _ (eval-small m)
+  eval-small (hashed d) = fair.hash _ _
+  eval-small (asked o a k i) = fair.asks _ _ _ _
+  eval-small (named k a) = fair.named k _
+
+-- That the chain holds words.
+pub record Words {Rest : Type 0} (c : Chain Rest) : Type 0 where
+  pub storage : (i : ℕ) → c.storage i < W
+  pub transient : (i : ℕ) → c.transient i < W
+
+-- What is assumed of the EVM around the contract and of the call.
+pub record Ordinary {Rest : Type 0} (O : Outside Rest) (C : Call) : Type 0 where
+  -- Addresses have 20 bytes.
+  pub caller : C.caller < 2 ^ 160
+  pub value : C.value < W
+  pub self : C.self < 2 ^ 160
+  -- Nobody sends or gives back 4 GiB.
+  pub size : C.size < 2 ^ 32
+  pub code_size : C.code_size < W
+  pub inputs : (i : ℕ) → C.input i < 256
+  pub codes : (i : ℕ) → C.code i < 256
+  pub writes : C.reads ≡ false
+  pub hash : (n x : ℕ) → O.hash n x < W
+  pub asks : (o a k : ℕ) → (r : Rest) → O.asks o a k r < W
+  pub results : (r : Request) → (c : Chain Rest) → (O.calls r c).result < W
+  pub sizes : (r : Request) → (c : Chain Rest) → (O.calls r c).size < 2 ^ 32
+  pub replies : (r : Request) → (c : Chain Rest) → (i : ℕ) → (O.calls r c).bytes i < 256
+  pub chains : (r : Request) → (c : Chain Rest) → Words c → Words (O.calls r c).chain
+  -- STATICCALL changes nothing.
+  pub static : (r : Request) → (c : Chain Rest) → r.kind ≡ 250 → (O.calls r c).chain ≡ c
+
+-- For a call that asks no more than one other contract.
+pub fair-once : {Rest : Type 0} → (O : Outside Rest) → (C : Call) → Ordinary O C → (c : Chain Rest) → Words c → (r : Request) →
+  Fair (plainly O C c (λ _. O.calls r c) (λ _ _. 0))
+fair-once O C o c w r = record {
+  caller = o.caller; value = o.value; self = o.self; size = o.size; code_size = o.code_size; inputs = o.inputs; codes = o.codes;
+  storage = stored; transient = passing; hash = o.hash; asks = λ op a k i. o.asks op a k _; named = λ _ _. omega;
+  results = λ _. o.results r c; sizes = λ _. o.sizes r c; replies = λ _. o.replies r c; writes = o.writes; static = o.static }
+  where
+    stored : (k i : ℕ) → (chain_at (plainly O C c (λ _. O.calls r c) (λ _ _. 0)) k).storage i < W
+    stored zero i = w.storage i
+    stored (suc k) i = (o.chains r c w).storage i
+    passing : (k i : ℕ) → (chain_at (plainly O C c (λ _. O.calls r c) (λ _ _. 0)) k).transient i < W
+    passing zero i = w.transient i
+    passing (suc k) i = (o.chains r c w).transient i
+
+-- A world that a contract may be in, for examples: its calls give nothing back and change nothing. The hash of `O0` takes inputs of
+-- 64 bytes far from those of 32 bytes, and of these, 0 far from others.
+abbrev pub quiet : (ℕ → ℕ → ℕ) → Outside Unit
+quiet h = record { hash = h; calls = λ r c. record { result = 0; size = 0; bytes = λ _. 0; chain = c }; asks = λ _ _ _ _. 0 }
+abbrev pub O0 : Outside Unit
+O0 = quiet (λ n x. cond (eqb n 64) (2 ^ 200) (cond (eqb x 0) (2 ^ 128) (2 ^ 160)))
+abbrev pub C0 : Call
+C0 = record { size = 0; input = λ _. 0; caller = 0; value = 0; self = 0; code_size = 5; code = λ _. 0; reads = false }
+
+hash0 : (n x : ℕ) → O0.hash n x < W
+hash0 n x = go (eqb n 64) (eqb x 0)
+  where
+    go : (t u : Bool) → cond t (2 ^ 200) (cond u (2 ^ 128) (2 ^ 160)) < W
+    go true u = omega
+    go false true = omega
+    go false false = omega
+
+pub ord0 : Ordinary O0 C0
+ord0 = record { caller = omega; value = omega; self = omega; size = omega; code_size = omega; inputs = λ i. omega; codes = λ i. omega; writes = refl;
+  hash = hash0; asks = λ o a k r. omega; results = λ r c. omega; sizes = λ r c. omega; replies = λ r c i. omega; chains = λ r c w. w; static = λ r c e. refl }

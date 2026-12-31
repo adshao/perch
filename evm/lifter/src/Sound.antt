@@ -1,0 +1,405 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- Bytecode does what the program that `lift` makes of it does.
+from Prim.Native.Nat use ℕ, suc, zero, ◌+◌, ◌≤◌, ◌<◌
+from lifter.Machine use
+    Code, Instructions, Kind, Shape, State, acts, at, copies, drops, ended, fit, jumps, jumps_if, kind_of, land, lands,
+    len, length_of, marks, nth, perform, put, pushes, read, run, silent, step, swaps, take, unknown, valued, counts
+from lifter.Program use
+    Block, Body, Instr, Item, Operand, Result, Table, Values, acting, after, also, back, beneath, body_of, continue,
+    dest, dup, enter, execute, guard, halted, if, jump, jumpi, leap, leave, lift, lit, maybe, nothing, only, op, play, pop, push, quit,
+    return, returned, split, start, stuck, swap, try, val, value, values, var, variables, with_new, word, counter
+from lifter.Stacks use each, each-append, empty-end, joined, len-append, len-each, nth_of, put_of, take_of
+from native.Bool use eqb, eqb-eq-true_iff, eqb-eq-false_iff, leb, leb-eq-true_iff, ltb, ltb-eq-true_iff
+from native.Nat use suc-add, zero-add
+from std.Bool use Bool, cond, false, true
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- What the code at `pc` is, instruction by instruction.
+abbrev pub kind : Instr → Kind
+kind (push n v) = pushes n
+kind (dup i) = copies i
+kind (swap i) = swaps i
+kind pop = drops
+kind jump = jumps
+kind jumpi = jumps_if
+kind dest = marks
+kind counter = counts
+kind (op o) = acts o
+
+abbrev pub width : Instr → ℕ
+width i = length_of (kind i)
+
+abbrev pub Pushed : Code → ℕ → Instr → Type 0
+Pushed c pc (push n v) = read c (suc pc) n ≡ v
+Pushed c pc _ = Unit {0}
+
+abbrev pub Holds : Code → ℕ → List Instr → Type 0
+Holds c pc [] = Unit {0}
+Holds c pc (i ∷ is) = (kind_of (read c pc 1) ≡ kind i) × Pushed c pc i × Holds c (pc + width i) is
+
+-- Where every block of the table is, and that jumps can land there.
+abbrev pub Right : Code → Table → Type 0
+Right c T = (l : ℕ) → (b : Block) → T l ≡ some b → Holds c l b.code × (0 < l → lands c l ≡ true)
+
+-- That no jump lands on the first three bytes.
+abbrev pub Closed : Code → Type 0
+Closed c = (x : ℕ) → x ≤ 2 → lands c x ≡ false
+
+-- The word that an item stands for, if the address to return to is `ra`.
+abbrev pub item : Values → ℕ → Item → ℕ
+item e ra (val x) = value e x
+item e ra back = ra
+
+each-val : (e : Values) → (ra : ℕ) → (d : Bool) → (s : List Item) → (xs : List Operand) → split d s ≡ some xs →
+  each (item e ra) s ≡ values e xs ++ beneath d ra
+each-val e ra true [] xs h = grind_qf
+each-val e ra false [] xs h = grind_qf h
+each-val e ra d (val x ∷ s) xs h = go (each-val e ra d s) (split d s) refl h
+  where
+    go : ((ys : List Operand) → split d s ≡ some ys → each (item e ra) s ≡ values e ys ++ beneath d ra) → (o : Option (List Operand)) → split d s ≡ o → also x o ≡ some xs → each (item e ra) (val x ∷ s) ≡ values e xs ++ beneath d ra
+    go ih none q k = grind_qf
+    go ih (some ys) q k = rw (ih ys q) (grind_qf k)
+each-val e ra true (back ∷ []) xs h = grind_qf h
+each-val e ra true (back ∷ y ∷ s) xs h = grind_qf
+each-val e ra false (back ∷ s) xs h = grind_qf
+
+-- Every variable on the stack has been made.
+abbrev pub Known : ℕ → Item → Type 0
+Known n (val (var i)) = i < n
+Known n _ = Unit {0}
+
+abbrev pub All : (Item → Type 0) → List Item → Type 0
+All P [] = Unit {0}
+All P (x ∷ s) = P x × All P s
+
+all-nth : (P : Item → Type 0) → (i : ℕ) → (s : List Item) → (x : Item) → All P s → nth i s ≡ some x → P x
+all-nth P i [] x a h = grind_qf
+all-nth P zero (y ∷ s) x a h = subst P (grind_qf h) a.0
+all-nth P (suc i) (y ∷ s) x a h = all-nth P i s x a.1 h
+
+all-put : (P : Item → Type 0) → (i : ℕ) → (s : List Item) → (x : Item) → All P s → P x → All P (put i x s)
+all-put P i [] x a h = tt
+all-put P zero (y ∷ s) x a h = (h, a.1)
+all-put P (suc i) (y ∷ s) x a h = (a.0, all-put P i s x a.1 h)
+
+all-take : (P : Item → Type 0) → (k : ℕ) → (s : List Item) → (p : List Item × List Item) → All P s → take k s ≡ some p → All P p.1
+all-take P zero s p a h = subst (All P) (grind_qf h) a
+all-take P (suc k) [] p a h = grind_qf h
+all-take P (suc k) (x ∷ s) p a h = go (λ t. all-take P k s t a.1) (take k s) refl h
+  where
+    go : ((t : List Item × List Item) → take k s ≡ some t → All P t.1) → (o : Option (List Item × List Item)) → take k s ≡ o → lifter.Machine.taken x o ≡ some p → All P p.1
+    go ih none q r = grind_qf
+    go ih (some t) q r = subst (All P) (grind_qf r) (ih t q)
+
+known-more : (n : ℕ) → (x : Item) → Known n x → Known (suc n) x
+known-more n (val (var i)) h = omega h
+known-more n (val (lit i)) h = tt
+known-more n back h = tt
+
+all-more : (n : ℕ) → (s : List Item) → All (Known n) s → All (Known (suc n)) s
+all-more n [] a = tt
+all-more n (x ∷ s) a = (known-more n x a.0, all-more n s a.1)
+
+new-here : (e : Values) → (n x : ℕ) → with_new e n x n ≡ x
+new-here e n x = rw ((eqb-eq-true_iff n n).1 refl) refl
+
+not-here : (e : Values) → (n x i : ℕ) → i < n → with_new e n x i ≡ e i
+not-here e n x i h = rw ((eqb-eq-false_iff i n).1 (λ q. absurd (omega (h, q)))) refl
+
+each-kept : (e : Values) → (n x ra : ℕ) → (s : List Item) → All (Known n) s →
+  each (item (with_new e n x) ra) s ≡ each (item e ra) s
+each-kept e n x ra [] a = refl
+each-kept e n x ra (val (var i) ∷ s) a = rw (not-here e n x i a.0, each-kept e n x ra s a.1) refl
+each-kept e n x ra (val (lit i) ∷ s) a = rw (each-kept e n x ra s a.1) refl
+each-kept e n x ra (back ∷ s) a = rw (each-kept e n x ra s a.1) refl
+
+-- At a block's start its variables are the words on the stack.
+abbrev shifted : Values → ℕ → Values
+shifted e k i = e (k + i)
+
+each-start : (e : Values) → (ra : ℕ) → (d : Bool) → (k : ℕ) → (xs : List ℕ) →
+  ((i : ℕ) → e (k + i) ≡ word xs i) → each (item e ra) (variables k (len xs) ++ beneath d back) ≡ xs ++ beneath d ra
+each-start e ra true k [] h = refl
+each-start e ra false k [] h = refl
+each-start e ra d k (x ∷ xs) h =
+  let first : e k ≡ x = ap e omega ∙ h zero in
+  rw (first, each-start e ra d (suc k) xs (λ i. ap e omega ∙ h (suc i))) refl
+
+all-start : (d : Bool) → (k n m : ℕ) → k + n ≤ m → All (Known m) (variables k n ++ beneath d back)
+all-start true k zero m h = (tt, tt)
+all-start false k zero m h = tt
+all-start d k (suc n) m h = (omega h, all-start d (suc k) n m (omega h))
+
+take-parts : (k : ℕ) → (s : List Item) → (p : List Item × List Item) → take k s ≡ some p → s ≡ p.0 ++ p.1
+take-parts zero s p h = grind_qf h
+take-parts (suc k) [] p h = grind_qf h
+take-parts (suc k) (x ∷ s) p h = go (take-parts k s) (take k s) refl h
+  where
+    go : ((t : List Item × List Item) → take k s ≡ some t → s ≡ t.0 ++ t.1) → (o : Option (List Item × List Item)) →
+      take k s ≡ o → lifter.Machine.taken x o ≡ some p → x ∷ s ≡ p.0 ++ p.1
+    go ih none q r = grind_qf
+    go ih (some t) q r = ap (λ u. x ∷ u) (ih t q) ∙ grind_qf r
+
+try-good : (P : Body → Type 0) → P stuck → {A : Type 0} → (o : Option A) → (f : A → Body) → ((x : A) → o ≡ some x → P (f x)) → P (try o f)
+try-good P z none f h = z
+try-good P z (some x) f h = h x refl
+
+if-good : (P : Body → Type 0) → P stuck → (t : Bool) → (b : Body) → (t ≡ true → P b) → P (if t b)
+if-good P z true b h = h refl
+if-good P z false b h = z
+
+cond-good : (P : Body → Type 0) → (t : Bool) → (a b : Body) → (t ≡ true → P a) → (t ≡ false → P b) → P (cond t a b)
+cond-good P true a b h k = h refl
+cond-good P false a b h k = k refl
+
+mod _ {V O : Type 0} (I : Instructions V O) (c : Code) (T : Table) (right : Right c T) where
+  abbrev pub Reaches : State V O → State V O → Type 0
+  Reaches s t = (m : ℕ) × (run I c m s ≡ t)
+
+  run-more : (m k : ℕ) → (s : State V O) → run I c (m + k) s ≡ run I c k (run I c m s)
+  run-more zero k s = ap (λ t. run I c t s) (zero-add k)
+  run-more (suc m) k s = ap (λ t. run I c t s) (suc-add m k) ∙ run-more m k (step I c s)
+
+  joins : {s t u : State V O} → Reaches s t → Reaches t u → Reaches s u
+  joins {s = s} (m, p) (k, q) = (m + k, run-more m k s ∙ ap (run I c k) p ∙ q)
+
+  -- What the bytecode has to do from a state on, if the program has this result.
+  abbrev pub Meets : ℕ → List ℕ → State V O → Result V O → Type 0
+  Meets ra rest s (returned xs v) = Reaches s (land c ra (xs ++ rest) v)
+  Meets ra rest s (halted o) = Reaches s (ended o)
+  Meets ra rest s nothing = Unit {0}
+
+  before : (ra : ℕ) → (rest : List ℕ) → {s t : State V O} → Reaches s t → (r : Result V O) → Meets ra rest t r → Meets ra rest s r
+  before ra rest p (returned xs v) h = joins p h
+  before ra rest p (halted o) h = joins p h
+  before ra rest p nothing h = tt
+
+  one : (ra : ℕ) → (rest : List ℕ) → {s t : State V O} → step I c s ≡ t → (r : Result V O) → Meets ra rest t r → Meets ra rest s r
+  one ra rest p = before ra rest (1, p)
+
+  does : (pc : ℕ) → (st : List ℕ) → (v : V) → (K : Kind) → (t : State V O) → kind_of (read c pc 1) ≡ K → perform I c K pc st v ≡ t →
+    step I c (at pc st v) ≡ t
+  does pc st v K t k h = rw k h
+
+  fits : (pc : ℕ) → (st : List ℕ) → (v : V) → len st ≤ 1024 → fit {V = V} {O = O} pc st v ≡ at pc st v
+  fits pc st v h = rw ((leb-eq-true_iff (len st) 1024).1 h) refl
+
+  landed : (l : ℕ) → (b : Block) → T l ≡ some b → 0 < l → (st : List ℕ) → (v : V) → land {V = V} {O = O} c l st v ≡ at l st v
+  landed l b t p st v = rw ((right l b t).1 p) refl
+
+  abbrev Good : (ℕ → List ℕ → V → Result V O) → Type 0
+  Good E = (l : ℕ) → (b : Block) → T l ≡ some b → (args : List ℕ) → (v : V) → (ra : ℕ) → (rest : List ℕ) → len rest + b.room ≤ 1024 →
+    Meets ra rest (at l ((args ++ beneath b.inside ra) ++ rest) v) (E l args v)
+
+  after-good : (k : ℕ) → (below : List ℕ) → (ra : ℕ) → (rest : List ℕ) → (t : State V O) → (r : Result V O) → (f : List ℕ → V → Result V O) →
+    Meets k below t r → ((xs : List ℕ) → (w : V) → Meets ra rest (land c k (xs ++ below) w) (f xs w)) → Meets ra rest t (after r f)
+  after-good k below ra rest t (returned xs w) f h g = before ra rest h (f xs w) (g xs w)
+  after-good k below ra rest t (halted o) f h g = h
+  after-good k below ra rest t nothing f h g = tt
+
+  regroup : (a x y r : List ℕ) → a ++ ((x ++ y) ++ r) ≡ ((a ++ x) ++ y) ++ r
+  regroup a x y r = sym (joined a (x ++ y) r) ∙ ap (λ t. t ++ r) (sym (joined a x y))
+
+  mod _ (E : ℕ → List ℕ → V → Result V O) (good : Good E) (room ra : ℕ) (rest : List ℕ) (bound : len rest + room ≤ 1024) where
+    abbrev full : Values → List Item → List ℕ
+    full e s = each (item e ra) s ++ rest
+
+    abbrev Fine : Values → ℕ → V → ℕ → List Item → Body → Type 0
+    Fine e n v pc s b = Meets ra rest (at pc (full e s) v) (play I E b e n v)
+
+    len-full : (e : Values) → (s : List Item) → len (full e s) ≡ len s + len rest
+    len-full e s = len-append (each (item e ra) s) rest ∙ ap (λ t. t + len rest) (len-each (item e ra) s)
+
+    continue-fine : (l : ℕ) → (s : List Item) → (e : Values) → (n : ℕ) → (v : V) → Fine e n v l s (continue I.shape T room l s)
+    continue-fine l s e n v = try-good (Fine e n v l s) tt (T l) _ λ b hb. cond-good (Fine e n v l s) b.function _ _ (λ _. tt) λ _.
+      if-good (Fine e n v l s) tt (leb b.room room) _ λ hr. try-good (Fine e n v l s) tt (split b.inside s) _ λ xs hx.
+      subst (λ t. Meets ra rest (at l (t ++ rest) v) (E l (values e xs) v)) (sym (each-val e ra b.inside s xs hx))
+        (good l b hb (values e xs) v ra rest (omega (bound, (leb-eq-true_iff b.room room).0 hr)))
+
+    -- The stack as the called function finds it, and as the block after the call does.
+    called : (e : Values) → (s xs t : List Item) → (args : List Operand) → (k : ℕ) → (d : Bool) → d ≡ true → s ≡ xs ++ (val (lit k) ∷ t) →
+      split false xs ≡ some args → (values e args ++ beneath d k) ++ full e t ≡ full e s
+    called e s xs t args k d hd hs ha =
+      rw (hd, hs, each-append (item e ra) xs (val (lit k) ∷ t), each-val e ra false xs args ha, empty-end (values e args))
+        (joined (values e args) (k ∷ []) (full e t) ∙ sym (joined (values e args) (k ∷ each (item e ra) t) rest))
+
+    resumed : (e : Values) → (t : List Item) → (kept : List Operand) → (d : Bool) → split d t ≡ some kept → (rs : List ℕ) →
+      ((rs ++ values e kept) ++ beneath d ra) ++ rest ≡ rs ++ full e t
+    resumed e t kept d h rs = rw (each-val e ra d t kept h) (sym (regroup rs (values e kept) (beneath d ra) rest))
+
+    enter-fine : (l : ℕ) → (b : Block) → T l ≡ some b → (s : List Item) → (p : List Item × List Item) → take b.words s ≡ some p →
+      (e : Values) → (n : ℕ) → (v : V) → Fine e n v l s (enter I.shape T room l b p)
+    enter-fine l b hb s (xs, []) hp e n v = tt
+    enter-fine l b hb s (xs, back ∷ t) hp e n v = tt
+    enter-fine l b hb s (xs, val (var i) ∷ t) hp e n v = tt
+    enter-fine l b hb s (xs, val (lit k) ∷ t) hp e n v =
+      let P : Body → Type 0 = Fine e n v l s in
+      try-good P tt (T k) _ λ b' hb'. try-good P tt (split false xs) _ λ args ha. try-good P tt (split b'.inside t) _ λ kept hk.
+      cond-good P b'.function _ _ (λ _. tt) λ _. if-good P tt b.inside _ λ hi. if-good P tt (ltb 0 k) _ λ h0.
+      if-good P tt (leb b'.room room) _ λ h1. if-good P tt (leb (len t + b.room) room) _ λ h2.
+      let low : len t + b.room ≤ room = (leb-eq-true_iff _ _).0 h2 in
+      after-good k (full e t) ra rest _ (E l (values e args) v) _
+        (subst (λ q. Meets k (full e t) (at l q v) (E l (values e args) v))
+          (called e s xs t args k b.inside hi (take-parts b.words s _ hp) ha)
+          (good l b hb (values e args) v k (full e t) (omega (len-full e t, low, bound))))
+        (λ rs w. rw (landed k b' hb' ((ltb-eq-true_iff 0 k).0 h0) (rs ++ full e t) w)
+          (subst (λ q. Meets ra rest (at k q w) (E k (rs ++ values e kept) w)) (resumed e t kept b'.inside hk rs)
+            (good k b' hb' (rs ++ values e kept) w ra rest (omega (bound, (leb-eq-true_iff _ _).0 h1)))))
+
+    only-good : (ra' : ℕ) → (rest' : List ℕ) → (t : State V O) → (r : Result V O) → Meets ra' rest' t r → Meets ra rest t (only r)
+    only-good ra' rest' t (returned xs w) h = tt
+    only-good ra' rest' t (halted o) h = h
+    only-good ra' rest' t nothing h = tt
+
+    -- An ending block finds its words on top, and all the rest is beneath.
+    quit-fine : (P : Body → Type 0) → P stuck → (l : ℕ) → (b : Block) → T l ≡ some b → (s : List Item) → (p : List Item × List Item) → take b.words s ≡ some p →
+      (e : Values) → (v : V) → (f : List Operand → Body) →
+      ((xs : List Operand) → Meets ra rest (at l (full e s) v) (only (E l (values e xs) v)) → P (f xs)) → P (quit I.shape T room b p f)
+    quit-fine P z l b hb s p hp e v f h = try-good P z (split false p.0) _ λ xs hx. cond-good P b.inside _ _ (λ _. z) λ hi.
+      if-good P z (leb (len p.1 + b.room) room) _ λ hr.
+      let same : (values e xs ++ beneath b.inside 0) ++ full e p.1 ≡ full e s =
+        rw (hi, take-parts b.words s p hp, each-append (item e ra) p.0 p.1, each-val e ra false p.0 xs hx, empty-end (values e xs))
+          (sym (joined (values e xs) (each (item e ra) p.1) rest)) in
+      h xs (only-good 0 (full e p.1) _ (E l (values e xs) v)
+        (subst (λ q. Meets 0 (full e p.1) (at l q v) (E l (values e xs) v)) same
+          (good l b hb (values e xs) v 0 (full e p.1) (omega (len-full e p.1, (leb-eq-true_iff _ _).0 hr, bound)))))
+
+    leap-fine : (pc : ℕ) → (x : Item) → (s : List Item) → (e : Values) → (n : ℕ) → (v : V) → kind_of (read c pc 1) ≡ jumps →
+      Fine e n v pc (x ∷ s) (leap I.shape T room x s)
+    leap-fine pc back s e n v k = try-good (Fine e n v pc (back ∷ s)) tt (split false s) return λ xs hx.
+      (1, does pc _ v jumps _ k (ap (λ t. land c ra (t ++ rest) v) (each-val e ra false s xs hx ∙ empty-end (values e xs))))
+    leap-fine pc (val (var i)) s e n v k = tt
+    leap-fine pc (val (lit l)) s e n v k = if-good (Fine e n v pc (val (lit l) ∷ s)) tt (ltb 0 l) _ λ hl.
+      try-good (Fine e n v pc (val (lit l) ∷ s)) tt (T l) _ λ b hb.
+      let there : step I c (at pc (l ∷ full e s) v) ≡ at l (full e s) v =
+        does pc _ v jumps _ k (landed l b hb ((ltb-eq-true_iff 0 l).0 hl) (full e s) v) in
+      cond-good (Fine e n v pc (val (lit l) ∷ s)) b.function _ _
+        (λ _. try-good (Fine e n v pc (val (lit l) ∷ s)) tt (take b.words s) _ λ p hp. one ra rest there _ (enter-fine l b hb s p hp e n v))
+        (λ _. cond-good (Fine e n v pc (val (lit l) ∷ s)) b.ending _ _
+          (λ _. try-good (Fine e n v pc (val (lit l) ∷ s)) tt (take b.words s) _ λ p hp.
+            quit-fine (Fine e n v pc (val (lit l) ∷ s)) tt l b hb s p hp e v (leave l) λ xs h. one ra rest there _ h)
+          (λ _. one ra rest there _ (continue-fine l s e n v)))
+
+    maybe-fine : (pc : ℕ) → (x y : Item) → (s : List Item) → (e : Values) → (n : ℕ) → (v : V) → (next : Body) → kind_of (read c pc 1) ≡ jumps_if →
+      Fine e n v (pc + 1) s next → Fine e n v pc (x ∷ y ∷ s) (maybe I.shape T room x y s next)
+    maybe-fine pc back y s e n v next k h = tt
+    maybe-fine pc (val (var i)) y s e n v next k h = tt
+    maybe-fine pc (val (lit l)) back s e n v next k h = tt
+    maybe-fine pc (val (lit l)) (val x) s e n v next k h =
+      let P : Body → Type 0 = Fine e n v pc (val (lit l) ∷ val x ∷ s) in
+      if-good P tt (ltb 0 l) _ λ h0. try-good P tt (T l) _ λ b hb. cond-good P b.function _ _ (λ _. tt) λ _.
+      let there : (t : Bool) → eqb (value e x) 0 ≡ t →
+          step I c (at pc (l ∷ value e x ∷ full e s) v) ≡ cond t (at (pc + 1) (full e s) v) (at l (full e s) v) =
+        λ t ht. does pc _ v jumps_if _ k (rw (ht, landed l b hb ((ltb-eq-true_iff 0 l).0 h0) (full e s) v) refl) in
+      cond-good P b.ending _ _
+        (λ _. try-good P tt (take b.words s) _ λ p hp. quit-fine P tt l b hb s p hp e v (λ xs. guard x l xs next) λ xs g.
+          choose (eqb (value e x) 0) there g)
+        (λ _. if-good P tt (leb b.room room) _ λ h1. try-good P tt (split b.inside s) _ λ xs hx.
+          choose (eqb (value e x) 0) there
+            (subst (λ t. Meets ra rest (at l (t ++ rest) v) (E l (values e xs) v)) (sym (each-val e ra b.inside s xs hx))
+              (good l b hb (values e xs) v ra rest (omega (bound, (leb-eq-true_iff _ _).0 h1)))))
+      where
+        choose : (t : Bool) → {r : Result V O} → ((u : Bool) → t ≡ u → step I c (at pc (l ∷ value e x ∷ full e s) v) ≡ cond u (at (pc + 1) (full e s) v) (at l (full e s) v)) →
+          Meets ra rest (at l (full e s) v) r → Meets ra rest (at pc (l ∷ value e x ∷ full e s) v) (cond t (play I E next e n v) r)
+        choose true there g = one ra rest (there true refl) _ h
+        choose false there g = one ra rest (there false refl) _ g
+
+    -- If the instruction isn't allowed, both end so.
+    allowed : (t : Bool) → {s : State V O} → {r : Result V O} → (t ≡ true → Meets ra rest s r) → (t ≡ false → step I c s ≡ ended I.breaks) → Meets ra rest s (cond t r (halted I.breaks))
+    allowed true h g = h refl
+    allowed false h g = (1, g refl)
+
+    acting-fine : (pc o : ℕ) → (z : Shape) → I.shape o ≡ z → (s : List Item) → (e : Values) → (n : ℕ) → (v : V) → (next : ℕ → List Item → Body) →
+      kind_of (read c pc 1) ≡ acts o → All (Known n) s →
+      ((m : ℕ) → (t : List Item) → (f : Values) → (w : V) → All (Known m) t → Fine f m w (pc + 1) t (next m t)) →
+      Fine e n v pc s (acting I.shape T room o z n s next)
+    acting-fine pc o unknown hz s e n v next k a h = tt
+    acting-fine pc o (valued j) hz s e n v next k a h =
+      let P : Body → Type 0 = Fine e n v pc s in
+      try-good P tt (take j s) _ λ p hp. try-good P tt (split false p.0) _ λ xs hx. if-good P tt (ltb (len p.1) room) _ λ hr.
+      let ws : List ℕ = values e xs in
+      let args : each (item e ra) p.0 ≡ ws = each-val e ra false p.0 xs hx ∙ empty-end ws in
+      let g : ℕ = I.gives o ws v in
+      let low : len (g ∷ full e p.1) ≤ 1024 = omega (len-full e p.1, (ltb-eq-true_iff _ _).0 hr, bound) in
+      let known : All (Known n) p.1 = all-take (Known n) j s p a hp in
+      let same : full (with_new e n g) (val (var n) ∷ p.1) ≡ g ∷ full e p.1 = rw (new-here e n g, each-kept e n g ra p.1 known) refl in
+      allowed (I.allows o ws v) (λ ok. one ra rest (does pc (full e s) v (acts o) _ k
+          (rw (hz, take_of (item e ra) rest j s p hp, args, ok, fits (pc + 1) (g ∷ full e p.1) (I.leaves o ws v) low, ← same) refl)) _
+        (h (suc n) (val (var n) ∷ p.1) (with_new e n g) (I.leaves o ws v) (omega, all-more n p.1 known)))
+        (λ no. does pc (full e s) v (acts o) _ k (rw (hz, take_of (item e ra) rest j s p hp, args, no) refl))
+    acting-fine pc o (silent j) hz s e n v next k a h =
+      let P : Body → Type 0 = Fine e n v pc s in
+      try-good P tt (take j s) _ λ p hp. try-good P tt (split false p.0) _ λ xs hx.
+      let args : each (item e ra) p.0 ≡ values e xs = each-val e ra false p.0 xs hx ∙ empty-end (values e xs) in
+      allowed (I.allows o (values e xs) v) (λ ok. one ra rest (does pc (full e s) v (acts o) _ k (rw (hz, take_of (item e ra) rest j s p hp, args, ok) refl)) _
+        (h n p.1 e (I.leaves o (values e xs) v) (all-take (Known n) j s p a hp)))
+        (λ no. does pc (full e s) v (acts o) _ k (rw (hz, take_of (item e ra) rest j s p hp, args, no) refl))
+    acting-fine pc o (Shape.final j) hz s e n v next k a h =
+      let P : Body → Type 0 = Fine e n v pc s in
+      try-good P tt (take j s) _ λ p hp. try-good P tt (split false p.0) _ λ xs hx.
+      let args : each (item e ra) p.0 ≡ values e xs = each-val e ra false p.0 xs hx ∙ empty-end (values e xs) in
+      allowed (I.allows o (values e xs) v) (λ ok. (1, does pc (full e s) v (acts o) _ k (rw (hz, take_of (item e ra) rest j s p hp, args, ok) refl)))
+        (λ no. does pc (full e s) v (acts o) _ k (rw (hz, take_of (item e ra) rest j s p hp, args, no) refl))
+
+    lift-fine : (is : List Instr) → (pc n : ℕ) → (s : List Item) → (e : Values) → (v : V) → Holds c pc is → All (Known n) s →
+      Fine e n v pc s (lift I.shape T room is pc n s)
+    lift-fine [] pc n s e v h a = continue-fine pc s e n v
+    lift-fine (push j x ∷ is) pc n s e v h a = if-good (Fine e n v pc s) tt (ltb (len s) room) _ λ hr.
+      one ra rest (does pc (full e s) v (pushes j) _ h.0
+          (rw h.1 (fits (pc + suc j) (x ∷ full e s) v (omega (len-full e s, (ltb-eq-true_iff _ _).0 hr, bound))))) _
+        (lift-fine is (pc + suc j) n (val (lit x) ∷ s) e v h.2 (tt, a))
+    lift-fine (dup i ∷ is) pc n s e v h a = if-good (Fine e n v pc s) tt (ltb (len s) room) _ λ hr.
+      try-good (Fine e n v pc s) tt (nth i s) _ λ x hx.
+      one ra rest (does pc (full e s) v (copies i) _ h.0
+          (rw (nth_of (item e ra) rest i s x hx)
+            (fits (pc + 1) (item e ra x ∷ full e s) v (omega (len-full e s, (ltb-eq-true_iff _ _).0 hr, bound))))) _
+        (lift-fine is (pc + 1) n (x ∷ s) e v h.2 (all-nth (Known n) i s x a hx, a))
+    lift-fine (swap i ∷ is) pc n [] e v h a = tt
+    lift-fine (swap i ∷ is) pc n (x ∷ s) e v h a = try-good (Fine e n v pc (x ∷ s)) tt (nth i s) _ λ y hy.
+      one ra rest (does pc (full e (x ∷ s)) v (swaps i) _ h.0
+          (rw (nth_of (item e ra) rest i s y hy, put_of (item e ra) rest i s x y hy) refl)) _
+        (lift-fine is (pc + 1) n (y ∷ put i x s) e v h.2 (all-nth (Known n) i s y a.1 hy, all-put (Known n) i s x a.1 a.0))
+    lift-fine (pop ∷ is) pc n [] e v h a = tt
+    lift-fine (pop ∷ is) pc n (x ∷ s) e v h a =
+      one ra rest (does pc (full e (x ∷ s)) v drops _ h.0 refl) _ (lift-fine is (pc + 1) n s e v h.2 a.1)
+    lift-fine (dest ∷ is) pc n s e v h a =
+      one ra rest (does pc (full e s) v marks _ h.0 refl) _ (lift-fine is (pc + 1) n s e v h.2 a)
+    lift-fine (counter ∷ is) pc n s e v h a = if-good (Fine e n v pc s) tt (ltb (len s) room) _ λ hr.
+      one ra rest (does pc (full e s) v counts _ h.0
+          (fits (pc + 1) (pc ∷ full e s) v (omega (len-full e s, (ltb-eq-true_iff _ _).0 hr, bound)))) _
+        (lift-fine is (pc + 1) n (val (lit pc) ∷ s) e v h.2 (tt, a))
+    lift-fine (jump ∷ is) pc n [] e v h a = tt
+    lift-fine (jump ∷ is) pc n (x ∷ s) e v h a = leap-fine pc x s e n v h.0
+    lift-fine (jumpi ∷ is) pc n [] e v h a = tt
+    lift-fine (jumpi ∷ is) pc n (x ∷ []) e v h a = tt
+    lift-fine (jumpi ∷ is) pc n (x ∷ y ∷ s) e v h a =
+      maybe-fine pc x y s e n v _ h.0 (lift-fine is (pc + 1) n s e v h.2 a.1.1)
+    lift-fine (op o ∷ is) pc n s e v h a =
+      acting-fine pc o (I.shape o) refl s e n v _ h.0 a (λ m t f w. lift-fine is (pc + 1) m t f w h.2)
+
+  execute-good : (fuel : ℕ) → Good (execute I T fuel)
+  execute-good zero l b hb args v ra rest h = tt
+  execute-good (suc fuel) l b hb args v ra rest h = rw hb (go (execute-good fuel) (eqb (len args) b.words) refl)
+    where
+      go : Good (execute I T fuel) → (t : Bool) → eqb (len args) b.words ≡ t →
+        Meets ra rest (at l ((args ++ beneath b.inside ra) ++ rest) v)
+          (cond t (play I (execute I T fuel) (body_of I T l b) (word args) b.words v) nothing)
+      go ih false q = tt
+      go ih true q =
+        let same : len args ≡ b.words = (eqb-eq-true_iff _ _).0 q in
+        subst (λ t. Meets ra rest (at l (t ++ rest) v) (play I (execute I T fuel) (body_of I T l b) (word args) b.words v))
+          (ap (λ t. each (item (word args) ra) (variables 0 t ++ beneath b.inside back)) (sym same)
+            ∙ each-start (word args) ra b.inside 0 args (λ i. ap (word args) (zero-add i)))
+          (lift-fine (execute I T fuel) ih b.room ra rest h b.code l b.words (start b) (word args) v
+            (right l b hb).0 (all-start b.inside 0 b.words b.words omega))
+
+-- If the program ends, then the bytecode ends in the same way.
+pub sound : {V O : Type 0} → (I : Instructions V O) → (c : Code) → (T : Table) → Right c T →
+  (b : Block) → T 0 ≡ some b → b.inside ≡ false → b.room ≤ 1024 →
+  (fuel : ℕ) → (v : V) → (o : O) → execute I T fuel 0 [] v ≡ halted o → (m : ℕ) × (run I c m (at 0 [] v) ≡ ended o)
+sound I c T right b hb hi hr fuel v o h =
+  let all : Meets I c T right 0 [] (at 0 (([] ++ beneath b.inside 0) ++ []) v) (execute I T fuel 0 [] v) =
+    execute-good I c T right fuel 0 b hb [] v 0 [] (omega hr) in
+  rw (hi, h) at all

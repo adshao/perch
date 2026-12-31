@@ -1,0 +1,315 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- What holders can rely on, whoever calls the token and however.
+--
+-- Balances and allowances are stored at hashes. That no two hashes are ever equal can't be assumed, as
+-- there are more texts than hashes. So each rule asks that those of the accounts at hand differ.
+from Prim.Native.Nat use ℕ, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌%◌, ◌^◌, ◌<◌, ◌≤◌
+from contract use code
+from lifter.Places use by_case
+from lifter.Machine use at, ended, run
+from lifter.Terms use Ordinary, Words, fetch-small
+from lifter.World use Answer, Call, Chain, Ending, Outside, W, begun, evm, gives_back, reverts, write
+from native.Nat use mod-lt
+from native.Bool use eqb, eqb-eq-false_iff, eqb-eq-true_iff, ltb, ltb-eq-false_iff, ltb-eq-true_iff
+from std.Bool use Bool, cond, false, not, true, ◌&&◌
+from std.List use List, [], ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+from package.proofs.Link use link
+from package.proofs.Model use Storage, Transfer, address_in, allowance, answers, balance, digest, fits, given, logged, moves, nonce, permit, selector, signer, spends, token, when, word
+
+abbrev pub In : ℕ → List ℕ → Type 0
+In x [] = ⊥
+In x (y ∷ ys) = (x ≡ y) ⊎ In x ys
+
+-- No number is twice in the list.
+abbrev pub Apart : List ℕ → Type 0
+Apart [] = Unit
+Apart (x ∷ xs) = (In x xs → ⊥) × Apart xs
+
+-- What is stored at these keys, added up.
+abbrev pub sum : List ℕ → Storage → ℕ
+sum [] s = 0
+sum (k ∷ ks) s = s k + sum ks s
+
+written-same : (s : Storage) → (k x : ℕ) → write s k x k ≡ x
+unfolding write
+written-same s k x = ap (λ t. cond t x (s k)) ((eqb-eq-true_iff k k).1 refl)
+
+written-other : (s : Storage) → (k x i : ℕ) → (i ≡ k → ⊥) → write s k x i ≡ s i
+unfolding write
+written-other s k x i h = ap (λ t. cond t x (s i)) ((eqb-eq-false_iff i k).1 h)
+
+sum-other : (ks : List ℕ) → (s : Storage) → (k x : ℕ) → (In k ks → ⊥) → sum ks (write s k x) ≡ sum ks s
+sum-other [] s k x h = refl
+sum-other (i ∷ ks) s k x h = λ j. written-other s k x i (λ q. h (inl (sym q))) j + sum-other ks s k x (λ q. h (inr q)) j
+
+sum-one : (ks : List ℕ) → Apart ks → (s : Storage) → (k x : ℕ) → In k ks → sum ks (write s k x) + s k ≡ sum ks s + x
+sum-one [] a s k x h = absurd h
+sum-one (i ∷ ks) a s k x (inl q) =
+  let e : write s k x i ≡ x = ap (write s k x) (sym q) ∙ written-same s k x in
+  let r : sum ks (write s k x) ≡ sum ks s = sum-other ks s k x (λ t. a.0 (subst (λ z. In z ks) q t)) in
+  let f : s k ≡ s i = ap s q in
+  omega (e, r, f)
+sum-one (i ∷ ks) a s k x (inr q) =
+  let e : write s k x i ≡ s i = written-other s k x i (λ t. a.0 (subst (λ z. In z ks) (sym t) q)) in
+  omega (e, sum-one ks (a.1) s k x q)
+
+mod _ {Rest : Type 0} where
+  -- That something is true of the chain after the call, unless all is undone.
+  abbrev pub After : (Chain Rest → Type 0) → Ending Rest → Type 0
+  After P (gives_back n x c) = P c
+  After P (reverts n x) = Unit
+
+  -- The same, in a form from which the ending can be told.
+  data Afterwards (P : Chain Rest → Type 0) : Ending Rest → Type 0 where
+    no : {n x : ℕ} → Afterwards P (reverts n x)
+    yes : {n x : ℕ} → {d : Chain Rest} → P d → Afterwards P (gives_back n x d)
+
+  plainly : (P : Chain Rest → Type 0) → (e : Ending Rest) → Afterwards P e → After P e
+  plainly P _ no = tt
+  plainly P _ (yes k) = k
+
+  again : (P : Chain Rest → Type 0) → (e : Ending Rest) → After P e → Afterwards P e
+  again P (gives_back n x d) k = yes k
+  again P (reverts n x) k = no
+
+  if-so : (P : Chain Rest → Type 0) → (t : Bool) → (a b : Ending Rest) → (t ≡ true → After P a) → (t ≡ false → After P b) → After P (cond t a b)
+  if-so P true a b f g = f refl
+  if-so P false a b f g = g refl
+
+mod _ {Rest : Type 0} (O : Outside Rest) (C : Call) where
+  abbrev pub balances : List ℕ → List ℕ
+  balances [] = []
+  balances (h ∷ hs) = balance O C h ∷ balances hs
+
+  -- The two accounts that the call names, and what else than balances it can write to.
+  abbrev one : ℕ
+  one = word O C 4
+  abbrev two : ℕ
+  two = word O C 36
+  abbrev pub others : List ℕ
+  others = allowance O C C.caller one ∷ allowance O C one C.caller ∷ allowance O C one two ∷ nonce O C one ∷ []
+
+  -- What is asked of the accounts at hand: no two of them share a place, nor do they with the supply at 0,
+  -- or with the allowances and the nonce that this call can change.
+  pub record Separate (holders : List ℕ) : Type 0 where
+    pub apart : Apart (0 ∷ balances holders)
+    pub free : (k : ℕ) → In k others → In k (0 ∷ balances holders) → ⊥
+    pub caller : In (balance O C C.caller) (balances holders)
+    pub first : In (balance O C one) (balances holders)
+    pub second : In (balance O C two) (balances holders)
+
+  -- The rules. The supply stays, the balances add up to the same, and none goes down unless its holder is the
+  -- caller, or has allowed the caller that much.
+  pub record Kept (holders : List ℕ) (before after : Storage) : Type 0 where
+    pub supply : after 0 ≡ before 0
+    pub total : sum (balances holders) after ≡ sum (balances holders) before
+    pub safe : (k : ℕ) → In k (balances holders) → after k < before k →
+      (k ≡ balance O C C.caller) ⊎ ((k ≡ balance O C one) × (before k - after k ≤ before (allowance O C one C.caller)))
+    -- Everything else stays: other accounts' balances, other allowances, other nonces.
+    pub rest : (k : ℕ) → (In k (balance O C C.caller ∷ balance O C one ∷ balance O C two ∷ others) → ⊥) → after k ≡ before k
+
+  same : (hs : List ℕ) → (s : Storage) → Kept hs s s
+  same hs s = record { supply = refl; total = refl; safe = λ k i l. absurd (omega l); rest = λ k n. refl }
+
+  -- A write elsewhere changes none of it.
+  aside : (hs : List ℕ) → Separate hs → (before s : Storage) → Kept hs before s → (k x : ℕ) → In k others → Kept hs before (write s k x)
+  aside hs p before s h k x o =
+    let off : (i : ℕ) → In i (0 ∷ balances hs) → write s k x i ≡ s i = λ i q. written-other s k x i (λ e. p.free k o (subst (λ z. In z (0 ∷ balances hs)) e q)) in
+    record {
+      supply = off 0 (inl refl) ∙ h.supply;
+      total = sum-other (balances hs) s k x (λ q. p.free k o (inr q)) ∙ h.total;
+      safe = λ i q l. subst (λ t. (i ≡ balance O C C.caller) ⊎ ((i ≡ balance O C one) × (before i - t ≤ before (allowance O C one C.caller)))) (sym (off i (inr q)))
+        (h.safe i q (subst (λ t. t < before i) (off i (inr q)) l));
+      rest = λ i n. written-other s k x i (λ e. n (inr (inr (inr (subst (λ z. In z others) (sym e) o))))) ∙ h.rest i n }
+
+  -- What a transfer does to a storage. `f` and `t` are the places of the two balances.
+  abbrev moved : Storage → ℕ → ℕ → ℕ → Storage
+  moved s f t value = let taken : Storage = write s f (s f - value) in write taken t (taken t + value)
+
+  moved-supply : (s : Storage) → (f t value : ℕ) → (0 ≡ f → ⊥) → (0 ≡ t → ⊥) → moved s f t value 0 ≡ s 0
+  moved-supply s f t value hf ht = written-other _ t _ 0 ht ∙ written-other s f _ 0 hf
+
+  moved-total : (ks : List ℕ) → Apart ks → (s : Storage) → (f t value : ℕ) → In f ks → In t ks → value ≤ s f → sum ks (moved s f t value) ≡ sum ks s
+  moved-total ks a s f t value hf ht l =
+    let taken : Storage = write s f (s f - value) in
+    omega (sum-one ks a s f (s f - value) hf, sum-one ks a taken t (taken t + value) ht, l)
+
+  moved-less : (s : Storage) → (f t value k : ℕ) → value ≤ s f → moved s f t value k < s k → (k ≡ f) × (s k - moved s f t value k ≤ value)
+  moved-less s f t value k l h =
+    let taken : Storage = write s f (s f - value) in
+    by_case _ (eqb k t)
+      (λ q. let kt : k ≡ t = (eqb-eq-true_iff k t).0 q in
+        let now : moved s f t value k ≡ taken k + value = ap (moved s f t value) kt ∙ written-same taken t _ ∙ ap (λ z. taken z + value) (sym kt) in
+        by_case _ (eqb k f)
+          (λ r. let kf : k ≡ f = (eqb-eq-true_iff k f).0 r in
+            let was : taken k ≡ s k - value = ap taken kf ∙ written-same s f _ ∙ ap (λ z. s z - value) (sym kf) in
+            absurd (omega (now, was, h, l, ap s kf)))
+          (λ r. let was : taken k ≡ s k = written-other s f _ k ((eqb-eq-false_iff k f).0 r) in absurd (omega (now, was, h))))
+      (λ q. let now : moved s f t value k ≡ taken k = written-other taken t _ k ((eqb-eq-false_iff k t).0 q) in
+        by_case _ (eqb k f)
+          (λ r. let kf : k ≡ f = (eqb-eq-true_iff k f).0 r in
+            let was : taken k ≡ s k - value = ap taken kf ∙ written-same s f _ ∙ ap (λ z. s z - value) (sym kf) in
+            (kf, omega (now, was)))
+          (λ r. let was : taken k ≡ s k = written-other s f _ k ((eqb-eq-false_iff k f).0 r) in absurd (omega (now, was, h))))
+
+  -- What is asked of a transfer, whoever starts it: the giver is the caller, or has allowed them so much.
+  moves-kept : (hs : List ℕ) → Separate hs → (before s : Storage) → Kept hs before s → ((k : ℕ) → In k (balances hs) → s k ≡ before k) → (from to value : ℕ) →
+    In (balance O C from) (balances hs) → In (balance O C to) (balances hs) →
+    ((balance O C from ≡ balance O C C.caller) ⊎ ((balance O C from ≡ balance O C one) × (value ≤ before (allowance O C one C.caller)))) →
+    ((to ≡ one) ⊎ (to ≡ two)) → (next : Storage → Ending Rest) → ((t : Storage) → Kept hs before t → After (λ c. Kept hs before c.storage) (next t)) → After (λ c. Kept hs before c.storage) (moves O C from to value s next)
+  moves-kept hs p before s h still from to value hf ht who named next go =
+    let f : ℕ = balance O C from in let t : ℕ = balance O C to in let ks : List ℕ = balances hs in
+    let P : Chain Rest → Type 0 = λ c. Kept hs before c.storage in
+    if-so P (eqb to 0) _ _ (λ _. tt) (λ _. if-so P (ltb (s f) value) _ _ (λ _. tt) (λ q.
+      let l : value ≤ s f = (ltb-eq-false_iff (s f) value).0 q in
+      if-so P (ltb (write s f (s f - value) t + value) W) _ _ (λ _. go (moved s f t value) (record {
+        supply = moved-supply s f t value (λ e. (p.apart).0 (subst (λ z. In z ks) (sym e) hf)) (λ e. (p.apart).0 (subst (λ z. In z ks) (sym e) ht)) ∙ h.supply;
+        total = moved-total ks ((p.apart).1) s f t value hf ht l ∙ h.total;
+        safe = λ k i less.
+          let e : s k ≡ before k = still k i in
+          let r : (k ≡ f) × (s k - moved s f t value k ≤ value) = moved-less s f t value k l (subst (λ z. moved s f t value k < z) (sym e) less) in
+          allowed k (moved s f t value k) (r.0) (omega (r.1, e)) who;
+        rest = λ k n.
+          let taken : Storage = write s f (s f - value) in
+          written-other taken t (taken t + value) k (λ e. n (receiver k e named)) ∙ written-other s f (s f - value) k (λ e. n (giver k e who)) ∙ h.rest k n })) (λ _. tt)))
+    where
+      receiver : (k : ℕ) → k ≡ balance O C to → ((to ≡ one) ⊎ (to ≡ two)) → In k (balance O C C.caller ∷ balance O C one ∷ balance O C two ∷ others)
+      receiver k e (inl q) = inr (inl (e ∙ ap (balance O C) q))
+      receiver k e (inr q) = inr (inr (inl (e ∙ ap (balance O C) q)))
+      giver : (k : ℕ) → k ≡ balance O C from →
+        ((balance O C from ≡ balance O C C.caller) ⊎ ((balance O C from ≡ balance O C one) × (value ≤ before (allowance O C one C.caller)))) → In k (balance O C C.caller ∷ balance O C one ∷ balance O C two ∷ others)
+      giver k e (inl q) = inl (e ∙ q)
+      giver k e (inr q) = inr (inl (e ∙ q.0))
+      allowed : (k now : ℕ) → k ≡ balance O C from → before k - now ≤ value →
+        ((balance O C from ≡ balance O C C.caller) ⊎ ((balance O C from ≡ balance O C one) × (value ≤ before (allowance O C one C.caller)))) →
+        (k ≡ balance O C C.caller) ⊎ ((k ≡ balance O C one) × (before k - now ≤ before (allowance O C one C.caller)))
+      allowed k now e l (inl q) = inl (e ∙ q)
+      allowed k now e l (inr q) = inr (e ∙ q.0, omega (l, q.1))
+
+  spends-kept : (hs : List ℕ) → Separate hs → (before : Storage) → (value : ℕ) → value < W → (next : Storage → Ending Rest) → (P : Chain Rest → Type 0) →
+    ((s : Storage) → Kept hs before s → ((k : ℕ) → In k (balances hs) → s k ≡ before k) → value ≤ before (allowance O C one C.caller) → After P (next s)) → After P (spends O C one value before next)
+  spends-kept hs p before value lv next P go =
+    let a : ℕ = allowance O C one C.caller in let left : ℕ = before a in
+    if-so P (eqb (W - 1) left) _ _ (λ q. go before (same hs before) (λ k i. refl) (omega (lv, (eqb-eq-true_iff (W - 1) left).0 q)))
+      (λ _. if-so P (ltb left value) _ _ (λ _. tt) (λ q. go (write before a (left - value)) (aside hs p before before (same hs before) a (left - value) (inr (inl refl)))
+        (λ k i. written-other before a _ k (λ e. p.free a (inr (inl refl)) (inr (subst (λ z. In z (balances hs)) e i)))) ((ltb-eq-false_iff left value).0 q)))
+
+  -- The checks before a function change nothing.
+  if-given : (P : Chain Rest → Type 0) → (n : ℕ) → (next : Ending Rest) → Afterwards P next → Afterwards P (given O C n next)
+  unfolding given
+  if-given P n next h = again P _ (if-so P (ltb C.size (4 + 32 * n)) _ next (λ _. tt) (λ _. plainly P _ h))
+
+  if-fits : (P : Chain Rest → Type 0) → (k bits : ℕ) → (next : Ending Rest) → Afterwards P next → Afterwards P (fits O C k bits next)
+  unfolding fits
+  if-fits P k bits next h = again P _ (if-so P (eqb (word O C k / 2 ^ bits) 0) next _ (λ _. plainly P _ h) (λ _. tt))
+
+  if-called : (P : Chain Rest → Type 0) → (name : ℕ) → (this rest : Ending Rest) → Afterwards P this → Afterwards P rest → Afterwards P (when O C name this rest)
+  unfolding when
+  if-called P name this rest h k = again P _ (if-so P (eqb name (selector O C)) this rest (λ _. plainly P _ h) (λ _. plainly P _ k))
+
+  permit-kept : (hs : List ℕ) → Separate hs → (value deadline v r s : ℕ) → (c : Chain Rest) → After (λ d. Kept hs c.storage d.storage) (permit O C one two value deadline v r s c)
+  permit-kept hs p value deadline v r s c =
+    let P : Chain Rest → Type 0 = λ d. Kept hs c.storage d.storage in
+    let found : ℕ = address_in (signer O C (digest O C one two value deadline c) v r s c) in let used : ℕ = c.storage (nonce O C one) in
+    if-so P (ltb deadline (O.asks 66 0 0 c.rest)) _ _ (λ _. tt) (λ _. if-so P (not (eqb found 0) && eqb found one) _ _ (λ _. if-so P (ltb (1 + used) W) _ _
+      (λ _. aside hs p c.storage _ (aside hs p c.storage c.storage (same hs c.storage) (nonce O C one) (1 + used) (inr (inr (inr (inl refl))))) (allowance O C one two) value (inr (inr (inl refl)))) (λ _. tt)) (λ _. tt))
+
+  token-kept : (hs : List ℕ) → Separate hs → (c : Chain Rest) → word O C 36 < W → word O C 68 < W → After (λ d. Kept hs c.storage d.storage) (token O C c)
+  token-kept hs p c l36 l68 =
+    let P : Chain Rest → Type 0 = λ d. Kept hs c.storage d.storage in let s : Storage = c.storage in let ok : Kept hs s s = same hs s in
+    let last : ℕ → ℕ → ℕ → Storage → Ending Rest = λ from to value t. answers (1 ∷ []) (logged c t (Transfer from to value)) in
+    if-so P (ltb C.size 4) _ _ (λ _. tt) (λ _. if-so P (eqb C.value 0) _ _ (λ _. plainly P _ (
+      if-called P _ _ _ (yes ok) (
+      if-called P _ _ _ (if-given P _ _ (if-fits P _ _ _ (if-fits P _ _ _ (yes ok)))) (
+      if-called P _ _ _ (if-given P _ _ (if-fits P _ _ _ (yes (aside hs p s s ok (allowance O C C.caller one) two (inl refl))))) (
+      if-called P _ _ _ (if-given P _ _ (if-fits P _ _ _ (yes ok))) (
+      if-called P _ _ _ (yes ok) (
+      if-called P _ _ _ (yes ok) (
+      if-called P _ _ _ (if-given P _ _ (if-fits P _ _ _ (yes ok))) (
+      if-called P _ _ _ (if-given P _ _ (if-fits P _ _ _ (if-fits P _ _ _ (if-fits P _ _ _ (again P _ (permit-kept hs p _ _ _ _ _ c)))))) (
+      if-called P _ _ _ (yes ok) (
+      if-called P _ _ _ (yes ok) (
+      if-called P _ _ _ (if-given P _ _ (if-fits P _ _ _ (again P _ (moves-kept hs p s s ok (λ k i. refl) C.caller one two p.caller p.first (inl refl) (inl refl) (last C.caller one two) (λ t k. k))))) (
+      if-called P _ _ _ (if-given P _ _ (if-fits P _ _ _ (if-fits P _ _ _ (again P _ (spends-kept hs p s (word O C 68) l68 (λ t. moves O C one two (word O C 68) t (last one two (word O C 68))) P
+        (λ t kt still allowed. moves-kept hs p s t kt still one two (word O C 68) p.first p.second (inr (refl, allowed)) (inr refl) (last one two (word O C 68)) (λ t k. k)))))))
+      no))))))))))))) (λ _. tt))
+
+-- After any call, whoever makes it and however it ends, the token's bytecode has kept the rules.
+pub kept : {Rest : Type 0} → (O : Outside Rest) → (C : Call) → Ordinary O C → (c : Chain Rest) → Words c → (holders : List ℕ) → Separate O C holders →
+  (m : ℕ) × ((e : Ending Rest) × ((run (evm O C) code m (at 0 [] (begun O C c)) ≡ ended e) × After (λ d. Kept O C holders c.storage d.storage) e))
+kept O C o c w hs p =
+  let l : _ = link O C o c w in
+  let small : (i : ℕ) → word O C i < W = λ i. fetch-small 32 C.input i o.inputs in
+  (l.0, (token O C c, (l.1, token-kept O C hs p c (small 36) (small 68))))
+
+-- That all this can be asked at once: account 100 sends 5 to account 1000. The hash here is a simple one.
+mod example where
+  abbrev around : Outside Unit
+  around = record {
+    hash = λ n x. x % (W - 1); asks = λ o a k r. 0;
+    calls = λ r c. record { chain = c; result = 0; size = 0; bytes = λ i. 0 } }
+
+  -- Read from byte 4 on: the receiver, then the amount.
+  abbrev sent : ℕ → ℕ
+  sent i = cond (eqb i 34) 3 (cond (eqb i 35) 232 (cond (eqb i 67) 5 0))
+
+  abbrev call : Call
+  call = record { size = 68; input = sent; caller = 100; value = 0; self = 7; code_size = 0; code = λ i. 0; reads = false }
+
+  sent-small : (i : ℕ) → sent i < 256
+  sent-small i = go (eqb i 34) (eqb i 35) (eqb i 67)
+    where
+      go : (a b c : Bool) → cond a 3 (cond b 232 (cond c 5 0)) < 256
+      go true b c = omega
+      go false true c = omega
+      go false false true = omega
+      go false false false = omega
+
+  hashed : (x : ℕ) → x % (W - 1) < W
+  hashed x = omega (mod-lt x {m = W - 1} omega)
+
+  ordinary : Ordinary around call
+  ordinary = record {
+    caller = omega; value = omega; self = omega; size = omega; code_size = omega; inputs = sent-small; codes = λ i. omega; writes = refl;
+    hash = λ n x. hashed x; asks = λ o a k r. omega; results = λ r c. omega; sizes = λ r c. omega;
+    replies = λ r c i. omega; chains = λ r c w. w; static = λ r c q. refl }
+
+  among : ℕ → List ℕ → Bool
+  among x [] = false
+  among x (y ∷ ys) = cond (eqb x y) true (among x ys)
+
+  -- What no computation finds isn't there.
+  absent : (x : ℕ) → (ys : List ℕ) → among x ys ≡ false → In x ys → ⊥
+  unfolding among
+  absent x [] q h = h
+  absent x (y ∷ ys) q (inl e) = grind_qf (sym q ∙ ap (λ t. cond t true (among x ys)) ((eqb-eq-true_iff x y).1 e))
+  absent x (y ∷ ys) q (inr h) = by_case _ (eqb x y)
+    (λ t. grind_qf (sym q ∙ ap (λ z. cond z true (among x ys)) t))
+    (λ t. absent x ys (ap (λ z. cond z true (among x ys)) (sym t) ∙ q) h)
+
+  abbrev holders : List ℕ
+  holders = 100 ∷ 1000 ∷ 5 ∷ []
+
+  abbrev key : ℕ → ℕ
+  key h = balance around call h
+
+  separate : Separate around call holders
+  unfolding among lifter.World.fetch
+  separate = record {
+    apart = (absent 0 (key 100 ∷ key 1000 ∷ key 5 ∷ []) refl, (absent (key 100) (key 1000 ∷ key 5 ∷ []) refl,
+      (absent (key 1000) (key 5 ∷ []) refl, (absent (key 5) [] refl, tt))));
+    free = free;
+    caller = inl refl; first = inr (inl refl); second = inr (inr (inl refl)) }
+    where
+      all : List ℕ
+      all = 0 ∷ balances around call holders
+      not-at : (k x : ℕ) → k ≡ x → among x all ≡ false → In k all → ⊥
+      not-at k x e q h = absent x all q (subst (λ z. In z all) e h)
+      free : (k : ℕ) → In k (others around call) → In k all → ⊥
+      free k (inl e) = not-at k _ e refl
+      free k (inr (inl e)) = not-at k _ e refl
+      free k (inr (inr (inl e))) = not-at k _ e refl
+      free k (inr (inr (inr (inl e)))) = not-at k _ e refl
+      free k (inr (inr (inr (inr e)))) = absurd e

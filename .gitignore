@@ -1,0 +1,14 @@
+# What upstream/fetch.sh makes.
+/antt/
+/rattle/
+/x86-model/
+/upstream/.fetched
+/upstream/fetch.????????/
+.DS_Store
+.ruff_cache/
+__pycache__/
+# What the examples are built into.
+/examples/*/out/
+/examples/*/cache/
+/examples/*/src/abi.rt
+/examples/*/proofs/antt-project.json

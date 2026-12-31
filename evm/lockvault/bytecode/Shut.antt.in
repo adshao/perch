@@ -1,0 +1,197 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- What the lock does. While the vault waits for its token or a borrower, any code may run and
+-- may call the vault, but nothing in its storage moves. So the vault reads after
+-- the call what it left there before, and each call is one undivided step.
+both : {A B : Type 0} → A ⊎ (A → ⊥) → B ⊎ (B → ⊥) → (A × B) ⊎ (A × B → ⊥)
+both (inl a) (inl b) = inl (a, b)
+both (inl a) (inr k) = inr (λ p. k p.1)
+both (inr k) q = inr (λ p. k p.0)
+turn : {A B : Type 0} → (A → B) → (B → A) → A ⊎ (A → ⊥) → B ⊎ (B → ⊥)
+turn f g (inl a) = inl (f a)
+turn f g (inr k) = inr (λ b. k (g b))
+below : (x y : ℕ) → (x ≤ y) ⊎ (x ≤ y → ⊥)
+below x y = let cases : (x ≤ y) ⊎ (y < x) = omega in
+  elim cases [ inl h ↦ inl h | inr h ↦ inr (λ k. absurd omega) ]
+equal : (x y : ℕ) → (x ≡ y) ⊎ (x ≡ y → ⊥)
+equal x y = let cases : (x ≡ y) ⊎ (x ≢ y) = omega in cases
+
+pub deposit? : (c : Call) → (db : Store) → depositOK c db ⊎ (depositOK c db → ⊥)
+deposit? c db = let m = quote c.arg (db 1) (db 0) in
+  turn (λ p. omega p) (λ p. omega p)
+    (both (below (db 0) cap) (both (below (db 1) cap) (both (below (db (slot c c.caller)) (db 1))
+      (both (below (db 0 + c.arg) cap) (both (below 1 m) (below (db 1 + m) cap))))))
+pub redeem? : (c : Call) → (db : Store) → redeemOK c db ⊎ (redeemOK c db → ⊥)
+redeem? c db =
+  turn (λ p. omega p) (λ p. omega p)
+    (both (below (db 0) cap) (both (below (db 1) cap) (both (below (db (slot c c.caller)) (db 1))
+      (both (below c.arg (db (slot c c.caller))) (below 1 (quote c.arg (db 0) (db 1)))))))
+asking : (c : Call) → (sig size : ℕ) → Asks c sig size ⊎ (Asks c sig size → ⊥)
+asking c sig size = turn (λ p. omega p) (λ p. omega p) (both (equal c.payment 0) (both (below size c.size) (equal c.sig sig)))
+deposits? : (c : Call) → (db : Store) → deposits c db ⊎ (deposits c db → ⊥)
+deposits? c db = turn (λ p. omega p) (λ p. omega p) (both (asking c @deposit@ 36) (equal (db 4) 0))
+redeems? : (c : Call) → (db : Store) → redeems c db ⊎ (redeems c db → ⊥)
+redeems? c db = turn (λ p. omega p) (λ p. omega p) (both (asking c @redeem@ 36) (both (equal (db 4) 0) (redeem? c (locked db))))
+lends? : (c : Call) → (db : Store) → lends c db ⊎ (lends c db → ⊥)
+lends? c db = turn (λ p. omega p) (λ p. omega p) (both (asking c @lend@ 36) (both (equal (db 4) 0)
+  (both (below (db 0) cap) (both (below c.arg (db 0)) (below (db 0 + fee c.arg) cap)))))
+good? : (r : Reply) → Good r ⊎ (Good r → ⊥)
+good? r = turn (λ p. omega p) (λ p. omega p) (both (below 1 r.good) (both (below 32 (sized r)) (equal r.word 1)))
+
+-- A reply that settles a call gives everything back or ends it as it should.
+settling : (P : Outcome → Type 0) → (old new : Store) → (r : Reply) → (ok : Type 0) → ok ⊎ (ok → ⊥) → (o : Outcome) →
+  Settled old r ok new o → P o → (P (undone old) ⊎ P (passed old)) ⊎ (Good r × (ok × P (delivered new 1)))
+settling P old new r ok ok? o rules h =
+  let failed : (r.good ≡ 0) ⊎ (0 < r.good) = omega in
+  elim failed [
+    inl g ↦
+      let silent : (sized r ≡ 0) ⊎ (0 < sized r) = omega in
+      elim silent [ inl z ↦ inl (inl (subst P (rules.0 g z) h)) | inr z ↦ inl (inr (subst P (rules.1 g z) h)) ]
+    | inr g ↦ elim (good? r) [
+      inr bad ↦ inl (inl (subst P (rules.3 g (λ good k. bad good)) h))
+      | inl good ↦ elim ok? [
+        inr miss ↦ inl (inl (subst P (rules.3 g (λ y k. miss k)) h))
+        | inl k ↦ inr (good, (k, subst P (rules.2 good k) h)) ] ] ]
+
+-- The same for a reply after which the call goes on.
+going : (P : Outcome → Type 0) → (old : Store) → (r : Reply) → (then : Outcome → Type 0) → (o : Outcome) →
+  Goes old r then o → P o → (P (undone old) ⊎ P (passed old)) ⊎ (Good r × then o)
+going P old r then o rules h =
+  let failed : (r.good ≡ 0) ⊎ (0 < r.good) = omega in
+  elim failed [
+    inl g ↦
+      let silent : (sized r ≡ 0) ⊎ (0 < sized r) = omega in
+      elim silent [ inl z ↦ inl (inl (subst P (rules.0 g z) h)) | inr z ↦ inl (inr (subst P (rules.1 g z) h)) ]
+    | inr g ↦ elim (good? r) [
+      inr bad ↦ inl (inl (subst P (rules.3 g bad) h))
+      | inl good ↦ inr (good, rules.2 good) ] ]
+
+abbrev Meeting : ℕ → Type 0
+Meeting code = (c : Call) → (db : Store) → Separate c.keccak → c.size < 2 ^ 64 → c.caller < 2 ^ 160 → Vault c db (invoke code c db)
+
+-- One request that others agree to: from the storage and balance in which it goes
+-- out to those that the vault finds after it. Others run before and after the reply.
+abbrev Trip : (Own : Request → Reply → ℕ → ℕ → Type 0) → (R : Store → ℕ → Store → ℕ → Type 0) → Request → Store → ℕ → Store → ℕ → Type 0
+Trip Own R q s b s2 b3 =
+  (s1 : Store) × ((b1 : ℕ) × ((b2 : ℕ) × ((r : Reply) × (Good r × (R s b s1 b1 × (Own q r b1 b2 × R s1 b2 s2 b3))))))
+
+-- A request ends the call with everything given back, or the call goes on.
+last-trip : (Own : Request → Reply → ℕ → ℕ → Type 0) → (R : Store → ℕ → Store → ℕ → Type 0) → (old here : Store) → (q : Request) →
+  (ok : Store → Type 0) → (new : Store → Store) → ((s : Store) → ok s ⊎ (ok s → ⊥)) → (o : Outcome) →
+  (before b b4 : ℕ) → (s4 : Store) → Asking o q here (λ r now. Settled old r (ok now) (new now)) → Ended Own R o old before b s4 b4 →
+  ((s4 ≡ old) × (b4 ≡ before)) ⊎ ((s2 : Store) × ((b3 : ℕ) × (ok s2 × (Trip Own R q here b s2 b3 × ((s4 ≡ new s2) × (b4 ≡ b3))))))
+last-trip Own R old here q ok new ok? o before b b4 s4 k ends =
+  let e = subst (λ x. Ended Own R x old before b s4 b4) k.1.0 ends in
+  elim (settling (λ x. Ended Own R x old before e.1.1.1.1.0 s4 b4) old (new e.1.0) e.1.1.1.1.1.0 (ok e.1.0) (ok? e.1.0)
+    (k.0 e.1.1.1.1.1.0 e.1.0) (k.1.1 e.1.1.1.1.1.0 e.1.0) e.1.1.1.1.1.1.1.1.1) [
+    inl back ↦ elim back [ inl x ↦ inl x | inr x ↦ inl x ]
+    | inr on ↦ inr (e.1.0, (e.1.1.1.1.0, (on.1.0, ((e.0, (e.1.1.0, (e.1.1.1.0, (e.1.1.1.1.1.0, (on.0,
+        (e.1.1.1.1.1.1.0, (e.1.1.1.1.1.1.1.0, e.1.1.1.1.1.1.1.1.0))))))), on.1.1)))) ]
+next-trip : (Own : Request → Reply → ℕ → ℕ → Type 0) → (R : Store → ℕ → Store → ℕ → Type 0) → (old here : Store) → (q : Request) →
+  (then : Store → Outcome → Type 0) → (o : Outcome) →
+  (before b b4 : ℕ) → (s4 : Store) → Asking o q here (λ r now. Goes old r (then now)) → Ended Own R o old before b s4 b4 →
+  ((s4 ≡ old) × (b4 ≡ before)) ⊎ ((s2 : Store) × ((b3 : ℕ) × ((x : Outcome) ×
+    (then s2 x × (Trip Own R q here b s2 b3 × Ended Own R x old before b3 s4 b4)))))
+next-trip Own R old here q then o before b b4 s4 k ends =
+  let e = subst (λ x. Ended Own R x old before b s4 b4) k.1.0 ends in
+  let x = k.0 e.1.1.1.1.1.0 e.1.0 in
+  elim (going (λ x. Ended Own R x old before e.1.1.1.1.0 s4 b4) old e.1.1.1.1.1.0 (then e.1.0) x
+    (k.1.1 e.1.1.1.1.1.0 e.1.0) e.1.1.1.1.1.1.1.1.1) [
+    inl back ↦ elim back [ inl x ↦ inl x | inr x ↦ inl x ]
+    | inr on ↦ inr (e.1.0, (e.1.1.1.1.0, (x, (on.1, ((e.0, (e.1.1.0, (e.1.1.1.0, (e.1.1.1.1.1.0, (on.0,
+        (e.1.1.1.1.1.1.0, (e.1.1.1.1.1.1.1.0, e.1.1.1.1.1.1.1.1.0))))))), e.1.1.1.1.1.1.1.1.1))))) ]
+
+-- What a relation needs to hold of every run.
+record Closed (hash : ℕ → ℕ → ℕ) (self : ℕ) (Own : Request → Reply → ℕ → ℕ → Type 0) (Else : ℕ → ℕ → Type 0)
+  (R : Store → ℕ → Store → ℕ → Type 0) : Type 0 where
+  idle : (s : Store) → (b : ℕ) → R s b s b
+  chain : (s s1 s2 : Store) → (b b1 b2 : ℕ) → R s b s1 b1 → R s1 b1 s2 b2 → R s b s2 b2
+  drift : (s : Store) → (b b1 : ℕ) → Else b b1 → R s b s b1
+  taking : (z g a o p w : ℕ) → z < 2 ^ 64 → w < 2 ^ 160 → w ≢ self → (s s2 : Store) → (b b3 : ℕ) →
+    let c = calling hash self z g a o p w in deposits c s → depositOK c s2 →
+    Trip Own R (pull self w a (locked s)) (locked s) b s2 b3 → R s b (opened (depositTo c s2)) b3
+  paying : (z g a o p w : ℕ) → z < 2 ^ 64 → w < 2 ^ 160 → w ≢ self → (s s2 : Store) → (b b3 : ℕ) →
+    let c = calling hash self z g a o p w in redeems c s →
+    Trip Own R (pay w (quote a (s 0) (s 1)) (burnt c s)) (burnt c s) b s2 b3 → R s b (opened s2) b3
+  lending : (z g a o p w : ℕ) → z < 2 ^ 64 → w < 2 ^ 160 → w ≢ self → (s s2 s4 s6 : Store) → (b b3 b6 b9 : ℕ) →
+    let c = calling hash self z g a o p w in lends c s →
+    Trip Own R (pay w a (locked s)) (locked s) b s2 b3 → Trip Own R (tell w a (fee a)) s2 b3 s4 b6 →
+    Trip Own R (pull self w (a + fee a) s4) s4 b6 s6 b9 → R s b (opened (set s6 0 (s 0 + fee a))) b9
+
+one-call : (hash : ℕ → ℕ → ℕ) → (self : ℕ) → (Own : Request → Reply → ℕ → ℕ → Type 0) → (Else : ℕ → ℕ → Type 0) →
+  (R : Store → ℕ → Store → ℕ → Type 0) → Closed hash self Own Else R →
+  (z g a o p w : ℕ) → z < 2 ^ 64 → w < 2 ^ 160 → w ≢ self → (s s4 : Store) → (b b4 : ℕ) → (out : Outcome) →
+  Vault (calling hash self z g a o p w) s out → Ended Own R out s b b s4 b4 → R s b s4 b4
+one-call hash self Own Else R rules z g a o p w hz hw away s s4 b b4 out meets ends =
+  let c = calling hash self z g a o p w in
+  let gone : (s4 ≡ s) × (b4 ≡ b) → R s b s4 b4 = λ back. landsOn R s s s4 b b b4 back (rules.idle s b) in
+  elim (deposits? c s) [
+    inl d ↦ elim (last-trip Own R s (locked s) (pull self w a (locked s)) (depositOK c) (λ x. opened (depositTo c x)) (deposit? c)
+        out b b b4 s4 (meets.0 d) ends) [
+      inl back ↦ gone back
+      | inr t ↦ landsOn R s (opened (depositTo c t.0)) s4 b t.1.0 b4 t.1.1.1.1
+          (rules.taking z g a o p w hz hw away s t.0 b t.1.0 d t.1.1.0 t.1.1.1.0) ]
+    | inr i ↦ elim (redeems? c s) [
+      inl d ↦ elim (last-trip Own R s (burnt c s) (pay w (quote a (s 0) (s 1)) (burnt c s)) (λ x. One) opened (λ x. inl only)
+          out b b b4 s4 (meets.1 d) ends) [
+        inl back ↦ gone back
+        | inr t ↦ landsOn R s (opened t.0) s4 b t.1.0 b4 t.1.1.1.1
+            (rules.paying z g a o p w hz hw away s t.0 b t.1.0 d t.1.1.1.0) ]
+      | inr j ↦ elim (lends? c s) [
+        inl d ↦ elim (next-trip Own R s (locked s) (pay w a (locked s)) (λ x o. Asking o (tell w a (fee a)) x (lendTold c s))
+            out b b b4 s4 (meets.2 d) ends) [
+          inl back ↦ gone back
+          | inr t ↦ elim (next-trip Own R s t.0 (tell w a (fee a)) (λ x o. Asking o (pull self w (a + fee a) x) x (lendEnd c s))
+              t.1.1.0 b t.1.0 b4 s4 t.1.1.1.0 t.1.1.1.1.1) [
+            inl back ↦ gone back
+            | inr u ↦ elim (last-trip Own R s u.0 (pull self w (a + fee a) u.0) (λ x. One) (λ x. opened (set x 0 (s 0 + fee a))) (λ x. inl only)
+                u.1.1.0 b u.1.0 b4 s4 u.1.1.1.0 u.1.1.1.1.1) [
+              inl back ↦ gone back
+              | inr v ↦ landsOn R s (opened (set v.0 0 (s 0 + fee a))) s4 b v.1.0 b4 v.1.1.1.1
+                  (rules.lending z g a o p w hz hw away s t.0 u.0 v.0 b t.1.0 u.1.0 v.1.0 d t.1.1.1.1.0 u.1.1.1.1.0 v.1.1.1.0) ] ] ]
+        | inr l ↦ landsOn R s s s4 b b b4 (subst (λ x. Ended Own R x s b b s4 b4) (meets.3 i j l) ends) (rules.idle s b) ] ] ]
+
+every-run : (code : ℕ) → (hash : ℕ → ℕ → ℕ) → (self : ℕ) → (Own : Request → Reply → ℕ → ℕ → Type 0) → (Else : ℕ → ℕ → Type 0) →
+  (R : Store → ℕ → Store → ℕ → Type 0) → Meeting code → Separate hash → Closed hash self Own Else R →
+  (j : Job) → (s s1 : Store) → (b b1 : ℕ) → Live code hash self Own Else j s b s1 b1 → Holds Own R j s b s1 b1
+every-run code hash self Own Else R meets sep rules _ _ _ _ _ (still s b) = rules.idle s b
+every-run code hash self Own Else R meets sep rules _ _ _ _ _ (shift s s1 b b1 b2 h more) =
+  rules.chain s s s1 b b1 b2 (rules.drift s b b1 h) (every-run code hash self Own Else R meets sep rules outside s s1 b1 b2 more)
+every-run code hash self Own Else R meets sep rules _ _ _ _ _ (enter z g a o p w hz hw apart s s1 s2 b b1 b2 body more) =
+  let c = calling hash self z g a o p w in
+  rules.chain s s1 s2 b b1 b2
+    (one-call hash self Own Else R rules z g a o p w hz hw apart s s1 b b1 (invoke code c s) (meets c s sep hz hw)
+      (every-run code hash self Own Else R meets sep rules (inside (invoke code c s) s b) s s1 b b1 body))
+    (every-run code hash self Own Else R meets sep rules outside s1 s2 b1 b2 more)
+every-run code hash self Own Else R meets sep rules _ _ _ _ _ (breaks old s before b) = (refl, refl)
+every-run code hash self Own Else R meets sep rules _ _ _ _ _ (reverts old s new before b) = (refl, refl)
+every-run code hash self Own Else R meets sep rules _ _ _ _ _ (forwards old s new before b) = (refl, refl)
+every-run code hash self Own Else R meets sep rules _ _ _ _ _ (returns old s new before b v) = (refl, refl)
+every-run code hash self Own Else R meets sep rules _ _ _ _ _ (token old s before b q here k s1 s2 s3 b1 b2 b3 b4 r first own second last) =
+  (s1, (s2, (b1, (b2, (b3, (r,
+    (every-run code hash self Own Else R meets sep rules outside here s1 b b1 first, (own,
+    (every-run code hash self Own Else R meets sep rules outside s1 s2 b2 b3 second,
+     every-run code hash self Own Else R meets sep rules (inside (k r s2) old before) s2 s3 b3 b4 last)))))))))
+
+-- The theorem about the lock: a vault that is locked stays exactly as it is.
+abbrev Still : Store → ℕ → Store → ℕ → Type 0
+Still s b s1 b1 = 0 < s 4 → s1 ≡ s
+still-rules : (hash : ℕ → ℕ → ℕ) → (self : ℕ) → (Own : Request → Reply → ℕ → ℕ → Type 0) → (Else : ℕ → ℕ → Type 0) →
+  Closed hash self Own Else Still
+still-rules hash self Own Else = record {
+  idle = λ s b h. refl;
+  chain = λ s s1 s2 b b1 b2 one two h. let e : s1 ≡ s = one h in two (subst (λ x. 0 < x 4) (sym e) h) ∙ e;
+  drift = λ s b b1 e h. refl;
+  taking = λ z g a o p w hz hw away s s2 b b3 d ok t h. absurd (omega (d, h));
+  paying = λ z g a o p w hz hw away s s2 b b3 d t h. absurd (omega (d, h));
+  lending = λ z g a o p w hz hw away s s2 s4 s6 b b3 b6 b9 d t u v h. absurd (omega (d, h));
+}
+abbrev pub Shut : ℕ → Type 1
+Shut code = (hash : ℕ → ℕ → ℕ) → (self : ℕ) → (Own : Request → Reply → ℕ → ℕ → Type 0) → (Else : ℕ → ℕ → Type 0) → Separate hash →
+  (s s1 : Store) → (b b1 : ℕ) → 0 < s 4 → Live code hash self Own Else outside s b s1 b1 → s1 ≡ s
+shut : (code : ℕ) → Meeting code → Shut code
+shut code meets hash self Own Else sep s s1 b b1 h run =
+  every-run code hash self Own Else Still meets sep (still-rules hash self Own Else) outside s s1 b b1 run h
+pub rattleShut : Shut rattleImage
+rattleShut = shut rattleImage rattleMeets
+pub solidityShut : Shut solidityImage
+solidityShut = shut solidityImage solidityMeets

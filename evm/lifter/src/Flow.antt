@@ -1,0 +1,676 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- Bytecode of any compiler, followed instruction by instruction. Nothing has to be known of its functions: a word
+-- to return to is a number on the stack like any other, so the way that a run takes says where it goes next.
+--
+-- A loop can't be followed so. The function that has it can be a cut: what it gives has a name, which another proof is
+-- about, and the way goes on where the function returns to.
+--
+-- A function of a few words, such as a product of 512 bits that it divides, is a part: two names say whether it goes
+-- well and what it gives then, and the way goes on with a few instructions for each of the two.
+--
+-- The table has the instructions from each place where a jump can land up to the next one. Of a `Block`, only
+-- `code` is used.
+from Prim.Native.Nat use ℕ, suc, zero, ◌+◌, ◌%◌, ◌≤◌, ◌<◌, ◌/◌, ◌^◌
+from lifter.Cases use End, Step, Way, judge, meets-fair, ordered, way-of
+from lifter.Facts use by_bool, by_option, evals, Follows, fork-is, known-is, world
+from lifter.Follow use acting-right, ending-right, giving-right
+from lifter.Machine use Code, Instructions, Kind, Shape, State, acts, at, copies, drops, ended, fit, jumps, jumps_if, kind_of, land, lands, len, marks, nth, perform, pushes, put, read, run, silent, step, swaps, take, unknown, valued, counts
+from lifter.Memory use memory, none_yet, put_at
+from lifter.Places use both_true, by_case, Facts, Known, numbered
+from lifter.Program use Block, Instr, Result, Table, dest, dup, halted, jump, jumpi, nothing, op, pop, push, swap, counter
+from lifter.Rule use met
+from lifter.Shapes use shape_of
+from lifter.Sound use Holds, Right
+from lifter.Terms use uno, duo, trio, input, code_at, recalled, held, kept, asked, eval, eval-small, Exp, Fair, got, named, num, Ordinary, Scene, Words
+from lifter.Walk use acting, Blocks, cut_at, Cuts, ending, fails, fork, fresh, giving, known, learnt, lost, noting, pick, Sym, Tree, with_option, working
+from lifter.World use Call, Chain, Ending, Outside, W, World, begun, evm, fetch, packed
+from native.Bool use eqb, eqb-eq-false_iff, eqb-eq-true_iff, leb, leb-eq-true_iff, ltb, ltb-eq-true_iff
+from native.Nat use mod-eq_of_lt
+from std.Bool use Bool, cond, false, true, ◌&&◌
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- A function that takes so many words from the stack. The name after `name` is for what it gives, and a word that is
+-- zero under `name` says that it can't. Then the way goes on with the instructions for the one or the other.
+pub record Part : Type 0 where
+  pub label : ℕ
+  pub name : ℕ
+  pub takes : ℕ
+  pub well : List Instr
+  pub ill : List Instr
+
+abbrev pub part_at : List Part → ℕ → Option Part
+part_at [] l = none
+part_at (q ∷ qs) l = cond (eqb l q.label) (some q) (part_at qs l)
+
+abbrev pub words : List ℕ → Bool
+words [] = true
+words (x ∷ xs) = ltb x W && words xs
+
+-- How such a table runs, with all the words of the stack.
+mod _ {V O : Type 0} (I : Instructions V O) where
+  abbrev Runs : Type 0
+  Runs = ℕ → List ℕ → V → Result V O
+
+  abbrev pub act : Shape → ℕ → Option (List ℕ × List ℕ) → V → (List ℕ → V → Result V O) → Result V O
+  act (valued n) o (some p) v k = cond (I.allows o p.0 v) (cond (ltb (len p.1) 1024) (k (I.gives o p.0 v ∷ p.1) (I.leaves o p.0 v)) nothing) (halted I.breaks)
+  act (silent n) o (some p) v k = cond (I.allows o p.0 v) (k p.1 (I.leaves o p.0 v)) (halted I.breaks)
+  act (Shape.final n) o (some p) v k = cond (I.allows o p.0 v) (halted (I.ends o p.0 v)) (halted I.breaks)
+  act _ o _ v k = nothing
+
+  abbrev pub wants : Shape → ℕ
+  wants unknown = 0
+  wants (valued n) = n
+  wants (silent n) = n
+  wants (Shape.final n) = n
+
+  abbrev pub pace : Runs → List Instr → ℕ → List ℕ → V → Result V O
+  pace E [] pc st v = E pc st v
+  pace E (push n x ∷ is) pc st v = cond (ltb (len st) 1024) (pace E is (pc + suc n) (x ∷ st) v) nothing
+  pace E (dup i ∷ is) pc st v = cond (ltb (len st) 1024) (elim (nth i st) [ none ↦ nothing | some x ↦ pace E is (pc + 1) (x ∷ st) v ]) nothing
+  pace E (swap i ∷ is) pc [] v = nothing
+  pace E (swap i ∷ is) pc (x ∷ st) v = elim (nth i st) [ none ↦ nothing | some y ↦ pace E is (pc + 1) (y ∷ put i x st) v ]
+  pace E (pop ∷ is) pc [] v = nothing
+  pace E (pop ∷ is) pc (x ∷ st) v = pace E is (pc + 1) st v
+  pace E (dest ∷ is) pc st v = pace E is (pc + 1) st v
+  pace E (counter ∷ is) pc st v = cond (ltb (len st) 1024) (pace E is (pc + 1) (pc ∷ st) v) nothing
+  pace E (jump ∷ is) pc [] v = nothing
+  pace E (jump ∷ is) pc (x ∷ st) v = cond (ltb 2 x) (E x st v) nothing
+  pace E (jumpi ∷ is) pc [] v = nothing
+  pace E (jumpi ∷ is) pc (x ∷ []) v = nothing
+  pace E (jumpi ∷ is) pc (x ∷ y ∷ st) v = cond (eqb y 0) (pace E is (pc + 1) st v) (cond (ltb 2 x) (E x st v) nothing)
+  pace E (op o ∷ is) pc st v = act (I.shape o) o (take (wants (I.shape o)) st) v (λ st v. pace E is (pc + 1) st v)
+
+  abbrev from : Option Block → Runs → Runs
+  from none E l st v = nothing
+  from (some b) E l st v = pace E b.code l st v
+
+  -- So many blocks, and then E.
+  abbrev pub flow_over : Runs → Table → ℕ → Runs
+  flow_over E T zero l st v = E l st v
+  flow_over E T (suc fuel) l st v = from (T l) (flow_over E T fuel) l st v
+
+  -- So many blocks and then so many more.
+  pub over-over : (E : Runs) → (T : Table) → (n m : ℕ) → flow_over (flow_over E T m) T n ≡ flow_over E T (n + m)
+  over-over E T zero m = ap (flow_over E T) omega
+  over-over E T (suc n) m = (λ i l st v. from (T l) (over-over E T n m i) l st v) ∙ ap (flow_over E T) {x = suc (n + m)} {y = suc n + m} omega
+
+  -- So many words may be below those of a function that is cut, so that there is room for it.
+  abbrev pub BELOW : ℕ
+  BELOW = 900
+
+  -- A function finds its word on top, and under it where to return to.
+  abbrev over_cut : (ℕ → ℕ) → Runs → List ℕ → V → Result V O
+  over_cut name E (x ∷ r ∷ st) v = cond (ltb 2 r && (leb (len st) BELOW && ltb x W)) (E r (name x ∷ st) v) nothing
+  over_cut name E _ v = nothing
+
+  -- And so many below those of a part.
+  abbrev pub UNDER : ℕ
+  UNDER = 800
+
+  -- What a part does with the words that it takes, and those under them.
+  abbrev pub done_by : (ℕ → ℕ → ℕ) → Part → Runs → List ℕ → List ℕ → V → Result V O
+  done_by names q E xs st v = cond (eqb (names q.name (packed xs)) 0) (pace E q.ill 0 st v) (pace E q.well 0 (names (suc q.name) (packed xs) ∷ st) v)
+
+  abbrev over_part : (ℕ → ℕ → ℕ) → Part → Runs → List ℕ → V → Result V O
+  over_part names q E st v = elim (take q.takes st) [ none ↦ nothing | some p ↦ cond (leb (len p.1) UNDER && words p.0) (done_by names q E p.0 p.1 v) nothing ]
+
+  abbrev pub flow : Cuts → List Part → (ℕ → ℕ → ℕ) → Table → ℕ → Runs
+  flow cuts parts names T zero l st v = nothing
+  flow cuts parts names T (suc fuel) l st v = elim (cut_at cuts l) [ some k ↦ over_cut (names k) (flow cuts parts names T fuel) st v
+    | none ↦ elim (part_at parts l) [ some q ↦ over_part names q (flow cuts parts names T fuel) st v | none ↦ from (T l) (flow cuts parts names T fuel) l st v ] ]
+
+  -- What has to be proved of each cut: the blocks from there on return, with what it's named.
+  abbrev pub Short : Table → (ℕ → ℕ) → ℕ → Type 0
+  Short T name l = (E : Runs) → (x r : ℕ) → (st : List ℕ) → (v : V) → 2 < r → len st ≤ BELOW → x < W → (n : ℕ) × (flow_over E T (suc n) l (x ∷ r ∷ st) v ≡ E r (name x ∷ st) v)
+  abbrev pub Shorts : Table → (ℕ → ℕ → ℕ) → Cuts → Type 0
+  Shorts T names [] = Unit
+  Shorts T names (p ∷ ps) = Short T (names p.1) p.0 × Shorts T names ps
+
+  -- And of each part.
+  abbrev pub Fits : Table → (ℕ → ℕ → ℕ) → Part → Type 0
+  Fits T names q = (E : Runs) → (xs st : List ℕ) → (v : V) → len xs ≡ q.takes → words xs ≡ true → len st ≤ UNDER → (n : ℕ) × (flow_over E T (suc n) q.label (xs ++ st) v ≡ done_by names q E xs st v)
+  abbrev pub All_fit : Table → (ℕ → ℕ → ℕ) → List Part → Type 0
+  All_fit T names [] = Unit
+  All_fit T names (q ∷ qs) = Fits T names q × All_fit T names qs
+
+-- The same without a look at how much room the stack has. For a proof about a loop, in which a few words are above
+-- others that aren't known.
+mod _ {V O : Type 0} (I : Instructions V O) where
+  abbrev loosely : Shape → ℕ → Option (List ℕ × List ℕ) → V → (List ℕ → V → Result V O) → Result V O
+  loosely (valued n) o (some p) v k = cond (I.allows o p.0 v) (k (I.gives o p.0 v ∷ p.1) (I.leaves o p.0 v)) (halted I.breaks)
+  loosely (silent n) o (some p) v k = cond (I.allows o p.0 v) (k p.1 (I.leaves o p.0 v)) (halted I.breaks)
+  loosely (Shape.final n) o (some p) v k = cond (I.allows o p.0 v) (halted (I.ends o p.0 v)) (halted I.breaks)
+  loosely _ o _ v k = nothing
+
+  abbrev pub loose : (ℕ → List ℕ → V → Result V O) → List Instr → ℕ → List ℕ → V → Result V O
+  loose E [] pc st v = E pc st v
+  loose E (push n x ∷ is) pc st v = loose E is (pc + suc n) (x ∷ st) v
+  loose E (dup i ∷ is) pc st v = elim (nth i st) [ none ↦ nothing | some x ↦ loose E is (pc + 1) (x ∷ st) v ]
+  loose E (swap i ∷ is) pc [] v = nothing
+  loose E (swap i ∷ is) pc (x ∷ st) v = elim (nth i st) [ none ↦ nothing | some y ↦ loose E is (pc + 1) (y ∷ put i x st) v ]
+  loose E (pop ∷ is) pc [] v = nothing
+  loose E (pop ∷ is) pc (x ∷ st) v = loose E is (pc + 1) st v
+  loose E (dest ∷ is) pc st v = loose E is (pc + 1) st v
+  loose E (counter ∷ is) pc st v = loose E is (pc + 1) (pc ∷ st) v
+  loose E (jump ∷ is) pc [] v = nothing
+  loose E (jump ∷ is) pc (x ∷ st) v = cond (ltb 2 x) (E x st v) nothing
+  loose E (jumpi ∷ is) pc [] v = nothing
+  loose E (jumpi ∷ is) pc (x ∷ []) v = nothing
+  loose E (jumpi ∷ is) pc (x ∷ y ∷ st) v = cond (eqb y 0) (loose E is (pc + 1) st v) (cond (ltb 2 x) (E x st v) nothing)
+  loose E (op o ∷ is) pc st v = loosely (I.shape o) o (take (wants I (I.shape o)) st) v (λ st v. loose E is (pc + 1) st v)
+
+  len-put : (i x : ℕ) → (st : List ℕ) → len (put i x st) ≡ len st
+  len-put i x [] = refl
+  len-put zero x (y ∷ st) = refl
+  len-put (suc i) x (y ∷ st) = ap suc (len-put i x st)
+
+  taken-less : (x : ℕ) → (o : Option (List ℕ × List ℕ)) → (p : List ℕ × List ℕ) → lifter.Machine.taken x o ≡ some p → (n : ℕ) → ((q : List ℕ × List ℕ) → o ≡ some q → len q.1 ≤ n) → len p.1 ≤ n
+  taken-less x none p h n k = grind_qf h
+  taken-less x (some q) p h n k = subst (λ (t : List ℕ × List ℕ). len t.1 ≤ n) (from-some h) (k q refl)
+    where
+      from-some : {A : Type 0} → {a b : A} → some a ≡ some b → a ≡ b
+      from-some h = grind_qf h
+
+  len-take : (n : ℕ) → (st : List ℕ) → (p : List ℕ × List ℕ) → take n st ≡ some p → len p.1 ≤ len st
+  len-take zero st p h = subst (λ (t : List ℕ × List ℕ). len t.1 ≤ len st) (from-some h) (native.Nat.le_refl (len st))
+    where
+      from-some : {A : Type 0} → {a b : A} → some a ≡ some b → a ≡ b
+      from-some h = grind_qf h
+  len-take (suc n) [] p h = grind_qf h
+  len-take (suc n) (x ∷ st) p h = omega (taken-less x (take n st) p h (len st) (len-take n st))
+
+  mod _ (E : ℕ → List ℕ → V → Result V O) where
+    room : (n : ℕ) → n < 1024 → {a b : Result V O} → a ≡ b → cond (ltb n 1024) a nothing ≡ b
+    room n l p = rw ((ltb-eq-true_iff n 1024).1 l) p
+
+    pub loose-is : (is : List Instr) → (pc : ℕ) → (st : List ℕ) → (v : V) → len st + len is ≤ 1024 → pace I E is pc st v ≡ loose E is pc st v
+    loose-is [] pc st v h = refl
+    loose-is (push n x ∷ is) pc st v h = room (len st) (omega h) (loose-is is (pc + suc n) (x ∷ st) v (omega h))
+    loose-is (dup i ∷ is) pc st v h = room (len st) (omega h) (go (nth i st) (λ x. loose-is is (pc + 1) (x ∷ st) v (omega h)))
+      where
+        go : (o : Option ℕ) → ((x : ℕ) → pace I E is (pc + 1) (x ∷ st) v ≡ loose E is (pc + 1) (x ∷ st) v) →
+          elim o [ none ↦ nothing | some x ↦ pace I E is (pc + 1) (x ∷ st) v ] ≡ elim o [ none ↦ nothing | some x ↦ loose E is (pc + 1) (x ∷ st) v ]
+        go none k = refl
+        go (some x) k = k x
+    loose-is (swap i ∷ is) pc [] v h = refl
+    loose-is (swap i ∷ is) pc (x ∷ st) v h = go (nth i st) (λ y. loose-is is (pc + 1) (y ∷ put i x st) v (omega (h, len-put i x st)))
+      where
+        go : (o : Option ℕ) → ((y : ℕ) → pace I E is (pc + 1) (y ∷ put i x st) v ≡ loose E is (pc + 1) (y ∷ put i x st) v) →
+          elim o [ none ↦ nothing | some y ↦ pace I E is (pc + 1) (y ∷ put i x st) v ] ≡ elim o [ none ↦ nothing | some y ↦ loose E is (pc + 1) (y ∷ put i x st) v ]
+        go none k = refl
+        go (some y) k = k y
+    loose-is (pop ∷ is) pc [] v h = refl
+    loose-is (pop ∷ is) pc (x ∷ st) v h = loose-is is (pc + 1) st v (omega h)
+    loose-is (dest ∷ is) pc st v h = loose-is is (pc + 1) st v (omega h)
+    loose-is (counter ∷ is) pc st v h = room (len st) (omega h) (loose-is is (pc + 1) (pc ∷ st) v (omega h))
+    loose-is (jump ∷ is) pc [] v h = refl
+    loose-is (jump ∷ is) pc (x ∷ st) v h = refl
+    loose-is (jumpi ∷ is) pc [] v h = refl
+    loose-is (jumpi ∷ is) pc (x ∷ []) v h = refl
+    loose-is (jumpi ∷ is) pc (x ∷ y ∷ st) v h = ap (λ t. cond (eqb y 0) t (cond (ltb 2 x) (E x st v) nothing)) (loose-is is (pc + 1) st v (omega h))
+    loose-is (op o ∷ is) pc st v h = go (I.shape o) (take (wants I (I.shape o)) st) (len-take (wants I (I.shape o)) st) (λ st v. loose-is is (pc + 1) st v)
+      where
+        A : List ℕ → V → Result V O
+        A st v = pace I E is (pc + 1) st v
+        B : List ℕ → V → Result V O
+        B st v = loose E is (pc + 1) st v
+        go : (z : Shape) → (q : Option (List ℕ × List ℕ)) → ((p : List ℕ × List ℕ) → q ≡ some p → len p.1 ≤ len st) →
+          ((st : List ℕ) → (v : V) → len st + len is ≤ 1024 → A st v ≡ B st v) → act I z o q v A ≡ loosely z o q v B
+        go unknown none l k = refl
+        go unknown (some p) l k = refl
+        go (valued n) none l k = refl
+        go (silent n) none l k = refl
+        go (Shape.final n) none l k = refl
+        go (valued n) (some p) l k = let u : len p.1 ≤ len st = l p refl in
+          ap (λ t. cond (I.allows o p.0 v) t (halted I.breaks)) (room (len p.1) (omega (u, h)) (k (I.gives o p.0 v ∷ p.1) (I.leaves o p.0 v) (omega (u, h))))
+        go (silent n) (some p) l k = let u : len p.1 ≤ len st = l p refl in ap (λ t. cond (I.allows o p.0 v) t (halted I.breaks)) (k p.1 (I.leaves o p.0 v) (omega (u, h)))
+        go (Shape.final n) (some p) l k = refl
+
+  -- One block of `flow_over`.
+  pub block-is : (E : ℕ → List ℕ → V → Result V O) → (T : Table) → (n l : ℕ) → (b : Block) → T l ≡ some b → (st : List ℕ) → (v : V) → len st + len b.code ≤ 1024 →
+    flow_over I E T (suc n) l st v ≡ loose (flow_over I E T n) b.code l st v
+  block-is E T n l b q st v h = ap (λ t. from I t (flow_over I E T n) l st v) q ∙ loose-is (flow_over I E T n) b.code l st v h
+
+take-is : (n : ℕ) → (st : List ℕ) → (p : List ℕ × List ℕ) → take n st ≡ some p → (st ≡ p.0 ++ p.1) × (len p.0 ≡ n)
+take-is zero st p h = (ap (λ q. q.0 ++ q.1) (from-some h), sym (ap (λ q. len q.0) (from-some h)) )
+  where
+    from-some : {A : Type 0} → {a b : A} → some a ≡ some b → a ≡ b
+    from-some h = grind_qf h
+take-is (suc n) [] p h = grind_qf h
+take-is (suc n) (x ∷ st) p h = go (take n st) (take-is n st) h
+  where
+    from-some : {A : Type 0} → {a b : A} → some a ≡ some b → a ≡ b
+    from-some h = grind_qf h
+    go : (o : Option (List ℕ × List ℕ)) → ((q : List ℕ × List ℕ) → o ≡ some q → (st ≡ q.0 ++ q.1) × (len q.0 ≡ n)) → lifter.Machine.taken x o ≡ some p → (x ∷ st ≡ p.0 ++ p.1) × (len p.0 ≡ suc n)
+    go none f h = grind_qf h
+    go (some q) f h = let u : _ = f q refl in let e : (x ∷ q.0, q.1) ≡ p = from-some h in (ap (λ t. x ∷ t) (u.0) ∙ ap (λ q. q.0 ++ q.1) e, sym (ap (λ q. len q.0) e) ∙ ap suc (u.1))
+
+-- Where the block at this label jumps to, the first place in its code first.
+abbrev aims : List Instr → List ℕ
+aims (push n x ∷ jump ∷ is) = x ∷ aims is
+aims (push n x ∷ jumpi ∷ is) = x ∷ aims is
+aims (i ∷ is) = aims is
+aims [] = []
+
+-- The numbers that it pushes otherwise, such as where a function that it calls has to return to.
+abbrev kept_back : List Instr → List ℕ
+kept_back (push n x ∷ jump ∷ is) = kept_back is
+kept_back (push n x ∷ jumpi ∷ is) = kept_back is
+kept_back (push n x ∷ is) = x ∷ kept_back is
+kept_back (i ∷ is) = kept_back is
+kept_back [] = []
+
+abbrev number_at : ℕ → List ℕ → ℕ
+number_at k [] = 0
+number_at zero (x ∷ xs) = x
+number_at (suc k) (x ∷ xs) = number_at k xs
+
+abbrev pub leads : Table → ℕ → ℕ → ℕ
+leads T l k = elim (T l) [ none ↦ 0 | some b ↦ number_at k (aims b.code) ]
+
+abbrev pub pushed : Table → ℕ → ℕ → ℕ
+pushed T l k = elim (T l) [ none ↦ 0 | some b ↦ number_at k (kept_back b.code) ]
+
+-- If it ends, the bytecode ends in the same way.
+mod _ {V O : Type 0} (I : Instructions V O) (c : Code) (T : Table) (right : Right c T) where
+  abbrev Reaches : State V O → O → Type 0
+  Reaches s o = (m : ℕ) × (run I c m s ≡ ended o)
+
+  first : {s t : State V O} → {o : O} → step I c s ≡ t → Reaches t o → Reaches s o
+  first p (m, q) = (suc m, ap (run I c m) p ∙ q)
+
+  does : (pc : ℕ) → (st : List ℕ) → (v : V) → (K : Kind) → (t : State V O) → kind_of (read c pc 1) ≡ K → perform I c K pc st v ≡ t → step I c (at pc st v) ≡ t
+  does pc st v K t k h = rw k h
+
+  fits : (pc : ℕ) → (st : List ℕ) → (v : V) → len st ≤ 1024 → fit {V = V} {O = O} pc st v ≡ at pc st v
+  fits pc st v h = rw ((leb-eq-true_iff (len st) 1024).1 h) refl
+
+  abbrev Good : (ℕ → List ℕ → V → Result V O) → Type 0
+  Good E = (l : ℕ) → (st : List ℕ) → (v : V) → (o : O) → E l st v ≡ halted o → Reaches (at l st v) o × (0 < l → lands c l ≡ true)
+
+  no-end : {o : O} → {A : Type 0} → (let r : Result V O = nothing in r ≡ halted o) → A
+  no-end h = grind_qf h
+
+  -- If the test fails there is no end.
+  passes : {A : Type 0} → (t : Bool) → {r : Result V O} → {o : O} → (t ≡ true → r ≡ halted o → A) → cond t r nothing ≡ halted o → A
+  passes true f h = f refl h
+  passes false f h = no-end h
+
+  -- One that isn't allowed ends the run.
+  permits : {A : Type 0} → (t : Bool) → {r : Result V O} → {o : O} → (t ≡ true → r ≡ halted o → A) → (t ≡ false → I.breaks ≡ o → A) → cond t r (halted I.breaks) ≡ halted o → A
+  permits true f g h = f refl h
+  permits false f g h = g refl (grind_qf h)
+
+  finds : {A B : Type 0} → (q : Option A) → {f : A → Result V O} → {o : O} → ((x : A) → q ≡ some x → f x ≡ halted o → B) → elim q [ none ↦ nothing | some x ↦ f x ] ≡ halted o → B
+  finds none f h = no-end h
+  finds (some x) f h = f x refl h
+
+  mod _ (E : ℕ → List ℕ → V → Result V O) (good : Good E) where
+    goes : (pc l : ℕ) → (st rest : List ℕ) → (v : V) → (o : O) → 0 < l → step I c (at pc st v) ≡ land c l rest v → E l rest v ≡ halted o → Reaches (at pc st v) o
+    goes pc l st rest v o p s h = let g : _ = good l rest v o h in first (s ∙ ap (λ t. cond t (at l rest v) lifter.Machine.failed) (g.1 p)) (g.0)
+
+    acts-fine : (pc o : ℕ) → (z : Shape) → I.shape o ≡ z → (st : List ℕ) → (v : V) → (k : List ℕ → V → Result V O) → (r : O) → kind_of (read c pc 1) ≡ acts o →
+      ((st : List ℕ) → (v : V) → k st v ≡ halted r → Reaches (at (pc + 1) st v) r) →
+      act I z o (take (wants I z) st) v k ≡ halted r → Reaches (at pc st v) r
+    acts-fine pc o z hz st v k r q next h = go z hz (take (wants I z) st) refl h
+      where
+        same_end : {a b : O} → (let r : Result V O = halted a in r ≡ halted b) → a ≡ b
+        same_end h = grind_qf h
+        go : (z : Shape) → I.shape o ≡ z → (p : Option (List ℕ × List ℕ)) → take (wants I z) st ≡ p → act I z o p v k ≡ halted r → Reaches (at pc st v) r
+        go unknown hz none hp h = no-end h
+        go unknown hz (some p) hp h = no-end h
+        go (valued n) hz none hp h = no-end h
+        go (silent n) hz none hp h = no-end h
+        go (Shape.final n) hz none hp h = no-end h
+        go (valued n) hz (some p) hp h = permits (I.allows o p.0 v) (λ ok h. passes (ltb (len p.1) 1024) (λ l h.
+          first (does pc st v (acts o) _ q (rw (hz, hp, ok) (fits (pc + 1) (I.gives o p.0 v ∷ p.1) (I.leaves o p.0 v) (omega ((ltb-eq-true_iff _ _).0 l)))))
+            (next (I.gives o p.0 v ∷ p.1) (I.leaves o p.0 v) h)) h) (λ no e. (1, does pc st v (acts o) _ q (rw (hz, hp, no) refl) ∙ ap ended e)) h
+        go (silent n) hz (some p) hp h = permits (I.allows o p.0 v) (λ ok h.
+          first (does pc st v (acts o) _ q (rw (hz, hp, ok) refl)) (next p.1 (I.leaves o p.0 v) h)) (λ no e. (1, does pc st v (acts o) _ q (rw (hz, hp, no) refl) ∙ ap ended e)) h
+        go (Shape.final n) hz (some p) hp h = permits (I.allows o p.0 v) (λ ok h.
+          let stop : step I c (at pc st v) ≡ ended (I.ends o p.0 v) = does pc st v (acts o) _ q (rw (hz, hp, ok) refl) in
+          (1, stop ∙ ap ended (same_end h))) (λ no e. (1, does pc st v (acts o) _ q (rw (hz, hp, no) refl) ∙ ap ended e)) h
+
+    pace-fine : (is : List Instr) → (pc : ℕ) → (st : List ℕ) → (v : V) → (o : O) → Holds c pc is → pace I E is pc st v ≡ halted o → Reaches (at pc st v) o
+    pace-fine [] pc st v o h e = (good pc st v o e).0
+    pace-fine (push n x ∷ is) pc st v o h e = passes (ltb (len st) 1024) (λ l e.
+      first (does pc st v (pushes n) _ h.0 (rw h.1 (fits (pc + suc n) (x ∷ st) v (omega ((ltb-eq-true_iff _ _).0 l))))) (pace-fine is (pc + suc n) (x ∷ st) v o h.2 e)) e
+    pace-fine (dup i ∷ is) pc st v o h e = passes (ltb (len st) 1024) (λ l e. finds (nth i st) (λ x hx e.
+      first (does pc st v (copies i) _ h.0 (rw hx (fits (pc + 1) (x ∷ st) v (omega ((ltb-eq-true_iff _ _).0 l))))) (pace-fine is (pc + 1) (x ∷ st) v o h.2 e)) e) e
+    pace-fine (swap i ∷ is) pc [] v o h e = no-end e
+    pace-fine (swap i ∷ is) pc (x ∷ st) v o h e = finds (nth i st) (λ y hy e.
+      first (does pc (x ∷ st) v (swaps i) _ h.0 (rw hy refl)) (pace-fine is (pc + 1) (y ∷ put i x st) v o h.2 e)) e
+    pace-fine (pop ∷ is) pc [] v o h e = no-end e
+    pace-fine (pop ∷ is) pc (x ∷ st) v o h e = first (does pc (x ∷ st) v drops _ h.0 refl) (pace-fine is (pc + 1) st v o h.2 e)
+    pace-fine (dest ∷ is) pc st v o h e = first (does pc st v marks _ h.0 refl) (pace-fine is (pc + 1) st v o h.2 e)
+    pace-fine (counter ∷ is) pc st v o h e = passes (ltb (len st) 1024) (λ l e.
+      first (does pc st v counts _ h.0 (fits (pc + 1) (pc ∷ st) v (omega ((ltb-eq-true_iff _ _).0 l)))) (pace-fine is (pc + 1) (pc ∷ st) v o h.2 e)) e
+    pace-fine (jump ∷ is) pc [] v o h e = no-end e
+    pace-fine (jump ∷ is) pc (x ∷ st) v o h e = passes (ltb 2 x) (λ l e. goes pc x (x ∷ st) st v o (omega ((ltb-eq-true_iff 2 x).0 l)) (does pc (x ∷ st) v jumps _ h.0 refl) e) e
+    pace-fine (jumpi ∷ is) pc [] v o h e = no-end e
+    pace-fine (jumpi ∷ is) pc (x ∷ []) v o h e = no-end e
+    pace-fine (jumpi ∷ is) pc (x ∷ y ∷ st) v o h e = choose (pace-fine is (pc + 1) st v o h.2) (eqb y 0) refl e
+      where
+        choose : (pace I E is (pc + 1) st v ≡ halted o → Reaches (at (pc + 1) st v) o) → (t : Bool) → eqb y 0 ≡ t → cond t (pace I E is (pc + 1) st v) (cond (ltb 2 x) (E x st v) nothing) ≡ halted o → Reaches (at pc (x ∷ y ∷ st) v) o
+        choose next true q e = first (does pc (x ∷ y ∷ st) v jumps_if _ h.0 (rw q refl)) (next e)
+        choose next false q e = passes (ltb 2 x) (λ l e. goes pc x (x ∷ y ∷ st) st v o (omega ((ltb-eq-true_iff 2 x).0 l)) (does pc (x ∷ y ∷ st) v jumps_if _ h.0 (rw q refl)) e) e
+    pace-fine (op a ∷ is) pc st v o h e = acts-fine pc a (I.shape a) refl st v (λ st v. pace I E is (pc + 1) st v) o h.0 (λ st v e. pace-fine is (pc + 1) st v o h.2 e) e
+
+  block-good : (E : ℕ → List ℕ → V → Result V O) → Good E → (l : ℕ) → (st : List ℕ) → (v : V) → (o : O) → from I (T l) E l st v ≡ halted o → Reaches (at l st v) o × (0 < l → lands c l ≡ true)
+  block-good E good l st v o h = go (T l) refl h
+    where
+      go : (b : Option Block) → T l ≡ b → from I b E l st v ≡ halted o → Reaches (at l st v) o × (0 < l → lands c l ≡ true)
+      go none q h = no-end h
+      go (some b) q h = (pace-fine E good b.code l st v o (right l b q).0 h, (right l b q).1)
+
+  over-good : (E : ℕ → List ℕ → V → Result V O) → Good E → (fuel : ℕ) → Good (flow_over I E T fuel)
+  over-good E good zero l st v o h = good l st v o h
+  over-good E good (suc fuel) l st v o h = block-good (flow_over I E T fuel) (over-good E good fuel) l st v o h
+
+  mod _ (cuts : Cuts) (parts : List Part) (names : ℕ → ℕ → ℕ) (short : Shorts I T names cuts) (fit : All_fit I T names parts) where
+    fit-at : (qs : List Part) → All_fit I T names qs → (l : ℕ) → (q : Part) → part_at qs l ≡ some q → Fits I T names q × (l ≡ q.label)
+    fit-at [] w l q h = grind_qf h
+    fit-at (p ∷ qs) w l q h = by_case _ (eqb l p.label)
+      (λ e. let s : p ≡ q = same_part (subst (λ t. cond t (some p) (part_at qs l) ≡ some q) e h) in (subst (Fits I T names) s (w.0), (eqb-eq-true_iff l p.label).0 e ∙ ap (λ t. t.label) s))
+      (λ e. fit-at qs (w.1) l q (subst (λ t. cond t (some p) (part_at qs l) ≡ some q) e h))
+      where
+        same_part : {a b : Part} → some a ≡ some b → a ≡ b
+        same_part h = grind_qf h
+
+    short-at : (ps : Cuts) → Shorts I T names ps → (l k : ℕ) → cut_at ps l ≡ some k → Short I T (names k) l
+    short-at [] w l k h = grind_qf h
+    short-at (p ∷ ps) w l k h = by_case _ (eqb l p.0)
+      (λ q. subst (λ t. Short I T (names t) l) (same_number (subst (λ t. cond t (some p.1) (cut_at ps l) ≡ some k) q h)) (subst (λ t. Short I T (names p.1) t) (sym ((eqb-eq-true_iff l p.0).0 q)) (w.0)))
+      (λ q. short-at ps (w.1) l k (subst (λ t. cond t (some p.1) (cut_at ps l) ≡ some k) q h))
+      where
+        same_number : {a b : ℕ} → some a ≡ some b → a ≡ b
+        same_number h = grind_qf h
+
+    flow-good : (fuel : ℕ) → Good (flow I cuts parts names T fuel)
+    flow-good zero l st v o h = no-end h
+    flow-good (suc fuel) l st v o h = go (flow-good fuel) (cut_at cuts l) refl h
+      where
+        E : ℕ → List ℕ → V → Result V O
+        E = flow I cuts parts names T fuel
+        go : Good E → (q : Option ℕ) → cut_at cuts l ≡ q → elim q [ some k ↦ over_cut I (names k) E st v | none ↦ elim (part_at parts l) [ some q ↦ over_part I names q E st v | none ↦ from I (T l) E l st v ] ] ≡ halted o → Reaches (at l st v) o × (0 < l → lands c l ≡ true)
+        go ih none q h = apart (part_at parts l) refl h
+          where
+            apart : (b : Option Part) → part_at parts l ≡ b → elim b [ some q ↦ over_part I names q E st v | none ↦ from I (T l) E l st v ] ≡ halted o → Reaches (at l st v) o × (0 < l → lands c l ≡ true)
+            apart none q h = block-good E ih l st v o h
+            apart (some q) e h = finds (take q.takes st) (λ p hp h. passes (leb (len p.1) (UNDER I) && words p.0) (λ t h.
+              let u : _ = both_true _ _ t in let s : _ = take-is q.takes st p hp in let f : _ = fit-at parts fit l q e in
+              let g : (n : ℕ) × (flow_over I E T (suc n) q.label (p.0 ++ p.1) v ≡ done_by I names q E p.0 p.1 v) = f.0 E p.0 p.1 v (s.1) (u.1) ((leb-eq-true_iff _ _).0 (u.0)) in
+              over-good E ih (suc (g.0)) l st v o ((λ i. flow_over I E T (suc (g.0)) ((f.1) i) ((s.0) i) v) ∙ g.1 ∙ h)) h) h
+        go ih (some k) q h = cut st h
+          where
+            cut : (st : List ℕ) → over_cut I (names k) E st v ≡ halted o → Reaches (at l st v) o × (0 < l → lands c l ≡ true)
+            cut [] h = no-end h
+            cut (x ∷ []) h = no-end h
+            cut (x ∷ r ∷ st) h = passes (ltb 2 r && (leb (len st) (BELOW I) && ltb x W)) (λ t h.
+              let u : _ = both_true _ _ t in let u' : _ = both_true _ _ (u.1) in
+              let s : (n : ℕ) × (flow_over I E T (suc n) l (x ∷ r ∷ st) v ≡ E r (names k x ∷ st) v) =
+                short-at cuts short l k q E x r st v ((ltb-eq-true_iff 2 r).0 (u.0)) ((leb-eq-true_iff _ _).0 (u'.0)) ((ltb-eq-true_iff x W).0 (u'.1)) in
+              over-good E ih (suc (s.0)) l (x ∷ r ∷ st) v o (s.1 ∙ h)) h
+
+    pub flows : (fuel : ℕ) → (v : V) → (o : O) → flow I cuts parts names T fuel 0 [] v ≡ halted o → (m : ℕ) × (run I c m (at 0 [] v) ≡ ended o)
+    flows fuel v o h = (flow-good fuel 0 [] v o h).0
+
+-- The same on unknown words, which gives a tree.
+abbrev put_in : ℕ → Exp → List Exp → List Exp
+put_in = put
+
+-- What is left of so many parts, if a word takes its own of them.
+abbrev weigh : ℕ → Exp → ℕ
+weigh zero e = 0
+weigh (suc n) (uno o a) = weigh n a
+weigh (suc n) (duo o a b) = weigh (weigh n a) b
+weigh (suc n) (trio o a b m) = weigh (weigh (weigh n a) b) m
+weigh (suc n) (input a) = weigh n a
+weigh (suc n) (code_at a) = weigh n a
+weigh (suc n) (recalled a) = weigh n a
+weigh (suc n) (held k a) = weigh n a
+weigh (suc n) (kept k a) = weigh n a
+weigh (suc n) (named k a) = weigh n a
+weigh (suc n) (asked o a k i) = weigh n a
+weigh (suc n) _ = n
+
+-- A word with too many parts gets a name, as a word that was found in a memory that has just this. A square of a square, and so
+-- on, has more parts than can be written down. If the limit is 0, nothing gets one.
+abbrev pub brief : ℕ → Exp → Sym → (Exp → Sym → Tree) → Tree
+brief big x s k = cond (eqb big 0) (k x s) (cond (eqb (weigh big x) 0) (noting s.count (put_at 32 [] 0 x none_yet) [] 0 32 (k (got s.count) (record s { count = suc s.count }))) (k x s))
+
+abbrev acted : ℕ → Shape → ℕ → Option (List Exp × List Exp) → Sym → (List Exp → Sym → Tree) → Tree
+acted big (valued n) o (some p) s k = pick (λ _ _ _. lost) o giving p.0 s (λ t x. cond (ltb (len p.1) 1024) (brief big x t (λ x t. k (x ∷ p.1) t)) lost)
+acted big (silent n) o (some p) s k = pick (λ _ _ _. lost) o acting p.0 s (λ t. k p.1 t)
+acted big (Shape.final n) o (some p) s k = pick (λ _ _. lost) o ending p.0 s
+acted big _ o _ s k = lost
+
+abbrev needs : Shape → ℕ
+needs unknown = 0
+needs (valued n) = n
+needs (silent n) = n
+needs (Shape.final n) = n
+
+abbrev leap_to : Blocks → Exp → List Exp → Sym → Tree
+leap_to E x xs s = with_option (numbered x) λ p. cond (ltb 2 (p.0 % W)) (E (p.0 % W) xs s) fails
+
+-- One block. Words that take more parts than the limit get names.
+abbrev pub track_in : ℕ → Blocks → List Instr → ℕ → List Exp → Sym → Tree
+track_in big E [] pc xs s = E pc xs s
+track_in big E (push n x ∷ is) pc xs s = cond (ltb (len xs) 1024) (cond (ltb x W) (track_in big E is (pc + suc n) (num x ∷ xs) s) lost) lost
+track_in big E (dup i ∷ is) pc xs s = cond (ltb (len xs) 1024) (with_option (nth i xs) λ x. track_in big E is (pc + 1) (x ∷ xs) s) lost
+track_in big E (swap i ∷ is) pc [] s = lost
+track_in big E (swap i ∷ is) pc (x ∷ xs) s = with_option (nth i xs) λ y. track_in big E is (pc + 1) (y ∷ put_in i x xs) s
+track_in big E (pop ∷ is) pc [] s = lost
+track_in big E (pop ∷ is) pc (x ∷ xs) s = track_in big E is (pc + 1) xs s
+track_in big E (dest ∷ is) pc xs s = track_in big E is (pc + 1) xs s
+track_in big E (counter ∷ is) pc xs s = cond (ltb (len xs) 1024) (cond (ltb pc W) (track_in big E is (pc + 1) (num pc ∷ xs) s) lost) lost
+track_in big E (jump ∷ is) pc [] s = lost
+track_in big E (jump ∷ is) pc (x ∷ xs) s = leap_to E x xs s
+track_in big E (jumpi ∷ is) pc [] s = lost
+track_in big E (jumpi ∷ is) pc (x ∷ []) s = lost
+track_in big E (jumpi ∷ is) pc (x ∷ y ∷ xs) s = fork s.facts y (λ f. track_in big E is (pc + 1) xs (learnt s f)) (λ f. leap_to E x xs (learnt s f))
+track_in big E (op o ∷ is) pc xs s = acted big (shape_of o) o (take (needs (shape_of o)) xs) s (λ xs s. track_in big E is (pc + 1) xs s)
+
+abbrev pub track : Blocks → List Instr → ℕ → List Exp → Sym → Tree
+track = track_in 0
+
+abbrev from_block : Option Block → Blocks → Blocks
+from_block none E l xs s = lost
+from_block (some b) E l xs s = track E b.code l xs s
+
+abbrev leap_over : ℕ → Blocks → List Exp → Sym → Tree
+leap_over k E (x ∷ r ∷ xs) s = with_option (numbered r) λ p. cond (ltb 2 (p.0 % W) && leb (len xs) 900) (E (p.0 % W) (known s.facts (named k x) ∷ xs) s) lost
+leap_over k E _ s = lost
+
+-- The same with one more answer.
+abbrev counted : Sym → Facts → Sym
+counted s f = record s { facts = f; count = suc s.count }
+
+abbrev work_at : Part → Blocks → Sym → List Exp × List Exp → Tree
+work_at q E s p = cond (leb (len p.1) 800) (working s.count q.name p.0 (fork s.facts (got s.count)
+  (λ f. track E q.ill 0 p.1 (counted s f)) (λ f. working (suc s.count) (suc q.name) p.0 (track E q.well 0 (got (suc s.count) ∷ p.1) (counted (counted s f) f))))) lost
+
+abbrev pub trace : Cuts → List Part → Table → ℕ → Blocks
+trace cuts parts T zero l xs s = lost
+trace cuts parts T (suc fuel) l xs s = elim (cut_at cuts l) [ some k ↦ leap_over k (trace cuts parts T fuel) xs s
+  | none ↦ elim (part_at parts l) [ some q ↦ with_option (take q.takes xs) (work_at q (trace cuts parts T fuel) s) | none ↦ from_block (T l) (trace cuts parts T fuel) l xs s ] ]
+
+mod _ {Rest : Type 0} (G : Scene Rest) (fair : Fair G) where
+  abbrev va : Exp → ℕ
+  va = eval G
+  abbrev I : Instructions (World Rest) (Ending Rest)
+  I = evm G.outside G.call
+  abbrev Fate : Type 0
+  Fate = Result (World Rest) (Ending Rest)
+  abbrev vals : List Exp → List ℕ
+  vals = evals G
+
+  same_run : (t : Tree) → {a b : Fate} → a ≡ b → Follows G t a → Follows G t b
+  same_run t p h = subst (Follows G t) p h
+
+  len-vals : (xs : List Exp) → len (vals xs) ≡ len xs
+  len-vals [] = refl
+  len-vals (x ∷ xs) = ap suc (len-vals xs)
+
+  nth-vals : (i : ℕ) → (xs : List Exp) → (x : Exp) → nth i xs ≡ some x → nth i (vals xs) ≡ some (va x)
+  nth-vals i [] x h = grind_qf
+  nth-vals zero (y ∷ xs) x h = grind_qf
+  nth-vals (suc i) (y ∷ xs) x h = nth-vals i xs x h
+
+  put-vals : (i : ℕ) → (xs : List Exp) → (x : Exp) → put i (va x) (vals xs) ≡ vals (put_in i x xs)
+  put-vals i [] x = refl
+  put-vals zero (y ∷ xs) x = refl
+  put-vals (suc i) (y ∷ xs) x = ap (λ t. va y ∷ t) (put-vals i xs x)
+
+  take-vals : (n : ℕ) → (xs : List Exp) → (p : List Exp × List Exp) → take n xs ≡ some p → take n (vals xs) ≡ some (vals p.0, vals p.1)
+  take-vals zero xs p h = ap (λ q. some (vals q.0, vals q.1)) (from-some h)
+    where
+      from-some : {A : Type 0} → {a b : A} → some a ≡ some b → a ≡ b
+      from-some h = grind_qf h
+  take-vals (suc n) [] p h = grind_qf h
+  take-vals (suc n) (x ∷ xs) p h = go (take n xs) (take-vals n xs) h
+    where
+      from-some : {A : Type 0} → {a b : A} → some a ≡ some b → a ≡ b
+      from-some h = grind_qf h
+      go : (o : Option (List Exp × List Exp)) → ((q : List Exp × List Exp) → o ≡ some q → take n (vals xs) ≡ some (vals q.0, vals q.1)) → lifter.Machine.taken x o ≡ some p → lifter.Machine.taken (va x) (take n (vals xs)) ≡ some (vals p.0, vals p.1)
+      go none f h = grind_qf h
+      go (some q) f h = ap (lifter.Machine.taken (va x)) (f q refl) ∙ ap (λ q. some (vals q.0, vals q.1)) (from-some h)
+
+  abbrev pub Same : Blocks → (ℕ → List ℕ → World Rest → Fate) → Type 0
+  Same E F = (l : ℕ) → (xs : List Exp) → (s : Sym) → Known G s.facts → Follows G (E l xs s) (F l (vals xs) (world G s))
+
+  both-are : {a b : Bool} → a ≡ true → b ≡ true → a && b ≡ true
+  both-are p q = rw (p, q) refl
+
+  -- A test that both sides make.
+  both : (t : Bool) → {a : Tree} → {r : Fate} → (t ≡ true → Follows G a r) → Follows G (cond t a lost) (cond t r nothing)
+  both true h = h refl
+  both false h = tt
+
+  -- The word with this name is that one.
+  named-is : (x : Exp) → (s : Sym) → (G.answers s.count).result ≡ fetch 32 (memory G (put_at 32 [] 0 x none_yet)) (0 + lifter.Places.sums G []) % W → va (got s.count) ≡ va x
+  named-is x s e = e ∙ ap (λ t. t % W) (lifter.Memory.fetch-within 32 0 32 _ 0 (va x) 0 omega omega ∙ whole) ∙ mod-eq_of_lt {n = va x} {m = W} (eval-small G fair x)
+    where
+      whole : va x / 256 ^ 0 % 256 ^ 32 ≡ va x
+      whole = omega (eval-small G fair x)
+
+  mod _ (big : ℕ) (E : Blocks) (F : ℕ → List ℕ → World Rest → Fate) (ok : Same E F) where
+    leaps : (x : Exp) → (xs : List Exp) → (s : Sym) → Known G s.facts → Follows G (leap_to E x xs s) (cond (ltb 2 (va x)) (F (va x) (vals xs) (world G s)) nothing)
+    leaps x xs s kn = by_option G (numbered x) _ _ λ p hp.
+      same_run _ (λ i. cond (ltb 2 (va ((sym (p.1)) i))) (F (va ((sym (p.1)) i)) (vals xs) (world G s)) nothing) (go (ltb 2 (p.0 % W)) (ok (p.0 % W) xs s kn))
+      where
+        go : (t : Bool) → {a : Tree} → {b : Fate} → Follows G a b → Follows G (cond t a fails) (cond t b nothing)
+        go true f = f
+        go false f = refl
+
+    acted-is : (o : ℕ) → (z : Shape) → (xs : List Exp) → (s : Sym) → Known G s.facts → (k : List Exp → Sym → Tree) → (k' : List ℕ → World Rest → Fate) →
+      ((xs : List Exp) → (s : Sym) → Known G s.facts → Follows G (k xs s) (k' (vals xs) (world G s))) →
+      Follows G (acted big z o (take (needs z) xs) s k) (act I z o (take (wants I z) (vals xs)) (world G s) k')
+    acted-is o z xs s kn k k' next = go z (take (needs z) xs) refl
+      where
+        brief-is : {ys : List Exp} → (x : Exp) → (t : Sym) → Known G t.facts → Follows G (brief big x t (λ x t. k (x ∷ ys) t)) (k' (va x ∷ vals ys) (world G t))
+        brief-is {ys} x t kt = plain (eqb big 0) (next (x ∷ ys) t kt)
+          where
+            named : (G.answers t.count).result ≡ fetch 32 (memory G (put_at 32 [] 0 x none_yet)) (0 + lifter.Places.sums G []) % W → Follows G (k (got t.count ∷ ys) (record t { count = suc t.count })) (k' (va x ∷ vals ys) (world G t))
+            named e = same_run _ (λ i. k' (named-is x t e i ∷ vals ys) (world G t)) (next (got t.count ∷ ys) (record t { count = suc t.count }) kt)
+            heavy : (b : Bool) → Follows G (k (x ∷ ys) t) (k' (va x ∷ vals ys) (world G t)) →
+              Follows G (cond b (noting t.count (put_at 32 [] 0 x none_yet) [] 0 32 (k (got t.count ∷ ys) (record t { count = suc t.count }))) (k (x ∷ ys) t)) (k' (va x ∷ vals ys) (world G t))
+            heavy true h = named
+            heavy false h = h
+            plain : (b : Bool) → Follows G (k (x ∷ ys) t) (k' (va x ∷ vals ys) (world G t)) →
+              Follows G (cond b (k (x ∷ ys) t) (cond (eqb (weigh big x) 0) (noting t.count (put_at 32 [] 0 x none_yet) [] 0 32 (k (got t.count ∷ ys) (record t { count = suc t.count }))) (k (x ∷ ys) t))) (k' (va x ∷ vals ys) (world G t))
+            plain true h = h
+            plain false h = heavy (eqb (weigh big x) 0) h
+        go : (z : Shape) → (p : Option (List Exp × List Exp)) → take (needs z) xs ≡ p → Follows G (acted big z o p s k) (act I z o (take (wants I z) (vals xs)) (world G s) k')
+        go unknown none hp = tt
+        go unknown (some p) hp = tt
+        go (valued n) none hp = tt
+        go (silent n) none hp = tt
+        go (Shape.final n) none hp = tt
+        go (valued n) (some p) hp = same_run _ (λ i. act I (valued n) o ((sym (take-vals n xs p hp)) i) (world G s) k')
+          (giving-right G fair o p.0 s _ (λ x w. cond (ltb (len (vals p.1)) 1024) (k' (x ∷ vals p.1) w) nothing) kn
+            (λ t x kt. same_run _ (λ i. cond (ltb ((sym (len-vals p.1)) i) 1024) (k' (va x ∷ vals p.1) (world G t)) nothing) (both (ltb (len p.1) 1024) (λ q. brief-is x t kt))))
+        go (silent n) (some p) hp = same_run _ (λ i. act I (silent n) o ((sym (take-vals n xs p hp)) i) (world G s) k')
+          (acting-right G fair o p.0 s _ (λ w. k' (vals p.1) w) kn (λ t kt. next p.1 t kt))
+        go (Shape.final n) (some p) hp = same_run _ (λ i. act I (Shape.final n) o ((sym (take-vals n xs p hp)) i) (world G s) k') (ending-right G fair o p.0 s kn)
+
+    pub track-is : (is : List Instr) → (pc : ℕ) → (xs : List Exp) → (s : Sym) → Known G s.facts → Follows G (track_in big E is pc xs s) (pace I F is pc (vals xs) (world G s))
+    track-is [] pc xs s kn = ok pc xs s kn
+    track-is (push n x ∷ is) pc xs s kn = same_run _ (λ i. cond (ltb ((sym (len-vals xs)) i) 1024) (pace I F is (pc + suc n) (x ∷ vals xs) (world G s)) nothing)
+      (both (ltb (len xs) 1024) (λ _. by_bool G (ltb x W) _ _ _ (λ q. same_run _ (λ i. pace I F is (pc + suc n) (mod-eq_of_lt ((ltb-eq-true_iff x W).0 q) i ∷ vals xs) (world G s)) (track-is is (pc + suc n) (num x ∷ xs) s kn)) (λ _. tt)))
+    track-is (dup i ∷ is) pc xs s kn = same_run _ (λ j. cond (ltb ((sym (len-vals xs)) j) 1024) (elim (nth i (vals xs)) [ none ↦ nothing | some x ↦ pace I F is (pc + 1) (x ∷ vals xs) (world G s) ]) nothing)
+      (both (ltb (len xs) 1024) (λ _. by_option G (nth i xs) _ _ λ x hx.
+        same_run _ (λ j. elim ((sym (nth-vals i xs x hx)) j) [ none ↦ nothing | some x ↦ pace I F is (pc + 1) (x ∷ vals xs) (world G s) ]) (track-is is (pc + 1) (x ∷ xs) s kn)))
+    track-is (swap i ∷ is) pc [] s kn = tt
+    track-is (swap i ∷ is) pc (x ∷ xs) s kn = by_option G (nth i xs) _ _ λ y hy.
+      same_run _ (λ j. elim ((sym (nth-vals i xs y hy)) j) [ none ↦ nothing | some y ↦ pace I F is (pc + 1) (y ∷ (sym (put-vals i xs x)) j) (world G s) ]) (track-is is (pc + 1) (y ∷ put_in i x xs) s kn)
+    track-is (pop ∷ is) pc [] s kn = tt
+    track-is (pop ∷ is) pc (x ∷ xs) s kn = track-is is (pc + 1) xs s kn
+    track-is (dest ∷ is) pc xs s kn = track-is is (pc + 1) xs s kn
+    track-is (counter ∷ is) pc xs s kn = same_run _ (λ i. cond (ltb ((sym (len-vals xs)) i) 1024) (pace I F is (pc + 1) (pc ∷ vals xs) (world G s)) nothing)
+      (both (ltb (len xs) 1024) (λ _. by_bool G (ltb pc W) _ _ _ (λ q. same_run _ (λ i. pace I F is (pc + 1) (mod-eq_of_lt ((ltb-eq-true_iff pc W).0 q) i ∷ vals xs) (world G s)) (track-is is (pc + 1) (num pc ∷ xs) s kn)) (λ _. tt)))
+    track-is (jump ∷ is) pc [] s kn = tt
+    track-is (jump ∷ is) pc (x ∷ xs) s kn = leaps x xs s kn
+    track-is (jumpi ∷ is) pc [] s kn = tt
+    track-is (jumpi ∷ is) pc (x ∷ []) s kn = tt
+    track-is (jumpi ∷ is) pc (x ∷ y ∷ xs) s kn = fork-is G fair s.facts kn y _ _ _
+      (λ f kf z. same_run _ (sym (ap (λ t. cond t (pace I F is (pc + 1) (vals xs) (world G s)) (cond (ltb 2 (va x)) (F (va x) (vals xs) (world G s)) nothing)) ((eqb-eq-true_iff _ _).1 z))) (track-is is (pc + 1) xs (learnt s f) kf))
+      (λ f kf z. same_run _ (sym (ap (λ t. cond t (pace I F is (pc + 1) (vals xs) (world G s)) (cond (ltb 2 (va x)) (F (va x) (vals xs) (world G s)) nothing)) ((eqb-eq-false_iff _ _).1 z))) (leaps x xs (learnt s f) kf))
+    track-is (op o ∷ is) pc xs s kn = acted-is o (shape_of o) xs s kn _ _ (λ xs s kn. track-is is (pc + 1) xs s kn)
+
+  leaps-over : (E : Blocks) → (F : ℕ → List ℕ → World Rest → Fate) → Same E F → (k : ℕ) → (xs : List Exp) → (s : Sym) → Known G s.facts → Follows G (leap_over k E xs s) (over_cut I (G.names k) F (vals xs) (world G s))
+  leaps-over E F ok k [] s kn = tt
+  leaps-over E F ok k (x ∷ []) s kn = tt
+  leaps-over E F ok k (x ∷ r ∷ xs) s kn = by_option G (numbered r) _ _ λ p hp.
+    by_bool G (ltb 2 (p.0 % W) && leb (len xs) 900) _ _ _ (λ q. let u : _ = both_true _ _ q in
+      let all : ltb 2 (va r) && (leb (len (vals xs)) (BELOW I) && ltb (va x) W) ≡ true = both-are (subst (λ t. ltb 2 (va t) ≡ true) (sym (p.1)) (u.0))
+        (both-are (subst (λ t. leb t 900 ≡ true) (sym (len-vals xs)) (u.1)) ((ltb-eq-true_iff (va x) W).1 (eval-small G fair x))) in
+      same_run _ ((λ i. F (va ((sym (p.1)) i)) ((known-is G s.facts kn (named k x)) i ∷ vals xs) (world G s)) ∙ sym (ap (λ t. cond t (F (va r) (G.names k (va x) ∷ vals xs) (world G s)) nothing) all))
+        (ok (p.0 % W) (known s.facts (named k x) ∷ xs) s kn)) (λ _. tt)
+
+  words-vals : (xs : List Exp) → words (vals xs) ≡ true
+  words-vals [] = refl
+  words-vals (x ∷ xs) = both-are ((ltb-eq-true_iff (va x) W).1 (eval-small G fair x)) (words-vals xs)
+
+  works-at : (E : Blocks) → (F : ℕ → List ℕ → World Rest → Fate) → Same E F → (q : Part) → (xs : List Exp) → (s : Sym) → Known G s.facts →
+    Follows G (with_option (take q.takes xs) (work_at q E s)) (over_part I G.names q F (vals xs) (world G s))
+  works-at E F ok q xs s kn = by_option G (take q.takes xs) _ _ λ p hp.
+    same_run _ (λ i. elim ((sym (take-vals q.takes xs p hp)) i) [ none ↦ nothing | some p ↦ cond (leb (len p.1) (UNDER I) && words p.0) (done_by I G.names q F p.0 p.1 (world G s)) nothing ])
+      (by_bool G (leb (len p.1) 800) _ _ _ (λ t.
+        let all : leb (len (vals p.1)) (UNDER I) && words (vals p.0) ≡ true = both-are (subst (λ n. leb n 800 ≡ true) (sym (len-vals p.1)) t) (words-vals p.0) in
+        let v : ℕ = G.names q.name (packed (vals p.0)) in
+        λ h. same_run _ (sym (ap (λ t. cond t (done_by I G.names q F (vals p.0) (vals p.1) (world G s)) nothing) all))
+          (fork-is G fair s.facts kn (got s.count) (λ f. track E q.ill 0 p.1 (counted s f)) (λ f. working (suc s.count) (suc q.name) p.0 (track E q.well 0 (got (suc s.count) ∷ p.1) (counted (counted s f) f))) _
+            (λ f kf z. same_run _ (sym (ap (λ t. cond t (pace I F q.ill 0 (vals p.1) (world G s)) (pace I F q.well 0 (G.names (suc q.name) (packed (vals p.0)) ∷ vals p.1) (world G s))) ((eqb-eq-true_iff _ _).1 (sym h ∙ z))))
+              (track-is 0 E F ok q.ill 0 p.1 (counted s f) kf))
+            (λ f kf z e. same_run _ ((λ i. pace I F q.well 0 (e i ∷ vals p.1) (world G s)) ∙ sym (ap (λ t. cond t (pace I F q.ill 0 (vals p.1) (world G s)) (pace I F q.well 0 (G.names (suc q.name) (packed (vals p.0)) ∷ vals p.1) (world G s)))
+                ((eqb-eq-false_iff _ _).1 (λ y. z (h ∙ y)))))
+              (track-is 0 E F ok q.well 0 (got (suc s.count) ∷ p.1) (counted (counted s f) f) kf)))) (λ _. tt))
+
+  trace-is : (cuts : Cuts) → (parts : List Part) → (T : Table) → (fuel : ℕ) → Same (trace cuts parts T fuel) (flow I cuts parts G.names T fuel)
+  trace-is cuts parts T zero l xs s kn = tt
+  trace-is cuts parts T (suc fuel) l xs s kn = go (trace-is cuts parts T fuel) (cut_at cuts l) (part_at parts l) (T l)
+    where
+      E : Blocks
+      E = trace cuts parts T fuel
+      F : ℕ → List ℕ → World Rest → Fate
+      F = flow I cuts parts G.names T fuel
+      go : Same E F → (q : Option ℕ) → (d : Option Part) → (b : Option Block) →
+        Follows G (elim q [ some k ↦ leap_over k E xs s | none ↦ elim d [ some q ↦ with_option (take q.takes xs) (work_at q E s) | none ↦ from_block b E l xs s ] ])
+          (elim q [ some k ↦ over_cut I (G.names k) F (vals xs) (world G s) | none ↦ elim d [ some q ↦ over_part I G.names q F (vals xs) (world G s) | none ↦ from I b F l (vals xs) (world G s) ] ])
+      go ih (some k) d b = leaps-over E F ih k xs s kn
+      go ih none (some q) b = works-at E F ih q xs s kn
+      go ih none none none = tt
+      go ih none none (some b) = track-is 0 E F ih b.code l xs s kn
+
+mod _ {Rest : Type 0} (O : Outside Rest) (C : Call) (o : Ordinary O C) (c : Chain Rest) (w : Words c) (names : ℕ → ℕ → ℕ) (small : (k x : ℕ) → names k x < W) where
+  -- Every run goes a way that the check found right, if the facts hold when it starts.
+  pub every-flow : (cuts : Cuts) → (parts : List Part) → (T : Table) → (fuel : ℕ) → (facts : Facts) → (check : List Step → End → Bool) → let t : Tree = trace cuts parts T fuel 0 [] (fresh facts) in
+    ordered 0 t ≡ true → judge check [] t ≡ true → Known (met O C o c w names small t) facts →
+    Way O C c names check (met O C o c w names small t) [] (flow (evm O C) cuts parts names T fuel 0 [] (begun O C c))
+  every-flow cuts parts T fuel facts check in_order right known =
+    let t : Tree = trace cuts parts T fuel 0 [] (fresh facts) in
+    way-of O C c names o w small check t in_order right _ (trace-is (met O C o c w names small t) (meets-fair O C c names o w small t) cuts parts T fuel 0 [] (fresh facts) known)

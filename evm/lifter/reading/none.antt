@@ -1,0 +1,26 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- What a project says of the loops in its contract if it has no `proofs/loops`: nothing, so each is followed round by
+-- round, and the reading gives up on one that goes on for too long.
+from Prim.Native.Nat use ℕ, ◌<◌
+from lifter.Flow use Part
+from lifter.Walk use Cuts
+from lifter.World use Call, Outside, W
+from std.Bool use false
+from std.List use List, []
+from std.Path use ◌≡◌
+
+abbrev pub cuts : Cuts
+cuts = []
+
+abbrev pub names : ℕ → ℕ → ℕ
+names k x = 0
+pub names-small : (k x : ℕ) → names k x < W
+names-small k x = omega
+
+pub cut-right : {Rest : Type 0} → Outside Rest → (C : Call) → C.reads ≡ false → Unit {0}
+cut-right O C h = tt
+
+abbrev pub parts : List Part
+parts = []
+pub parts-fit : {Rest : Type 0} → Outside Rest → (C : Call) → C.reads ≡ false → Unit {0}
+parts-fit O C h = tt

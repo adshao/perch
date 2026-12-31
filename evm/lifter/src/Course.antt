@@ -1,0 +1,112 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- What a contract writes between its calls to others. They may call it again, so a rule about its storage
+-- has to hold for each of these stretches: then it holds for whatever they add up to.
+from Prim.Native.Nat use ℕ, suc, zero, ◌%◌
+from lifter.Cases use Step, Went, call, test, staged, worked
+from lifter.Facts use chain_of, request_of, two-is, written
+from lifter.Places use Facts, Known, both_true, by_case, none-not, numbered, some-is
+from lifter.Sums use is, is-is, or, or-is
+from lifter.Terms use Exp, Fair, Scene, chain_at, eval, held, num
+from lifter.Walk use SChain, two
+from lifter.World use Chain, Outside, Request, W, binary, bit, write
+from native.Bool use eqb, eqb-eq-false_iff, eqb-eq-true_iff
+from std.Bool use Bool, cond, false, true, ◌&&◌
+from std.List use List, [], ◌∷◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+abbrev pub Rule : Type 1
+Rule = (ℕ → ℕ) → (ℕ → ℕ) → Type 0
+
+-- From one state to another by n calls to others, where all that lies between them keeps to the rule.
+abbrev pub Course : {Rest : Type 0} → Outside Rest → Rule → ℕ → Chain Rest → Chain Rest → Type 0
+Course O R zero c e = R c.storage e.storage
+Course O R (suc n) c e = (d : Chain _) × (Course O R n c d × ((r : Request) × R (O.calls r d).chain.storage e.storage))
+
+-- If a rule can be chained, and what others do keeps to it, then the whole does.
+pub whole : {Rest : Type 0} → (O : Outside Rest) → (R : Rule) → ((s t u : ℕ → ℕ) → R s t → R t u → R s u) → ((r : Request) → (d : Chain Rest) → R d.storage (O.calls r d).chain.storage) →
+  (n : ℕ) → (c e : Chain Rest) → Course O R n c e → R c.storage e.storage
+whole O R chained others zero c e h = h
+whole O R chained others (suc n) c e h = chained _ _ _ (whole O R chained others n c h.0 (h.1.0)) (chained _ _ _ (others h.1.1.0 h.0) (h.1.1.1))
+
+-- Whether each stretch passes this check.
+abbrev pub along : (SChain → Bool) → List Step → SChain → Bool
+along own [] s = eqb s.epoch 0 && own s
+along own (worked i n xs ∷ p) s = along own p s
+along own (staged i k xs t l g zs ∷ p) s = false
+along own (test e b ∷ p) s = along own p s
+along own (call i q t ∷ p) s = cond (eqb s.epoch (suc i)) (own s && along own p t) (along own p s)
+
+-- What is stored under this key after these writes, if that is clear.
+abbrev pub value_at : Facts → ℕ → Exp → List (Exp × Exp) → Option Exp
+value_at f n key [] = some (held n key)
+value_at f n key (p ∷ ws) = cond (is p.0 key) (some p.1) (elim (numbered (two f 20 key p.0)) [ none ↦ none
+  | some k ↦ cond (eqb (k.0 % W) 0) (value_at f n key ws) (some p.1) ])
+
+-- Whether only these keys were written.
+abbrev pub among : Exp → List Exp → Bool
+among x [] = false
+among x (k ∷ ks) = or (is x k) (among x ks)
+abbrev pub only : List Exp → List (Exp × Exp) → Bool
+only ks [] = true
+only ks (p ∷ ws) = among p.0 ks && only ks ws
+
+mod _ {Rest : Type 0} (G : Scene Rest) where
+  pub along-is : (R : Rule) → (own : SChain → Bool) → ((s : SChain) → own s ≡ true → R (chain_at G s.epoch).storage (chain_of G s).storage) →
+    (p : List Step) → (s : SChain) → along own p s ≡ true → Went G p → (n : ℕ) × Course G.outside R n G.first (chain_of G s)
+  along-is R own sound [] s h w = let u : _ = both_true _ _ h in
+    (0, subst (λ k. R (chain_at G k).storage (chain_of G s).storage) ((eqb-eq-true_iff s.epoch 0).0 (u.0)) (sound s (u.1)))
+  along-is R own sound (worked i n xs ∷ p) s h w = along-is R own sound p s h (w.1)
+  along-is R own sound (staged i k xs t l g zs ∷ p) s h w = absurd (grind_qf h)
+  along-is R own sound (test e b ∷ p) s h w = along-is R own sound p s h (w.1)
+  along-is R own sound (call i q t ∷ p) s h w = by_case _ (eqb s.epoch (suc i))
+    (λ e. let u : _ = both_true _ _ (subst (λ b. cond b (own s && along own p t) (along own p s) ≡ true) e h) in
+      let k : _ = along-is R own sound p t (u.1) (w.1) in
+      let a : (chain_at G s.epoch) ≡ (G.outside.calls (request_of G q) (chain_of G t)).chain = ap (chain_at G) ((eqb-eq-true_iff _ _).0 e) ∙ ap (λ x. x.chain) (w.0) in
+      (suc k.0, (chain_of G t, (k.1, (request_of G q, subst (λ x. R x.storage (chain_of G s).storage) a (sound s (u.0)))))))
+    (λ e. along-is R own sound p s (subst (λ b. cond b (own s && along own p t) (along own p s) ≡ true) e h) (w.1))
+
+  -- That a number isn't the value of any of these.
+  abbrev pub None_of : ℕ → List Exp → Type 0
+  None_of x [] = Unit
+  None_of x (k ∷ ks) = (x ≡ eval G k → ⊥) × None_of x ks
+
+  pub among-not : (x : ℕ) → (e : Exp) → (ks : List Exp) → among e ks ≡ true → None_of x ks → x ≡ eval G e → ⊥
+  among-not x e [] h n q = grind_qf h
+  among-not x e (k ∷ ks) h n q = or-is (is e k) (among e ks) (λ r. (n.0) (q ∙ ap (eval G) (is-is e k r))) (λ r. among-not x e ks r (n.1) q) h
+
+  pub only-is : (ks : List Exp) → (g : ℕ → ℕ) → (ws : List (Exp × Exp)) → only ks ws ≡ true → (x : ℕ) → None_of x ks → written G g ws x ≡ g x
+  unfolding write
+  only-is ks g [] h x n = refl
+  only-is ks g (p ∷ ws) h x n = let u : _ = both_true _ _ h in
+    ap (λ t. cond t (eval G p.1) (written G g ws x)) ((eqb-eq-false_iff _ _).1 (among-not x p.0 ks (u.0) n)) ∙ only-is ks g ws (u.1) x n
+
+  mod _ (fair : Fair G) (f : Facts) (kn : Known G f) where
+    unlike : (x y : ℕ) → binary 20 x y ≡ 0 → eqb x y ≡ false
+    unfolding binary
+    unlike x y h = by_case (eqb x y ≡ false) (eqb x y) (λ q. absurd (one-not (sym (ap bit q) ∙ h))) (λ q. q)
+      where
+        one-not : bit true ≡ 0 → ⊥
+        one-not h = grind_qf h
+    alike : (x y : ℕ) → (binary 20 x y ≡ 0 → ⊥) → eqb x y ≡ true
+    unfolding binary
+    alike x y h = by_case (eqb x y ≡ true) (eqb x y) (λ q. q) (λ q. absurd (h (ap bit q)))
+
+    pub value-is : (n : ℕ) → (key : Exp) → (ws : List (Exp × Exp)) → (v : Exp) → value_at f n key ws ≡ some v → written G (chain_at G n).storage ws (eval G key) ≡ eval G v
+    unfolding write
+    value-is n key [] v h = ap (eval G) (some-is _ v h)
+    value-is n key (p ∷ ws) v h = by_case _ (is p.0 key)
+        (λ q. ap (λ t. cond t (eval G p.1) old) ((eqb-eq-true_iff _ _).1 (sym (ap (eval G) (is-is p.0 key q)))) ∙ ap (eval G) (some-is _ v (subst (λ t. cond t (some p.1) other ≡ some v) q h)))
+        (λ q. go (value-is n key ws v) (numbered (two f 20 key p.0)) (subst (λ t. cond t (some p.1) other ≡ some v) q h))
+      where
+        old : ℕ
+        old = written G (chain_at G n).storage ws (eval G key)
+        other : Option Exp
+        other = elim (numbered (two f 20 key p.0)) [ none ↦ none | some k ↦ cond (eqb (k.0 % W) 0) (value_at f n key ws) (some p.1) ]
+        go : (value_at f n key ws ≡ some v → old ≡ eval G v) → (o : Option ((k : ℕ) × (two f 20 key p.0 ≡ num k))) →
+          elim o [ none ↦ none | some k ↦ cond (eqb (k.0 % W) 0) (value_at f n key ws) (some p.1) ] ≡ some v → written G (chain_at G n).storage (p ∷ ws) (eval G key) ≡ eval G v
+        go rest none h = absurd (none-not v h)
+        go rest (some k) h = let e : binary 20 (eval G key) (eval G p.0) ≡ k.0 % W = sym (two-is G fair f kn 20 key p.0) ∙ ap (eval G) (k.1) in
+          by_case _ (eqb (k.0 % W) 0)
+            (λ q. ap (λ t. cond t (eval G p.1) old) (unlike _ _ (e ∙ (eqb-eq-true_iff _ _).0 q)) ∙ rest (subst (λ t. cond t (value_at f n key ws) (some p.1) ≡ some v) q h))
+            (λ q. ap (λ t. cond t (eval G p.1) old) (alike _ _ (λ z. (eqb-eq-false_iff _ _).0 q (sym e ∙ z))) ∙ ap (eval G) (some-is _ v (subst (λ t. cond t (value_at f n key ws) (some p.1) ≡ some v) q h)))

@@ -1,0 +1,802 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- Whether the books of a contract add up: what it owes to everybody, by a mapping from addresses, against what there is, such as
+-- the total supply in a word of storage or the ether of the contract. It is checked leg by leg, as in `Kept.antt`.
+--
+-- What is owed is the sum over all 2^160 addresses, so nobody has to say who has something. Nobody can prove that no two hashes
+-- are the same either. So what is proved is this: the books add up, or the run gives an example of two such hashes, of which one
+-- is an input that the run hashes, a listed datum in a scene of a leg where the run comes, or an entry that the compiler worked
+-- out, and the other is such an input too or the entry of any address in the mapping. `Odd_in` in `Entries.antt` says how often
+-- that may be expected.
+--
+-- Words go over the edge at 2^256, and sums that are the same but for that say nothing of who took more than they had. So it
+-- can be asked too that no more is owed than before but by as much as there is more: that is what `strict` stands for.
+from Prim.Native.Nat use ℕ, suc, zero, ◌+◌, ◌-◌, ◌%◌, ◌^◌, ◌<◌, ◌≤◌
+from lifter.Cases use judge_all, ordered, End, Step, Went, call, ending, gave, refused, staged, test, worked
+from lifter.Facts use chain_of, request_of, written
+from lifter.Entries use Addresses, O1, Run1, addresses-apart, h1, odd_in-less, ord1, Either, Is_place, Named, Named_from, Named_in, Names, Odd_in, among, entry_bytes, mine-from, named-in, no_place_by, no_place_by-is, place, place_of, place_of-is, places-apart_in, rares_in-of, some-if, some-same, yes-if
+from lifter.Guard use bit-one, nothing_sent, nothing_sent-is
+from lifter.Halves use fits, fits-is
+from lifter.Kept use NEAR, far_by, far_by-is, Among, Calls, calls-known, facts_of, start_of, yes, yes-is
+from lifter.Legs use At, T0, c0, code0, d0, hashed-any, q0, w0, Hashed, Hashed_any, Reached, scene_at, scene_first, Checks, Post, every-run-reached, first_leg, hashed_any-of, listed, legs_right, arrives, leg-chain, leg-order, leg_from
+from lifter.Machine use nth, Code, at, ended, run
+from lifter.Places use Facts, both_true, by_case, either_true, numbered, right
+from lifter.Program use Table
+from lifter.Rule use seen, seen-is
+from lifter.Sound use Closed, Right
+from lifter.Sums use adds, adds-is, even, even-is, is, is-is, or, takes, takes-is, told, told-is, total-join, total_of
+from lifter.Terms use C0, Data, Exp, Fair, empty, part, total, width, Ordinary, Scene, Words, asked, atom, chain_at, code_at, recalled, duo, eval, eval-small, got, hashed, held, input, kept, long, named, num, reply, trio, uno
+from lifter.Walk use SChain, SRequest, Tree
+from lifter.World use Answer, Call, Chain, Ending, Outside, Request, W, World, begun, binary, bit, evm, gives_back, reverts, write
+from native.Bool use eqb, eqb-eq-false_iff, eqb-eq-true_iff, ltb, ltb-eq-true_iff
+from std.Bool use Bool, cond, false, true, ◌&&◌
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- What the first so many addresses have in a mapping, at this place behind their entry: 0 is the entry itself.
+pub owed : {Rest : Type 0} → Outside Rest → ℕ → ℕ → (ℕ → ℕ) → ℕ → ℕ
+owed O m j s zero = 0
+owed O m j s (suc n) = owed O m j s n + s (place O m j n)
+
+mod _ {Rest : Type 0} (O : Outside Rest) (m j : ℕ) (Bad : Type 0) (s : ℕ → ℕ) (k v : ℕ) where
+  -- A write elsewhere.
+  pub unmoved : (n : ℕ) → ((a : ℕ) → a < n → place O m j a ≡ k → Bad) → Bad ⊎ (owed O m j (write s k v) n ≡ owed O m j s n)
+  unfolding owed write
+  unmoved zero h = inr refl
+  unmoved (suc n) h = go (unmoved n (λ a l. h a (omega l))) (eqb (place O m j n) k) refl
+    where
+      go : Bad ⊎ (owed O m j (write s k v) n ≡ owed O m j s n) → (t : Bool) → eqb (place O m j n) k ≡ t → Bad ⊎ (owed O m j (write s k v) (suc n) ≡ owed O m j s (suc n))
+      go _ true e = inl (h n omega ((eqb-eq-true_iff _ _).0 e))
+      go (inl b) false e = inl b
+      go (inr q) false e = inr (λ i. q i + cond (e i) v (s (place O m j n)))
+
+  -- A write to the entry of one of them.
+  pub moved : (n x : ℕ) → x < n → k ≡ place O m j x → ((a : ℕ) → a < n → (a ≡ x → ⊥) → place O m j a ≡ k → Bad) → Bad ⊎ (owed O m j (write s k v) n + s k ≡ owed O m j s n + v)
+  unfolding owed write
+  moved zero x l q h = absurd (omega l)
+  moved (suc n) x l q h = by (λ d. moved n x (omega (l, d)) q (λ a l. h a (omega l))) (eqb x n) refl
+    where
+      here : x ≡ n → Bad ⊎ (owed O m j (write s k v) n ≡ owed O m j s n) → Bad ⊎ (owed O m j (write s k v) (suc n) + s k ≡ owed O m j s (suc n) + v)
+      here e (inl b) = inl b
+      here e (inr r) = let u : place O m j n ≡ k = ap (place O m j) (sym e) ∙ sym q in
+        inr ((λ i. (r i + cond ((eqb-eq-true_iff (place O m j n) k).1 u i) v (s (place O m j n))) + s (sym u i)) ∙ omega)
+      below : (x ≡ n → ⊥) → Bad ⊎ (owed O m j (write s k v) n + s k ≡ owed O m j s n + v) → (t : Bool) → eqb (place O m j n) k ≡ t → Bad ⊎ (owed O m j (write s k v) (suc n) + s k ≡ owed O m j s (suc n) + v)
+      below d _ true e = inl (h n omega (λ z. d (sym z)) ((eqb-eq-true_iff _ _).0 e))
+      below d (inl b) false e = inl b
+      below d (inr r) false e = inr ((λ i. (owed O m j (write s k v) n + cond (e i) v (s (place O m j n))) + s k) ∙ omega r)
+      by : ((x ≡ n → ⊥) → Bad ⊎ (owed O m j (write s k v) n + s k ≡ owed O m j s n + v)) → (t : Bool) → eqb x n ≡ t → Bad ⊎ (owed O m j (write s k v) (suc n) + s k ≡ owed O m j s (suc n) + v)
+      by rest true e = let r : x ≡ n = (eqb-eq-true_iff _ _).0 e in here r (unmoved n (λ a l. h a (omega l) (λ z. omega (z, r, l))))
+      by rest false e = let d : x ≡ n → ⊥ = (eqb-eq-false_iff _ _).0 e in below d (rest d) (eqb (place O m j n) k) refl
+
+-- What the entries are held against: a word of storage, the ether of the contract, or nothing, so that their sum never changes.
+pub data Against : Type 0 where
+  word : ℕ → Against
+  ether : Against
+  nothing : Against
+
+-- `strict` says that no more is owed too, however much goes over the edge. `numbers` are the fixed words of storage of which it's asked that no hash is almost one of them.
+pub record Books : Type 0 where
+  pub mapping : ℕ
+  -- Which of the numbers that it has for each address.
+  pub behind : ℕ
+  pub against : Against
+  pub strict : Bool
+  pub numbers : List ℕ
+  -- Entries whose places are known as numbers.
+  pub names : Named
+
+-- How much there is. `wealth` says how much ether the contract has, however the rest of the world is told.
+abbrev pub there : {Rest : Type 0} → (Rest → ℕ) → Against → Chain Rest → ℕ
+there wealth (word t) c = c.storage (t % W)
+there wealth ether c = wealth c.rest
+there wealth nothing c = 0
+
+-- As many as there are addresses.
+pub EVERYBODY : ℕ
+EVERYBODY = 2 ^ 160
+
+everybody : {x : ℕ} → x < 2 ^ 160 → x < EVERYBODY
+unfolding EVERYBODY
+everybody h = h
+nobody : {x : ℕ} → x < EVERYBODY → x < 2 ^ 160
+unfolding EVERYBODY
+nobody h = h
+
+-- That two sums are the same but for what goes over the edge, and if `strict` that the first is no more than the other.
+abbrev pub Holds : Bool → ℕ → ℕ → Type 0
+Holds strict a b = (a % W ≡ b % W) × (strict ≡ true → a ≤ b)
+
+-- That from one chain to another what is owed grew by as much as what there is, but for `more` that is owed on top, and `less`.
+abbrev pub Even : {Rest : Type 0} → Outside Rest → (Rest → ℕ) → Books → Chain Rest → Chain Rest → ℕ → ℕ → Type 0
+Even O wealth B c d more less =
+  Holds B.strict (owed O B.mapping B.behind d.storage EVERYBODY + there wealth B.against c + less) (owed O B.mapping B.behind c.storage EVERYBODY + there wealth B.against d + more)
+
+even-join : (t : Bool) → (oc od oe ac ad ae p q r s m l : ℕ) → m ≡ p + r → l ≡ q + s → Holds t (od + ac + q) (oc + ad + p) → Holds t (oe + ad + s) (od + ae + r) → Holds t (oe + ac + l) (oc + ae + m)
+even-join t oc od oe ac ad ae p q r s m l i j h k = (omega (i, j, h.0, k.0), λ e. omega (i, j, h.1 e, k.1 e))
+
+-- Whether what others are asked for changes what there is: a CALL or a new contract takes the ether that is sent, if it works.
+abbrev pub sent_by : {Rest : Type 0} → Against → Request → Answer Rest → ℕ
+sent_by ether r a = cond (eqb a.result 0) 0 r.value
+sent_by _ r a = 0
+
+abbrev pub usual : ℕ → Bool
+usual kind = cond (eqb kind 241) true (cond (eqb kind 250) true (cond (eqb kind 240) true (eqb kind 245)))
+
+-- What is asked of the others: that their calls of this contract, such as while they are called, keep the books too, and that
+-- ether only goes as it's sent. That is what is proved here of each call, but for strange hashes in its own run, which aren't
+-- allowed here.
+abbrev pub Keep_books : {Rest : Type 0} → Outside Rest → (Rest → ℕ) → Books → Type 0
+Keep_books O wealth B = (r : Request) → usual r.kind ≡ true → (c : Chain _) → Even O wealth B c (O.calls r c).chain (sent_by B.against r (O.calls r c)) 0
+
+-- Whether two keys were found to be the same, or not to be.
+abbrev found : List Step → Exp → Exp → Bool → Bool
+found p a b t = cond (is a b && t) true (cond (seen (duo 20 a b) t p) true (seen (duo 20 b a) t p))
+
+-- What is at a key after these writes. `apart` says of other keys that they are never this one.
+abbrev look : List Step → (Exp → Bool) → ℕ → List (Exp × Exp) → Exp → Option Exp
+look p apart e [] k = some (held e k)
+look p apart e (w ∷ ws) k = cond (found p w.0 k true) (some w.1) (cond (cond (found p w.0 k false) true (apart w.0)) (look p apart e ws k) none)
+
+abbrev both : {A B : Type 0} → Option A → (A → Option B) → Option B
+both o f = elim o [ none ↦ none | some x ↦ f x ]
+
+abbrev when : {A : Type 0} → Bool → Option A → Option A
+when t o = cond t o none
+
+-- Whether a key is the word that has what there is, or surely not that word.
+abbrev is_there : Against → Exp → Bool
+is_there (word t) k = elim (numbered k) [ none ↦ false | some j ↦ eqb (j.0 % W) (t % W) ]
+is_there _ k = false
+abbrev not_there : (Data → Bool) → List Step → Against → List ℕ → Exp → Bool
+not_there ok p (word t) ns k = far_by ok (t % W) p k && among (t % W) ns
+not_there ok p _ ns k = true
+
+abbrev Sides : Type 0
+Sides = List Exp × List Exp
+
+-- What these writes add on each side, the latest first: what is owed grows by what is written less what was there.
+abbrev writes_add : (Data → Bool) → List Step → Books → ℕ → List (Exp × Exp) → Option Sides
+writes_add ok p B e [] = some ([], [])
+writes_add ok p B e (w ∷ ws) = both (writes_add ok p B e ws) λ r. elim (place_of B.names B.mapping B.behind w.0) [
+    some x ↦ when (fits (told [] p) 160 x.0 && (ltb B.behind NEAR && (not_there ok p B.against B.numbers w.0 && ok (part 32 x.0 (part 32 (num B.mapping) empty))))) (both (look p (no_place_by ok p B.names B.mapping B.behind B.numbers) e ws w.0) λ old. some (w.1 ∷ r.0, old ∷ r.1))
+  | none ↦ when (no_place_by ok p B.names B.mapping B.behind B.numbers w.0) (cond (is_there B.against w.0)
+      (both (look p (not_there ok p B.against B.numbers) e ws w.0) λ old. some (old ∷ r.0, w.1 ∷ r.1)) (when (not_there ok p B.against B.numbers w.0) (some r))) ]
+
+-- The ether that a call took, if it is clear whether it worked.
+abbrev sent : List Step → Against → ℕ → SRequest → Option (List Exp)
+sent p ether i q = cond (nothing_sent p q.value) (some []) (cond (seen (got i) true p) (some (q.value ∷ [])) (cond (seen (got i) false p) (some []) none))
+sent p _ i q = some []
+
+abbrev joined : Sides → Sides → Sides
+joined r s = (r.0 ++ s.0, r.1 ++ s.1)
+
+-- What a way adds, from the start of the leg on. `w` has all its steps.
+abbrev adds_up : (Data → Bool) → Books → List Step → ℕ → List Step → SChain → Option Sides
+adds_up ok B w b [] s = when (eqb s.epoch b) (writes_add ok w B s.epoch s.stored)
+adds_up ok B w b (call i q t ∷ p) s = cond (eqb s.epoch (suc i))
+  (when (usual q.kind) (both (adds_up ok B w b p t) λ r. both (sent w B.against i q) λ x. both (writes_add ok w B s.epoch s.stored) λ d. some (joined r (joined (x, []) d)))) (adds_up ok B w b p s)
+adds_up ok B w b (_ ∷ p) s = adds_up ok B w b p s
+
+-- A word as a sum less another, whatever goes over the edge. What a test found to be zero is left out.
+abbrev flat : List Step → Exp → Sides
+flat p (duo o a b) = cond (seen (duo o a b) false p) ([], []) (cond (eqb o 1) (joined (flat p a) (flat p b)) (cond (eqb o 3) ((flat p a).0 ++ (flat p b).1, (flat p a).1 ++ (flat p b).0) (duo o a b ∷ [], [])))
+flat p (num n) = cond (eqb (n % W) 0) ([], []) (num n ∷ [], [])
+flat p e = cond (seen e false p) ([], []) (e ∷ [], [])
+abbrev flat_all : List Step → List Exp → Sides
+flat_all p [] = ([], [])
+flat_all p (x ∷ xs) = joined (flat p x) (flat_all p xs)
+
+abbrev same_sums : List Step → List Exp → List Exp → Bool
+same_sums p xs ys = let a : Sides = flat_all p xs in let b : Sides = flat_all p ys in even (a.0 ++ b.1) (b.0 ++ a.1)
+
+abbrev flip : Bool → Bool
+flip up = cond up false true
+
+-- A sum less another that a word is at most, or at least if not `up`, with nothing over the edge. What is more than the word
+-- because a sum of its parts went over is fine for the first, and so is what is less for the other.
+abbrev bound : Facts → Bool → Exp → Sides
+bound f up (duo o a b) = cond (eqb o 1 && or up (adds f a b)) (joined (bound f up a) (bound f up b))
+  (cond (eqb o 3 && or (flip up) (takes f a b)) ((bound f up a).0 ++ (bound f (flip up) b).1, (bound f up a).1 ++ (bound f (flip up) b).0) (duo o a b ∷ [], []))
+bound f up e = (e ∷ [], [])
+abbrev bounds : Facts → Bool → List Exp → Sides
+bounds f up [] = ([], [])
+bounds f up (x ∷ xs) = joined (bound f up x) (bounds f up xs)
+
+abbrev without_zeros : List Step → List Exp → List Exp
+without_zeros p [] = []
+without_zeros p (x ∷ xs) = cond (nothing_sent p x) (without_zeros p xs) (x ∷ without_zeros p xs)
+
+-- Whether the first sum is no more than the other.
+abbrev no_more : List Step → List Exp → List Exp → Bool
+no_more p xs ys = let a : Sides = bounds (told [] p) true (without_zeros p xs) in let b : Sides = bounds (told [] p) false (without_zeros p ys) in even (a.0 ++ b.1) (b.0 ++ a.1)
+
+abbrev fair_sums : Bool → List Step → List Exp → List Exp → Bool
+fair_sums strict p xs ys = same_sums p xs ys && cond strict (no_more p xs ys) true
+
+-- Whether a way needs something odd: it found an entry where none can be.
+abbrev odd_pair : (Data → Bool) → List Step → Books → Exp → Exp → Bool
+odd_pair ok p B a b = cond (elim (place_of B.names B.mapping B.behind a) [ none ↦ false | some x ↦ ok (part 32 x.0 (part 32 (num B.mapping) empty)) ] && no_place_by ok p B.names B.mapping B.behind B.numbers b) true (is_there B.against a && not_there ok p B.against B.numbers b)
+abbrev odd_test : (Data → Bool) → List Step → Books → Exp → Bool
+odd_test ok p B (duo o a b) = eqb o 20 && cond (odd_pair ok p B a b) true (odd_pair ok p B b a)
+odd_test ok p B _ = false
+abbrev odd_way : (Data → Bool) → Books → List Step → List Step → Bool
+odd_way ok B w [] = false
+odd_way ok B w (test e true ∷ p) = cond (odd_test ok w B e) true (odd_way ok B w p)
+odd_way ok B w (test e false ∷ p) = cond (cond (odd_pair ok w B e (num 0)) true (odd_pair ok w B (num 0) e)) true (odd_way ok B w p)
+odd_way ok B w (_ ∷ p) = odd_way ok B w p
+
+-- The ether that came with the call, if it is counted already.
+abbrev pub came : Against → Bool → List Exp
+came ether true = atom 1 ∷ []
+came _ _ = []
+
+-- Whether the books add up at the end of a way if they did at its start. `x` and `y` say whether what came with the call is
+-- counted then.
+abbrev pub books_right : (Data → Bool) → Books → Bool → Bool → ℕ → List Step → SChain → Bool
+books_right ok B x y b p s = cond (odd_way ok B p p) true (elim (adds_up ok B p b p s) [ none ↦ false | some r ↦ fair_sums B.strict p (came B.against x ++ r.0) (came B.against y ++ r.1) ])
+
+abbrev booked : List ℕ → ℕ → Bool
+booked ms zero = false
+booked ms (suc i) = among i ms
+
+abbrev books_end : (Data → Bool) → Books → Bool → ℕ → List Step → End → Bool
+books_end ok B x b p (gave d c) = books_right ok B x true b p c
+books_end ok B x b p (refused d) = true
+
+-- `hs` are the data whose hashes the proof may take for inputs of the run: those of `tree_data` in `Entries.antt`.
+abbrev pub balances : List Data → Books → List ℕ → Checks
+balances hs B ms = record { ends = λ i p x. books_end (λ d. listed d hs) B (booked ms i) (start_of i) p x; leaves = λ i j p xs s. books_right (λ d. listed d hs) B (booked ms i) (among j ms) (start_of i) p s.chain }
+
+when-is : {A : Type 0} → (t : Bool) → {o : Option A} → {x : A} → when t o ≡ some x → (t ≡ true) × (o ≡ some x)
+when-is true h = (refl, h)
+when-is false h = absurd (grind_qf h)
+
+mod _ {Rest : Type 0} (G : Scene Rest) (fair : Fair G) (p : List Step) (z : Went G p) where
+  not_there-is : (From Any : ℕ → ℕ → Type 0) → (ok : Data → Bool) → ((d : Data) → ok d ≡ true → From (width G d) (total G d 0)) → (t : ℕ) → (ns : List ℕ) → (k : Exp) →
+    not_there ok p (word t) ns k ≡ true → eval G k ≡ t % W → Odd_in G.outside From Any ns
+  not_there-is From Any ok saw t ns k h q = let u : _ = both_true _ _ h in inr (rares_in-of ns (t % W) (u.1) (far_by-is G fair (t % W) p z From Any ok saw k (u.0) q))
+
+  is-same : (a b : Exp) → is a b ≡ true → eval G a ≡ eval G b
+  is-same a b h = ap (eval G) (is-is a b h)
+
+  found-true : (a b : Exp) → found p a b true ≡ true → eval G a ≡ eval G b
+  unfolding binary
+  found-true a b h = go (either_true _ _ h)
+    where
+      one : (x y : Exp) → seen (duo 20 x y) true p ≡ true → eval G x ≡ eval G y
+      one x y h = (eqb-eq-true_iff _ _).0 (bit-one (eqb (eval G x) (eval G y)) (seen-is G (duo 20 x y) true p h z))
+      either : (seen (duo 20 a b) true p ≡ true) ⊎ (seen (duo 20 b a) true p ≡ true) → eval G a ≡ eval G b
+      either (inl h) = one a b h
+      either (inr h) = sym (one b a h)
+      go : (is a b && true ≡ true) ⊎ (cond (seen (duo 20 a b) true p) true (seen (duo 20 b a) true p) ≡ true) → eval G a ≡ eval G b
+      go (inl h) = is-same a b ((both_true _ _ h).0)
+      go (inr h) = either (either_true _ _ h)
+
+  found-false : (a b : Exp) → found p a b false ≡ true → eval G a ≡ eval G b → ⊥
+  unfolding binary
+  found-false a b h = go (either_true _ _ h)
+    where
+      one : (x y : Exp) → seen (duo 20 x y) false p ≡ true → eval G x ≡ eval G y → ⊥
+      one x y h q = off (eqb (eval G x) (eval G y)) ((eqb-eq-true_iff _ _).1 q) (seen-is G (duo 20 x y) false p h z)
+        where
+          off : (t : Bool) → t ≡ true → bit t ≡ 0 → ⊥
+          off true e h = grind_qf h
+          off false e h = grind_qf e
+      go : (is a b && false ≡ true) ⊎ (cond (seen (duo 20 a b) false p) true (seen (duo 20 b a) false p) ≡ true) → eval G a ≡ eval G b → ⊥
+      go (inl h) = λ _. grind_qf ((both_true (is a b) false h).1)
+      go (inr h) = then_ (either_true _ _ h)
+        where
+          then_ : (seen (duo 20 a b) false p ≡ true) ⊎ (seen (duo 20 b a) false p ≡ true) → eval G a ≡ eval G b → ⊥
+          then_ (inl h) q = one a b h q
+          then_ (inr h) q = one b a h (sym q)
+
+  -- What `look` finds is there.
+  look-is : (Bad : Type 0) → (apart : Exp → Bool) → (e : ℕ) → (k : Exp) → ((l : Exp) → apart l ≡ true → eval G l ≡ eval G k → Bad) → (ws : List (Exp × Exp)) → (v : Exp) →
+    look p apart e ws k ≡ some v → Bad ⊎ (written G (chain_at G e).storage ws (eval G k) ≡ eval G v)
+  unfolding write
+  look-is Bad apart e k never [] v h = inr (ap (eval G) (some-same h))
+  look-is Bad apart e k never (w ∷ ws) v h = one (look-is Bad apart e k never ws v) (found p w.0 k true) refl h
+    where
+      s : ℕ → ℕ
+      s = written G (chain_at G e).storage ws
+      Goal : Type 0
+      Goal = Bad ⊎ (write s (eval G w.0) (eval G w.1) (eval G k) ≡ eval G v)
+      past : (eval G w.0 ≡ eval G k → ⊥) → Bad ⊎ (s (eval G k) ≡ eval G v) → Goal
+      past d (inl o) = inl o
+      past d (inr q) = inr (ap (λ t. cond t (eval G w.1) (s (eval G k))) ((eqb-eq-false_iff (eval G k) (eval G w.0)).1 (λ e. d (sym e))) ∙ q)
+      two : (look p apart e ws k ≡ some v → Bad ⊎ (s (eval G k) ≡ eval G v)) → (found p w.0 k false ≡ true) ⊎ (apart w.0 ≡ true) → look p apart e ws k ≡ some v → Goal
+      two rest (inl f) h = past (found-false w.0 k f) (rest h)
+      two rest (inr f) h = by (eqb (eval G w.0) (eval G k)) refl
+        where
+          by : (t : Bool) → eqb (eval G w.0) (eval G k) ≡ t → Goal
+          by true q = inl (never w.0 f ((eqb-eq-true_iff _ _).0 q))
+          by false q = past ((eqb-eq-false_iff _ _).0 q) (rest h)
+      one : (look p apart e ws k ≡ some v → Bad ⊎ (s (eval G k) ≡ eval G v)) → (t : Bool) → found p w.0 k true ≡ t →
+        cond t (some w.1) (cond (cond (found p w.0 k false) true (apart w.0)) (look p apart e ws k) none) ≡ some v → Goal
+      one rest true f h = inr (ap (λ t. cond t (eval G w.1) (s (eval G k))) ((eqb-eq-true_iff _ _).1 (sym (found-true w.0 k f))) ∙ ap (eval G) (some-same h))
+      one rest false f h = let u : _ = when-is (cond (found p w.0 k false) true (apart w.0)) h in two rest (either_true _ _ (u.0)) (u.1)
+
+  -- `From` holds what the run hashes, as `ok` and `saw` say, and the entries that the compiler worked out. `Any` holds the entry of
+  -- every address in the mapping.
+  mod _ (B : Books) (tn : Names G.outside B.names) (wealth : Rest → ℕ) (ok : Data → Bool) (From Any : ℕ → ℕ → Type 0) (saw : (d : Data) → ok d ≡ true → From (width G d) (total G d 0))
+      (nf : Named_from From B.names) (every : (a : ℕ) → a < 2 ^ 160 → Any 64 (entry_bytes B.mapping a)) where
+    m : ℕ
+    m = B.mapping
+    ns : List ℕ
+    ns = B.numbers
+    abbrev Odd_here : Type 0
+    Odd_here = Odd_in G.outside From Any B.numbers
+
+    abbrev upto : ℕ → List (Exp × Exp) → Chain Rest
+    upto e ws = record (chain_at G e) { storage = written G (chain_at G e).storage ws }
+
+    -- What there is, after a write to another word.
+    there-same : (a : Against) → (e : ℕ) → (w : Exp × Exp) → (ws : List (Exp × Exp)) → not_there ok p a B.numbers w.0 ≡ true → Odd_here ⊎ (there wealth a (upto e (w ∷ ws)) ≡ there wealth a (upto e ws))
+    unfolding write
+    there-same ether e w ws h = inr refl
+    there-same nothing e w ws h = inr refl
+    there-same (word t) e w ws h = by (eqb (t % W) (eval G w.0)) refl
+      where
+        s : ℕ → ℕ
+        s = written G (chain_at G e).storage ws
+        by : (b : Bool) → eqb (t % W) (eval G w.0) ≡ b → Odd_here ⊎ (cond (eqb (t % W) (eval G w.0)) (eval G w.1) (s (t % W)) ≡ s (t % W))
+        by true q = inl (not_there-is From Any ok saw t B.numbers w.0 h (sym ((eqb-eq-true_iff _ _).0 q)))
+        by false q = inr (ap (λ b. cond b (eval G w.1) (s (t % W))) q)
+
+    entry-step : (t : Bool) → (oc od on tc td tn v u more less : ℕ) → Holds t (od + tc + less) (oc + td + more) → on + u ≡ od + v → tn ≡ td → Holds t (on + tc + (u + less)) (oc + tn + (v + more))
+    entry-step t oc od on tc td tn v u more less h q r = (omega (h.0, q, r), λ e. omega (h.1 e, q, r))
+    there-step : (t : Bool) → (oc od on tc td tn v u more less : ℕ) → Holds t (od + tc + less) (oc + td + more) → on ≡ od → tn ≡ v → td ≡ u → Holds t (on + tc + (v + less)) (oc + tn + (u + more))
+    there-step t oc od on tc td tn v u more less h q r s = (omega (h.0, q, r, s), λ e. omega (h.1 e, q, r, s))
+    other-step : (t : Bool) → (oc od on tc td tn more less : ℕ) → Holds t (od + tc + less) (oc + td + more) → on ≡ od → tn ≡ td → Holds t (on + tc + less) (oc + tn + more)
+    other-step t oc od on tc td tn more less h q r = (omega (h.0, q, r), λ e. omega (h.1 e, q, r))
+
+    abbrev Adds : ℕ → List (Exp × Exp) → Sides → Type 0
+    Adds e ws r = Odd_here ⊎ Even G.outside wealth B (chain_at G e) (upto e ws) (total_of G r.0) (total_of G r.1)
+
+    then : {A C : Type 0} → Odd_here ⊎ A → (A → Odd_here ⊎ C) → Odd_here ⊎ C
+    then (inl o) f = inl o
+    then (inr x) f = f x
+
+    -- A write to the word that has what there is.
+    there-put : (a : Against) → (e : ℕ) → (w : Exp × Exp) → (ws : List (Exp × Exp)) → is_there a w.0 ≡ true →
+      (there wealth a (upto e (w ∷ ws)) ≡ eval G w.1) × (there wealth a (upto e ws) ≡ written G (chain_at G e).storage ws (eval G w.0))
+    unfolding write
+    there-put ether e w ws h = absurd (grind_qf h)
+    there-put nothing e w ws h = absurd (grind_qf h)
+    there-put (word t) e w ws h = let u : _ = yes-if (numbered w.0) h in let q : t % W ≡ eval G w.0 = sym (ap (eval G) (u.0.1) ∙ (eqb-eq-true_iff _ _).0 (u.1.1)) in
+      (ap (λ b. cond b (eval G w.1) (written G (chain_at G e).storage ws (t % W))) ((eqb-eq-true_iff _ _).1 q), ap (written G (chain_at G e).storage ws) q)
+    there-key : (a : Against) → (k l : Exp) → is_there a k ≡ true → not_there ok p a B.numbers l ≡ true → eval G l ≡ eval G k → Odd_here
+    there-key ether k l h i q = absurd (grind_qf h)
+    there-key nothing k l h i q = absurd (grind_qf h)
+    there-key (word t) k l h i q = let u : _ = yes-if (numbered k) h in not_there-is From Any ok saw t B.numbers l i (q ∙ ap (eval G) (u.0.1) ∙ (eqb-eq-true_iff _ _).0 (u.1.1))
+
+    writes_add-is : (e : ℕ) → (ws : List (Exp × Exp)) → (r : Sides) → writes_add ok p B e ws ≡ some r → Adds e ws r
+    writes_add-is e [] r h = subst (λ r. Adds e [] r) (some-same h) (inr (refl, λ _. omega))
+    writes_add-is e (w ∷ ws) r h = let u : _ = some-if (writes_add ok p B e ws) h in go (u.0) (writes_add-is e ws (u.0) (u.1.0)) (place_of B.names B.mapping B.behind w.0) (u.1.1)
+      where
+        s : ℕ → ℕ
+        s = written G (chain_at G e).storage ws
+        un_entry : (r0 : Sides) → Adds e ws r0 → no_place_by ok p B.names B.mapping B.behind B.numbers w.0 ≡ true → (t : Bool) → is_there B.against w.0 ≡ t →
+          cond t (both (look p (not_there ok p B.against B.numbers) e ws w.0) λ old. some (old ∷ r0.0, w.1 ∷ r0.1)) (when (not_there ok p B.against B.numbers w.0) (some r0)) ≡ some r → Adds e (w ∷ ws) r
+        un_entry r0 before f true q h = let u : _ = some-if (look p (not_there ok p B.against B.numbers) e ws w.0) h in let o : Exp = u.0 in let x : _ = there-put B.against e w ws q in
+          subst (λ r. Adds e (w ∷ ws) r) (some-same (u.1.1))
+            (then before λ b. then (look-is Odd_here (not_there ok p B.against B.numbers) e w.0 (λ l i j. there-key B.against w.0 l q i j) ws o (u.1.0)) λ l.
+              then (unmoved G.outside B.mapping B.behind Odd_here s (eval G w.0) (eval G w.1) EVERYBODY (λ a l j. no_place_by-is G fair p z B.names tn From Any ok saw nf B.mapping B.behind B.numbers w.0 f a (inr (every a (nobody l))) j)) λ v.
+                inr (there-step B.strict _ _ _ _ _ _ (eval G w.1) (eval G o) (total_of G r0.0) (total_of G r0.1) b v (x.0) (x.1 ∙ l)))
+        un_entry r0 before f false q h = let u : _ = when-is (not_there ok p B.against B.numbers w.0) h in
+          subst (λ r. Adds e (w ∷ ws) r) (some-same (u.1))
+            (then before λ b. then (unmoved G.outside B.mapping B.behind Odd_here s (eval G w.0) (eval G w.1) EVERYBODY (λ a l j. no_place_by-is G fair p z B.names tn From Any ok saw nf B.mapping B.behind B.numbers w.0 f a (inr (every a (nobody l))) j)) λ v.
+              then (there-same B.against e w ws (u.0)) λ y. inr (other-step B.strict _ _ _ _ _ _ (total_of G r0.0) (total_of G r0.1) b v y))
+        go : (r0 : Sides) → Adds e ws r0 → (o : Option ((x : Exp) × Is_place B.names B.mapping B.behind w.0 x)) → elim o [
+            some x ↦ when (fits (told [] p) 160 x.0 && (ltb B.behind NEAR && (not_there ok p B.against B.numbers w.0 && ok (part 32 x.0 (part 32 (num B.mapping) empty))))) (both (look p (no_place_by ok p B.names B.mapping B.behind B.numbers) e ws w.0) λ old. some (w.1 ∷ r0.0, old ∷ r0.1))
+          | none ↦ when (no_place_by ok p B.names B.mapping B.behind B.numbers w.0) (cond (is_there B.against w.0)
+              (both (look p (not_there ok p B.against B.numbers) e ws w.0) λ old. some (old ∷ r0.0, w.1 ∷ r0.1)) (when (not_there ok p B.against B.numbers w.0) (some r0))) ] ≡ some r → Adds e (w ∷ ws) r
+        go r0 before none h = let u : _ = when-is (no_place_by ok p B.names B.mapping B.behind B.numbers w.0) h in un_entry r0 before (u.0) (is_there B.against w.0) refl (u.1)
+        go r0 before (some x) h = let u : _ = when-is (fits (told [] p) 160 x.0 && (ltb B.behind NEAR && (not_there ok p B.against B.numbers w.0 && ok (part 32 x.0 (part 32 (num B.mapping) empty))))) h in let c : _ = both_true _ _ (u.0) in let c' : _ = both_true _ _ (c.1) in let c'' : _ = both_true _ _ (c'.1) in let fx : From 64 (entry_bytes B.mapping (eval G (x.0))) = mine-from G fair p z B.names tn From Any ok saw nf B.mapping (x.0) (c''.1) in let few : B.behind < NEAR = (ltb-eq-true_iff B.behind NEAR).0 (c'.0) in
+          let v : _ = some-if (look p (no_place_by ok p B.names B.mapping B.behind B.numbers) e ws w.0) (u.1) in let o : Exp = v.0 in let q : eval G w.0 ≡ place G.outside B.mapping B.behind (eval G (x.0)) = place_of-is G fair p z B.names tn B.mapping B.behind few w.0 (x.0) (x.1) in
+          subst (λ r. Adds e (w ∷ ws) r) (some-same (v.1.1))
+            (then before λ b. then (look-is Odd_here (no_place_by ok p B.names B.mapping B.behind B.numbers) e w.0 (λ l i j. no_place_by-is G fair p z B.names tn From Any ok saw nf B.mapping B.behind B.numbers l i (eval G (x.0)) (inl fx) (sym q ∙ sym j)) ws o (v.1.0)) λ l.
+              then (moved G.outside B.mapping B.behind Odd_here s (eval G w.0) (eval G w.1) EVERYBODY (eval G (x.0)) (everybody (fits-is G fair (told [] p) (told-is G fair [] tt p z) 160 (x.0) (c.0))) q
+                (λ a l d j. places-apart_in G.outside fair.hash From Any B.mapping B.behind few B.numbers (eval G (x.0)) a (λ e. d (sym e)) fx (inr (every a (nobody l))) (sym (j ∙ q)))) λ y.
+              then (there-same B.against e w ws (c''.0)) λ i. inr (entry-step B.strict _ _ _ _ _ _ (eval G w.1) (eval G o) (total_of G r0.0) (total_of G r0.1) b (ap (λ t. owed G.outside B.mapping B.behind (write s (eval G w.0) (eval G w.1)) EVERYBODY + t) (sym l) ∙ y) i))
+
+    joined-is : (r t : Sides) → (total_of G (joined r t).0 ≡ total_of G r.0 + total_of G t.0) × (total_of G (joined r t).1 ≡ total_of G r.1 + total_of G t.1)
+    joined-is r t = (total-join G fair [] tt r.0 t.0, total-join G fair [] tt r.1 t.1)
+
+    abbrev Between : Chain Rest → Chain Rest → Sides → Type 0
+    Between c d r = Odd_here ⊎ Even G.outside wealth B c d (total_of G r.0) (total_of G r.1)
+
+    between : (c d e : Chain Rest) → (r t : Sides) → Between c d r → Between d e t → Between c e (joined r t)
+    between c d e r t h k = then h λ x. then k λ y. let j : _ = joined-is r t in
+      inr (even-join B.strict (owed G.outside B.mapping B.behind c.storage EVERYBODY) (owed G.outside B.mapping B.behind d.storage EVERYBODY) (owed G.outside B.mapping B.behind e.storage EVERYBODY)
+        (there wealth B.against c) (there wealth B.against d) (there wealth B.against e) (total_of G r.0) (total_of G r.1) (total_of G t.0) (total_of G t.1) _ _ (j.0) (j.1) x y)
+
+    there-of : (a : Against) → (s : SChain) → there wealth a (upto s.epoch s.stored) ≡ there wealth a (chain_of G s)
+    there-of (word t) s = refl
+    there-of ether s = refl
+    there-of nothing s = refl
+    since-last : (s : SChain) → (r : Sides) → Adds s.epoch s.stored r → Between (chain_at G s.epoch) (chain_of G s) r
+    since-last s r h = then h λ x. inr (subst (λ n. Holds B.strict (owed G.outside B.mapping B.behind (chain_of G s).storage EVERYBODY + there wealth B.against (chain_at G s.epoch) + total_of G r.1) (owed G.outside B.mapping B.behind (chain_at G s.epoch).storage EVERYBODY + n + total_of G r.0)) (there-of B.against s) x)
+
+    -- What a call took, as `sent` has it.
+    sent-is : (a : Against) → (i : ℕ) → (q : SRequest) → (xs : List Exp) → sent p a i q ≡ some xs → total_of G xs ≡ sent_by a (request_of G q) (G.answers i)
+    sent-is nothing i q xs h = sym (ap (total_of G) (some-same h))
+    sent-is (word t) i q xs h = sym (ap (total_of G) (some-same h))
+    sent-is ether i q xs h = first (nothing_sent p q.value) refl h
+      where
+        R : ℕ
+        R = (G.answers i).result
+        V : ℕ
+        V = eval G q.value
+        Goal : Type 0
+        Goal = total_of G xs ≡ cond (eqb R 0) 0 V
+        none_of : (b : Bool) → V ≡ 0 → 0 ≡ cond b 0 V
+        none_of true v = refl
+        none_of false v = sym v
+        third : (b : Bool) → seen (got i) false p ≡ b → cond b (some []) none ≡ some xs → Goal
+        third true e h = sym (ap (total_of G) (some-same h)) ∙ sym (ap (λ b. cond b 0 V) ((eqb-eq-true_iff _ _).1 (seen-is G (got i) false p e z)))
+        third false e h = absurd (grind_qf h)
+        second : (b : Bool) → seen (got i) true p ≡ b → cond b (some (q.value ∷ [])) (cond (seen (got i) false p) (some []) none) ≡ some xs → Goal
+        second true e h = sym (ap (total_of G) (some-same h)) ∙ omega ∙ sym (ap (λ b. cond b 0 V) ((eqb-eq-false_iff _ _).1 (seen-is G (got i) true p e z)))
+        second false e h = third (seen (got i) false p) refl h
+        first : (b : Bool) → nothing_sent p q.value ≡ b → cond b (some []) (cond (seen (got i) true p) (some (q.value ∷ [])) (cond (seen (got i) false p) (some []) none)) ≡ some xs → Goal
+        first true e h = sym (ap (total_of G) (some-same h)) ∙ none_of (eqb R 0) (nothing_sent-is G fair p z q.value e)
+        first false e h = second (seen (got i) true p) refl h
+
+    mod _ (others : Keep_books G.outside wealth B) (b : ℕ) where
+      adds_up-is : (a : List Step) → Went G a → (s : SChain) → (r : Sides) → adds_up ok B p b a s ≡ some r → Between (chain_at G b) (chain_of G s) r
+      adds_up-is [] w s r h = let u : _ = when-is (eqb s.epoch b) h in subst (λ e. Between (chain_at G e) (chain_of G s) r) ((eqb-eq-true_iff _ _).0 (u.0)) (since-last s r (writes_add-is s.epoch s.stored r (u.1)))
+      adds_up-is (test e t ∷ a) w s r h = adds_up-is a (w.1) s r h
+      adds_up-is (worked i n xs ∷ a) w s r h = adds_up-is a (w.1) s r h
+      adds_up-is (staged i n xs t l g zs ∷ a) w s r h = adds_up-is a (w.1) s r h
+      adds_up-is (call i q t ∷ a) w s r h = go (eqb s.epoch (suc i)) refl (λ r. adds_up-is a (w.1) t r) (adds_up-is a (w.1) s r) h
+        where
+          asks : (xs : List Exp) → usual q.kind ≡ true → sent p B.against i q ≡ some xs → Between (chain_of G t) (G.answers i).chain (xs, [])
+          asks xs u h = inr (subst (λ n. Even G.outside wealth B (chain_of G t) (G.answers i).chain n 0) (sym (sent-is B.against i q xs h))
+            (subst (λ (a : Answer Rest). Even G.outside wealth B (chain_of G t) a.chain (sent_by B.against (request_of G q) a) 0) (sym (w.0)) (others (request_of G q) u (chain_of G t))))
+          go : (y : Bool) → eqb s.epoch (suc i) ≡ y → ((r : Sides) → adds_up ok B p b a t ≡ some r → Between (chain_at G b) (chain_of G t) r) → (adds_up ok B p b a s ≡ some r → Between (chain_at G b) (chain_of G s) r) →
+            cond y (when (usual q.kind) (both (adds_up ok B p b a t) λ r. both (sent p B.against i q) λ x. both (writes_add ok p B s.epoch s.stored) λ d. some (joined r (joined (x, []) d)))) (adds_up ok B p b a s) ≡ some r →
+            Between (chain_at G b) (chain_of G s) r
+          go false e f g h = g h
+          go true e f g h = let u : _ = when-is (usual q.kind) h in let v : _ = some-if (adds_up ok B p b a t) (u.1) in let x : _ = some-if (sent p B.against i q) (v.1.1) in let d : _ = some-if (writes_add ok p B s.epoch s.stored) (x.1.1) in
+            subst (λ r. Between (chain_at G b) (chain_of G s) r) (some-same (d.1.1))
+              (between (chain_at G b) (chain_of G t) (chain_of G s) (v.0) (joined (x.0, []) (d.0)) (f (v.0) (v.1.0))
+                (between (chain_of G t) (G.answers i).chain (chain_of G s) (x.0, []) (d.0) (asks (x.0) (u.0) (x.1.0))
+                  (subst (λ e. Between (chain_at G e) (chain_of G s) (d.0)) ((eqb-eq-true_iff _ _).0 e) (since-last s (d.0) (writes_add-is s.epoch s.stored (d.0) (d.1.0))))))
+
+  -- Sums whose parts are put side by side, whatever went over the edge.
+  Flat : Exp → Sides → Type 0
+  Flat e r = (eval G e + total_of G r.1) % W ≡ total_of G r.0 % W
+
+  flat-add : (a b c d e f v : ℕ) → v ≡ (a + b) % W → (a + d) % W ≡ c % W → (b + f) % W ≡ e % W → (v + (d + f)) % W ≡ (c + e) % W
+  flat-add a b c d e f v h k l = omega (h, k, l)
+  flat-less : (a b c d e f v : ℕ) → b < W → v ≡ (a + W - b) % W → (a + d) % W ≡ c % W → (b + f) % W ≡ e % W → (v + (d + e)) % W ≡ (c + f) % W
+  flat-less a b c d e f v s h k l = omega (s, h, k, l)
+
+  lone : (e : Exp) → Flat e (cond (seen e false p) ([], []) (e ∷ [], []))
+  unfolding Flat
+  lone e = by_case (Flat e (cond (seen e false p) ([], []) (e ∷ [], []))) (seen e false p)
+    (λ q. subst (λ t. Flat e (cond t ([], []) (e ∷ [], []))) (sym q) (ap (λ x. (x + 0) % W) (seen-is G e false p q z)))
+    (λ q. subst (λ t. Flat e (cond t ([], []) (e ∷ [], []))) (sym q) refl)
+
+  flat-is : (e : Exp) → Flat e (flat p e)
+  unfolding Flat binary
+  flat-is (num n) = by_case (Flat (num n) (flat p (num n))) (eqb (n % W) 0)
+    (λ q. subst (λ t. Flat (num n) (cond t ([], []) (num n ∷ [], []))) (sym q) (ap (λ x. (x + 0) % W) ((eqb-eq-true_iff _ _).0 q)))
+    (λ q. subst (λ t. Flat (num n) (cond t ([], []) (num n ∷ [], []))) (sym q) refl)
+  flat-is (duo o a b) = go (flat-is a) (flat-is b)
+    where
+      E : Exp
+      E = duo o a b
+      A : Sides
+      A = joined (flat p a) (flat p b)
+      L : Sides
+      L = ((flat p a).0 ++ (flat p b).1, (flat p a).1 ++ (flat p b).0)
+      whole : Sides
+      whole = (E ∷ [], [])
+      go : Flat a (flat p a) → Flat b (flat p b) → Flat E (flat p E)
+      go x y = by_case _ (seen E false p)
+        (λ q. subst (λ t. Flat E (cond t ([], []) (cond (eqb o 1) A (cond (eqb o 3) L whole)))) (sym q) (ap (λ x. (x + 0) % W) (seen-is G E false p q z)))
+        (λ q. subst (λ t. Flat E (cond t ([], []) (cond (eqb o 1) A (cond (eqb o 3) L whole)))) (sym q) (by_case _ (eqb o 1)
+          (λ r. subst (λ t. Flat E (cond t A (cond (eqb o 3) L whole))) (sym r)
+            ((λ i. (eval G E + total-join G fair [] tt (flat p a).1 (flat p b).1 i) % W)
+              ∙ flat-add _ _ (total_of G (flat p a).0) (total_of G (flat p a).1) (total_of G (flat p b).0) (total_of G (flat p b).1) (eval G E) (ap (λ o. eval G (duo o a b)) ((eqb-eq-true_iff _ _).0 r)) x y
+              ∙ (λ i. sym (total-join G fair [] tt (flat p a).0 (flat p b).0) i % W)))
+          (λ r. subst (λ t. Flat E (cond t A (cond (eqb o 3) L whole))) (sym r) (by_case _ (eqb o 3)
+            (λ s. subst (λ t. Flat E (cond t L whole)) (sym s)
+              ((λ i. (eval G E + total-join G fair [] tt (flat p a).1 (flat p b).0 i) % W)
+                ∙ flat-less _ _ (total_of G (flat p a).0) (total_of G (flat p a).1) (total_of G (flat p b).0) (total_of G (flat p b).1) (eval G E) (eval-small G fair b) (ap (λ o. eval G (duo o a b)) ((eqb-eq-true_iff _ _).0 s)) x y
+                ∙ (λ i. sym (total-join G fair [] tt (flat p a).0 (flat p b).1) i % W)))
+            (λ s. subst (λ t. Flat E (cond t L whole)) (sym s) refl)))))
+  flat-is (input a) = lone (input a)
+  flat-is (code_at a) = lone (code_at a)
+  flat-is (recalled a) = lone (recalled a)
+  flat-is (held a b) = lone (held a b)
+  flat-is (kept a b) = lone (kept a b)
+  flat-is (got a) = lone (got a)
+  flat-is (long a) = lone (long a)
+  flat-is (reply a b) = lone (reply a b)
+  flat-is (uno a b) = lone (uno a b)
+  flat-is (trio a b c d) = lone (trio a b c d)
+  flat-is (hashed a) = lone (hashed a)
+  flat-is (asked a b c d) = lone (asked a b c d)
+  flat-is (named a b) = lone (named a b)
+  flat-is (atom a) = lone (atom a)
+
+  flat_all-is : (xs : List Exp) → (total_of G xs + total_of G (flat_all p xs).1) % W ≡ total_of G (flat_all p xs).0 % W
+  unfolding Flat
+  flat_all-is [] = refl
+  flat_all-is (x ∷ xs) = (λ i. (total_of G (x ∷ xs) + total-join G fair [] tt (flat p x).1 (flat_all p xs).1 i) % W)
+    ∙ lists _ _ (total_of G (flat p x).0) (total_of G (flat p x).1) (total_of G (flat_all p xs).0) (total_of G (flat_all p xs).1) (flat-is x) (flat_all-is xs)
+    ∙ (λ i. sym (total-join G fair [] tt (flat p x).0 (flat_all p xs).0) i % W)
+    where
+      lists : (a b c d e f : ℕ) → (a + d) % W ≡ c % W → (b + f) % W ≡ e % W → ((a + b) + (d + f)) % W ≡ (c + e) % W
+      lists a b c d e f h k = omega (h, k)
+
+  same_sums-is : (xs ys : List Exp) → same_sums p xs ys ≡ true → total_of G xs % W ≡ total_of G ys % W
+  same_sums-is xs ys h = last _ _ (total_of G (flat_all p xs).0) (total_of G (flat_all p xs).1) (total_of G (flat_all p ys).0) (total_of G (flat_all p ys).1) (flat_all-is xs) (flat_all-is ys)
+    (sym (total-join G fair [] tt (flat_all p xs).0 (flat_all p ys).1) ∙ even-is G fair [] tt _ _ h ∙ total-join G fair [] tt (flat_all p ys).0 (flat_all p xs).1)
+    where
+      last : (x y a b c d : ℕ) → (x + b) % W ≡ a % W → (y + d) % W ≡ c % W → a + d ≡ c + b → x % W ≡ y % W
+      last x y a b c d h k q = omega (h, k, q)
+
+  Bound : Bool → Exp → Sides → Type 0
+  Bound up e r = cond up (eval G e + total_of G r.1 ≤ total_of G r.0) (total_of G r.0 ≤ eval G e + total_of G r.1)
+
+  itself : (up : Bool) → (e : Exp) → Bound up e (e ∷ [], [])
+  unfolding Bound
+  itself true e = omega
+  itself false e = omega
+
+  bound-add : (up : Bool) → (a b : Exp) → (r s : Sides) → or up (adds (told [] p) a b) ≡ true → Bound up a r → Bound up b s → Bound up (duo 1 a b) (joined r s)
+  unfolding Bound binary
+  bound-add true a b r s h x y = omega (x, y, total-join G fair [] tt r.0 s.0, total-join G fair [] tt r.1 s.1, over (eval G a) (eval G b))
+    where
+      over : (a b : ℕ) → (a + b) % W ≤ a + b
+      over a b = omega
+  bound-add false a b r s h x y = omega (x, y, total-join G fair [] tt r.0 s.0, total-join G fair [] tt r.1 s.1, adds-is G fair (told [] p) (told-is G fair [] tt p z) a b h)
+
+  bound-less : (up : Bool) → (a b : Exp) → (r s : Sides) → or (flip up) (takes (told [] p) a b) ≡ true → Bound up a r → Bound (flip up) b s → Bound up (duo 3 a b) (r.0 ++ s.1, r.1 ++ s.0)
+  unfolding Bound binary
+  bound-less true a b r s h x y = let u : _ = takes-is G fair (told [] p) (told-is G fair [] tt p z) a b h in
+    omega (x, y, total-join G fair [] tt r.0 s.1, total-join G fair [] tt r.1 s.0, u.0, u.1)
+  bound-less false a b r s h x y = omega (x, y, total-join G fair [] tt r.0 s.1, total-join G fair [] tt r.1 s.0, over (eval G a) (eval G b) (eval-small G fair a) (eval-small G fair b))
+    where
+      over : (a b : ℕ) → a < W → b < W → a ≤ (a + W - b) % W + b
+      over a b l h = omega (l, h)
+
+  bound-is : (up : Bool) → (e : Exp) → Bound up e (bound (told [] p) up e)
+  bound-is up (duo o a b) = go (bound-is up a) (bound-is up b) (bound-is (flip up) b)
+    where
+      A : Sides
+      A = joined (bound (told [] p) up a) (bound (told [] p) up b)
+      L : Sides
+      L = ((bound (told [] p) up a).0 ++ (bound (told [] p) (flip up) b).1, (bound (told [] p) up a).1 ++ (bound (told [] p) (flip up) b).0)
+      go : Bound up a (bound (told [] p) up a) → Bound up b (bound (told [] p) up b) → Bound (flip up) b (bound (told [] p) (flip up) b) → Bound up (duo o a b) (bound (told [] p) up (duo o a b))
+      go x y y' = by_case _ (eqb o 1 && or up (adds (told [] p) a b))
+        (λ q. let u : _ = both_true _ _ q in subst (λ t. Bound up (duo o a b) (cond t A (cond (eqb o 3 && or (flip up) (takes (told [] p) a b)) L (duo o a b ∷ [], [])))) (sym q)
+          (subst (λ o. Bound up (duo o a b) A) (sym ((eqb-eq-true_iff o 1).0 (u.0))) (bound-add up a b _ _ (u.1) x y)))
+        (λ q. subst (λ t. Bound up (duo o a b) (cond t A (cond (eqb o 3 && or (flip up) (takes (told [] p) a b)) L (duo o a b ∷ [], [])))) (sym q) (by_case _ (eqb o 3 && or (flip up) (takes (told [] p) a b))
+          (λ r. let u : _ = both_true _ _ r in subst (λ t. Bound up (duo o a b) (cond t L (duo o a b ∷ [], []))) (sym r)
+            (subst (λ o. Bound up (duo o a b) L) (sym ((eqb-eq-true_iff o 3).0 (u.0))) (bound-less up a b _ _ (u.1) x y')))
+          (λ r. subst (λ t. Bound up (duo o a b) (cond t L (duo o a b ∷ [], []))) (sym r) (itself up (duo o a b)))))
+  bound-is up (input a) = itself up (input a)
+  bound-is up (code_at a) = itself up (code_at a)
+  bound-is up (recalled a) = itself up (recalled a)
+  bound-is up (held a b) = itself up (held a b)
+  bound-is up (kept a b) = itself up (kept a b)
+  bound-is up (got a) = itself up (got a)
+  bound-is up (long a) = itself up (long a)
+  bound-is up (reply a b) = itself up (reply a b)
+  bound-is up (uno a b) = itself up (uno a b)
+  bound-is up (trio a b c d) = itself up (trio a b c d)
+  bound-is up (hashed a) = itself up (hashed a)
+  bound-is up (asked a b c d) = itself up (asked a b c d)
+  bound-is up (named a b) = itself up (named a b)
+  bound-is up (atom a) = itself up (atom a)
+  bound-is up (num a) = itself up (num a)
+
+  bounds-is : (up : Bool) → (xs : List Exp) → cond up (total_of G xs + total_of G (bounds (told [] p) up xs).1 ≤ total_of G (bounds (told [] p) up xs).0) (total_of G (bounds (told [] p) up xs).0 ≤ total_of G xs + total_of G (bounds (told [] p) up xs).1)
+  unfolding Bound
+  bounds-is true [] = omega
+  bounds-is false [] = omega
+  bounds-is up (x ∷ xs) = go up (bound (told [] p) up x) (bounds (told [] p) up xs) (bound-is up x) (bounds-is up xs)
+    where
+      go : (up : Bool) → (r s : Sides) → Bound up x r → cond up (total_of G xs + total_of G s.1 ≤ total_of G s.0) (total_of G s.0 ≤ total_of G xs + total_of G s.1) →
+        cond up (total_of G (x ∷ xs) + total_of G (joined r s).1 ≤ total_of G (joined r s).0) (total_of G (joined r s).0 ≤ total_of G (x ∷ xs) + total_of G (joined r s).1)
+      go true r s h k = omega (h, k, total-join G fair [] tt r.0 s.0, total-join G fair [] tt r.1 s.1)
+      go false r s h k = omega (h, k, total-join G fair [] tt r.0 s.0, total-join G fair [] tt r.1 s.1)
+
+  without_zeros-is : (xs : List Exp) → total_of G (without_zeros p xs) ≡ total_of G xs
+  without_zeros-is [] = refl
+  without_zeros-is (x ∷ xs) = by_case _ (nothing_sent p x)
+    (λ q. subst (λ t. total_of G (cond t (without_zeros p xs) (x ∷ without_zeros p xs)) ≡ total_of G (x ∷ xs)) (sym q) (omega (without_zeros-is xs, nothing_sent-is G fair p z x q)))
+    (λ q. subst (λ t. total_of G (cond t (without_zeros p xs) (x ∷ without_zeros p xs)) ≡ total_of G (x ∷ xs)) (sym q) (omega (without_zeros-is xs)))
+
+  no_more-is : (xs ys : List Exp) → no_more p xs ys ≡ true → total_of G xs ≤ total_of G ys
+  no_more-is xs ys h = last _ _ _ _ _ _ _ _ (sym (without_zeros-is xs)) (sym (without_zeros-is ys)) (bounds-is true (without_zeros p xs)) (bounds-is false (without_zeros p ys))
+    (sym (total-join G fair [] tt (bounds (told [] p) true (without_zeros p xs)).0 (bounds (told [] p) false (without_zeros p ys)).1) ∙ even-is G fair [] tt _ _ h
+      ∙ total-join G fair [] tt (bounds (told [] p) false (without_zeros p ys)).0 (bounds (told [] p) true (without_zeros p xs)).1)
+    where
+      last : (x y x' y' a b c d : ℕ) → x ≡ x' → y ≡ y' → x' + b ≤ a → c ≤ y' + d → a + d ≡ c + b → x ≤ y
+      last x y x' y' a b c d i j h k q = omega (i, j, h, k, q)
+
+  fair_sums-is : (t : Bool) → (xs ys : List Exp) → fair_sums t p xs ys ≡ true → Holds t (total_of G xs) (total_of G ys)
+  fair_sums-is t xs ys h = let u : _ = both_true _ _ h in (same_sums-is xs ys (u.0), λ e. no_more-is xs ys (sym (ap (λ t. cond t (no_more p xs ys) true) e) ∙ u.1))
+
+-- What came with the call, as far as it is counted.
+abbrev pub brought : Against → Bool → ℕ → ℕ
+brought ether true v = v
+brought _ _ v = 0
+
+came-is : {Rest : Type 0} → (G : Scene Rest) → (a : Against) → (x : Bool) → total_of G (came a x) ≡ brought a x G.call.value
+came-is G ether true = omega
+came-is G ether false = refl
+came-is G (word t) true = refl
+came-is G (word t) false = refl
+came-is G nothing true = refl
+came-is G nothing false = refl
+
+mod _ {Rest : Type 0} (G : Scene Rest) (fair : Fair G) (p : List Step) (z : Went G p) (B : Books) (tn : Names G.outside B.names) (wealth : Rest → ℕ)
+    (ok : Data → Bool) (From Any : ℕ → ℕ → Type 0) (saw : (d : Data) → ok d ≡ true → From (width G d) (total G d 0)) (nf : Named_from From B.names)
+    (every : (a : ℕ) → a < 2 ^ 160 → Any 64 (entry_bytes B.mapping a)) (others : Keep_books G.outside wealth B) where
+  abbrev Strange : Type 0
+  Strange = Odd_in G.outside From Any B.numbers
+
+  odd_pair-is : (a b : Exp) → odd_pair ok p B a b ≡ true → eval G a ≡ eval G b → Strange
+  odd_pair-is a b h q = go (either_true _ _ h)
+    where
+      go : (elim (place_of B.names B.mapping B.behind a) [ none ↦ false | some x ↦ ok (part 32 x.0 (part 32 (num B.mapping) empty)) ] && no_place_by ok p B.names B.mapping B.behind B.numbers b ≡ true) ⊎
+        (is_there B.against a && not_there ok p B.against B.numbers b ≡ true) → Strange
+      go (inl h) = let u : _ = both_true _ _ h in let x : _ = yes-if (place_of B.names B.mapping B.behind a) (u.0) in
+        no_place_by-is G fair p z B.names tn From Any ok saw nf B.mapping B.behind B.numbers b (u.1) (eval G (x.0.0)) (inl (mine-from G fair p z B.names tn From Any ok saw nf B.mapping (x.0.0) (x.1.1)))
+          (sym (place_of-is G fair p z B.names tn B.mapping B.behind ((ltb-eq-true_iff B.behind NEAR).0 ((both_true _ _ (u.1)).0)) a (x.0.0) (x.0.1)) ∙ q)
+      go (inr h) = let u : _ = both_true _ _ h in there-key G fair p z B tn wealth ok From Any saw nf every B.against a b (u.0) (u.1) (sym q)
+
+  odd_test-is : (e : Exp) → odd_test ok p B e ≡ true → (eval G e ≡ 0 → ⊥) → Strange
+  unfolding binary
+  odd_test-is (duo o a b) h k = let u : _ = both_true _ _ h in
+      go (either_true _ _ (u.1)) ((eqb-eq-true_iff _ _).0 (bit-one (eqb (eval G a) (eval G b)) (λ y. k (ap (λ i. binary i (eval G a) (eval G b)) ((eqb-eq-true_iff o 20).0 (u.0)) ∙ y))))
+    where
+      go : (odd_pair ok p B a b ≡ true) ⊎ (odd_pair ok p B b a ≡ true) → eval G a ≡ eval G b → Strange
+      go (inl h) q = odd_pair-is a b h q
+      go (inr h) q = odd_pair-is b a h (sym q)
+  odd_test-is (input _) h k = absurd (grind_qf h)
+  odd_test-is (code_at _) h k = absurd (grind_qf h)
+  odd_test-is (recalled _) h k = absurd (grind_qf h)
+  odd_test-is (held _ _) h k = absurd (grind_qf h)
+  odd_test-is (kept _ _) h k = absurd (grind_qf h)
+  odd_test-is (got _) h k = absurd (grind_qf h)
+  odd_test-is (long _) h k = absurd (grind_qf h)
+  odd_test-is (reply _ _) h k = absurd (grind_qf h)
+  odd_test-is (uno _ _) h k = absurd (grind_qf h)
+  odd_test-is (trio _ _ _ _) h k = absurd (grind_qf h)
+  odd_test-is (hashed _) h k = absurd (grind_qf h)
+  odd_test-is (asked _ _ _ _) h k = absurd (grind_qf h)
+  odd_test-is (named _ _) h k = absurd (grind_qf h)
+  odd_test-is (atom _) h k = absurd (grind_qf h)
+  odd_test-is (num _) h k = absurd (grind_qf h)
+
+  odd_way-is : (a : List Step) → odd_way ok B p a ≡ true → Went G a → Strange
+  odd_way-is [] h w = absurd (grind_qf h)
+  odd_way-is (test e true ∷ a) h w = go (λ h. odd_way-is a h (w.1)) (either_true _ _ h)
+    where
+      go : (odd_way ok B p a ≡ true → Strange) → (odd_test ok p B e ≡ true) ⊎ (odd_way ok B p a ≡ true) → Strange
+      go rest (inl h) = odd_test-is e h (w.0)
+      go rest (inr h) = rest h
+  -- The word with the number 0 is asked for without a comparison.
+  odd_way-is (test e false ∷ a) h w = go (λ h. odd_way-is a h (w.1)) (either_true _ _ h)
+    where
+      zero_at : (odd_pair ok p B e (num 0) ≡ true) ⊎ (odd_pair ok p B (num 0) e ≡ true) → Strange
+      zero_at (inl h) = odd_pair-is e (num 0) h (w.0)
+      zero_at (inr h) = odd_pair-is (num 0) e h (sym (w.0))
+      go : (odd_way ok B p a ≡ true → Strange) → (cond (odd_pair ok p B e (num 0)) true (odd_pair ok p B (num 0) e) ≡ true) ⊎ (odd_way ok B p a ≡ true) → Strange
+      go rest (inl h) = zero_at (either_true _ _ h)
+      go rest (inr h) = rest h
+  odd_way-is (call i q c ∷ a) h w = odd_way-is a h (w.1)
+  odd_way-is (worked i n xs ∷ a) h w = odd_way-is a h (w.1)
+  odd_way-is (staged i n xs s l g zs ∷ a) h w = odd_way-is a h (w.1)
+
+  -- What is known of the books where a leg begins, and what then is where its way ends.
+  abbrev Sound : Bool → Chain Rest → Type 0
+  Sound x d = Strange ⊎ Even G.outside wealth B G.first d (brought B.against x G.call.value) 0
+
+  even-end : (t : Bool) → (oc od oe ac ad ae x y more less : ℕ) → Holds t (od + ac + 0) (oc + ad + x) → Holds t (oe + ad + less) (od + ae + more) → Holds t (x + more) (y + less) → Holds t (oe + ac + 0) (oc + ae + y)
+  even-end t oc od oe ac ad ae x y more less h k q = (omega (h.0, k.0, q.0), λ e. omega (h.1 e, k.1 e, q.1 e))
+
+  books_right-is : (x y : Bool) → (b : ℕ) → (s : SChain) → books_right ok B x y b p s ≡ true → Sound x (chain_at G b) → Sound y (chain_of G s)
+  books_right-is x y b s h k = go (either_true _ _ h)
+    where
+      go : (odd_way ok B p p ≡ true) ⊎ (elim (adds_up ok B p b p s) [ none ↦ false | some r ↦ fair_sums B.strict p (came B.against x ++ r.0) (came B.against y ++ r.1) ] ≡ true) → Sound y (chain_of G s)
+      go (inl h) = inl (odd_way-is p h z)
+      go (inr h) = let u : _ = yes-if (adds_up ok B p b p s) h in let r : Sides = u.0 in join k (adds_up-is G fair p z B tn wealth ok From Any saw nf every others b p z s r (u.1.0))
+          (subst (λ n. Holds B.strict n (brought B.against y G.call.value + total_of G r.1)) (total-join G fair [] tt (came B.against x) r.0 ∙ (λ i. came-is G B.against x i + total_of G r.0))
+            (subst (λ n. Holds B.strict (total_of G (came B.against x ++ r.0)) n) (total-join G fair [] tt (came B.against y) r.1 ∙ (λ i. came-is G B.against y i + total_of G r.1)) (fair_sums-is G fair p z B.strict _ _ (u.1.1))))
+        where
+          join : {more less : ℕ} → Sound x (chain_at G b) → Strange ⊎ Even G.outside wealth B (chain_at G b) (chain_of G s) more less →
+            Holds B.strict (brought B.against x G.call.value + more) (brought B.against y G.call.value + less) → Sound y (chain_of G s)
+          join (inl o) _ q = inl o
+          join (inr h) (inl o) q = inl o
+          join (inr h) (inr k) q = inr (even-end B.strict _ _ _ _ _ _ _ _ _ _ h k q)
+
+-- What a call leaves of the books: they add up if they did before it, or two inputs of `From` have hashes that clash, or one of
+-- them and the entry of an address in the mapping, or an input of either has a hash that is almost one of the numbers. What came
+-- with it is there already when it starts, so that is owed on top. `v` is that.
+abbrev pub Balanced : {Rest : Type 0} → Outside Rest → (Rest → ℕ) → Books → (ℕ → ℕ → Type 0) → ℕ → Chain Rest → Ending Rest → Type 0
+Balanced O wealth B From v c (gives_back n b d) = Odd_in O From (Addresses B.mapping) B.numbers ⊎ Even O wealth B c d (brought B.against true v) 0
+Balanced O wealth B From v c (reverts n b) = Unit
+
+-- The inputs that a call of this code hashes, of which the proof speaks: the listed data in the scenes of the legs of one of
+-- these proofs, where the run comes, and the entries that the compiler worked out.
+abbrev pub Booked : {Rest : Type 0} → (O : Outside Rest) → (C : Call) → Ordinary O C → (c : Chain Rest) → Words c → Code → Table → ℕ → Books → List Data → List (List Post × Facts) → ℕ → ℕ → Type 0
+Booked O C ord c w code T n B hs xs size bytes = Named_in B.names size bytes ⊎ Hashed_any O C ord c w code T n hs xs size bytes
+
+mod _ {Rest : Type 0} (O : Outside Rest) (C : Call) (ord : Ordinary O C) (c : Chain Rest) (w : Words c) (code : Code) (T : Table) (lifted : Right code T) (closed : Closed code)
+    (ps : List Post) (n : ℕ) (B : Books) (hs : List Data) (ms : List ℕ) (legs : legs_right ps T n (balances hs B ms) 0 ps ≡ true) (tn : Names O B.names) (wealth : Rest → ℕ) (others : Keep_books O wealth B)
+    (xs : List (List Post × Facts)) (k : ℕ) where
+  abbrev From : ℕ → ℕ → Type 0
+  From = Booked O C ord c w code T n B hs xs
+  abbrev Any : ℕ → ℕ → Type 0
+  Any = Addresses B.mapping
+  nf : Named_from From B.names
+  nf = named-in From B.names (λ s b x. inl x)
+  every : (a : ℕ) → a < 2 ^ 160 → Any 64 (entry_bytes B.mapping a)
+  every a l = (a, (l, (refl, refl)))
+  abbrev S0 : Calls → Scene Rest
+  S0 fs = scene_first O C ord c w code T lifted closed ps n (balances hs B ms) legs (facts_of fs)
+  abbrev S1 : (i : ℕ) → (q : Post) → nth i ps ≡ some q → (st : List ℕ) → (v : World Rest) → At O C ord c w q st v → Scene Rest
+  S1 i q e st v here = scene_at O C ord c w code T lifted closed ps n (balances hs B ms) legs i q e st v here
+
+  -- Each of these calls that ends keeps the books.
+  pub books-rule : (fs : Calls) → (let t : Tree = first_leg ps T n (facts_of fs) in ordered 0 t && judge_all true ((balances hs B ms).ends 0) (arrives ps ((balances hs B ms).leaves 0)) [] t) ≡ true →
+    nth k xs ≡ some (ps, facts_of fs) → Among fs C → (m : ℕ) → (o : Ending Rest) → run (evm O C) code m (at 0 [] (begun O C c)) ≡ ended o → Balanced O wealth B From C.value c o
+  books-rule fs right kx to =
+    every-run-reached O C ord c w code T lifted closed ps n (balances hs B ms) legs P (Balanced O wealth B From C.value c)
+      (λ i q e st v here r d j s zs y h fair g kn. books_right-is (S1 i q e st v here) fair s g B tn wealth (λ d. listed d hs) From Any (later i q e st v here r) nf every others (among i ms) (among j ms) 1 y.chain h (sees i q e st v here d))
+      (λ i q e st v here r d s x h fair g. out (S1 i q e st v here) (among i ms) {s = s} {b = 1} x h
+        (λ y h. books_right-is (S1 i q e st v here) fair s g B tn wealth (λ d. listed d hs) From Any (later i q e st v here r) nf every others (among i ms) true 1 y h (sees i q e st v here d)))
+      (facts_of fs) right (calls-known (S0 fs) ord.inputs fs to)
+      (λ j s zs y h fair g kn. books_right-is (S0 fs) fair s g B tn wealth (λ d. listed d hs) From Any first nf every others false (among j ms) 0 y.chain h same)
+      (λ s x h fair g. out (S0 fs) false {s = s} {b = 0} x h (λ y h. books_right-is (S0 fs) fair s g B tn wealth (λ d. listed d hs) From Any first nf every others false true 0 y h same))
+    where
+      In : (G : Scene Rest) → Type 0
+      In G = (d : Data) → listed d hs ≡ true → From (width G d) (total G d 0)
+      mine : (size bytes : ℕ) → Hashed O C ord c w code ps T n (facts_of fs) hs size bytes → From size bytes
+      mine size bytes h = inr (hashed_any-of O C ord c w code T n hs xs k ps (facts_of fs) kx size bytes h)
+      first : In (S0 fs)
+      first d l = mine _ _ (d, (l, inl (refl, refl)))
+      later : (i : ℕ) → (q : Post) → (e : nth i ps ≡ some q) → (st : List ℕ) → (v : World Rest) → (here : At O C ord c w q st v) → Reached O C ord c w code q.label st v → In (S1 i q e st v here)
+      later i q e st v here r d l = mine _ _ (d, (l, inr (i, (q, (st, (v, (e, (r, (refl, refl)))))))))
+      Fine : Bool → Chain Rest → Type 0
+      Fine x d = Odd_in O From Any B.numbers ⊎ Even O wealth B c d (brought B.against x C.value) 0
+      P : ℕ → List ℕ → World Rest → Type 0
+      P i st v = Fine (among i ms) v.chain
+      not_yet : (a : Against) → brought a false C.value ≡ 0
+      not_yet ether = refl
+      not_yet (word t) = refl
+      not_yet nothing = refl
+      same : Fine false c
+      same = inr (subst (λ n. Holds B.strict (owed O B.mapping B.behind c.storage EVERYBODY + there wealth B.against c + 0) (owed O B.mapping B.behind c.storage EVERYBODY + there wealth B.against c + n)) (sym (not_yet B.against)) (refl, λ _. omega))
+      sees : (i : ℕ) → (q : Post) → (e : nth i ps ≡ some q) → (st : List ℕ) → (v : World Rest) → (here : At O C ord c w q st v) → Fine (among i ms) v.chain → Fine (among i ms) (chain_at (S1 i q e st v here) 1)
+      sees i q e st v here d = subst (λ (x : Chain Rest). Fine (among i ms) x) (sym (leg-chain O C ord c w q st v here (leg_from ps T n q) (leg-order O C ord c w code T lifted closed ps n (balances hs B ms) legs i q e))) d
+      out : (G : Scene Rest) → (x : Bool) → {s : List Step} → {b : ℕ} → (y : End) → books_end (λ d. listed d hs) B x b s y ≡ true →
+        ((d : SChain) → books_right (λ d. listed d hs) B x true b s d ≡ true → Fine true (chain_of G d)) → Balanced O wealth B From C.value c (ending G y)
+      out G x (refused d) h f = tt
+      out G x (gave a d) h f = f d h
+
+-- That `Booked` isn't always so, nor what the rule says empty. In the world `O1` of `Entries.antt`, whose hash takes the entries
+-- of all addresses apart, of the run of `code0` in `Legs.antt` and a proof with a post at 3, the inputs of `Booked` are 32 bytes
+-- of 0: no hash of them clashes with that of the entry of any address, and none is almost one of the numbers. What is left is that
+-- the books add up.
+abbrev pub B1 : ℕ → Books
+B1 m = record { mapping = m; behind = 0; against = nothing; strict = false; numbers = 1 ∷ 3 ∷ 4 ∷ 5 ∷ []; names = [] }
+
+pub balanced1 : (m v n b : ℕ) → (d : Chain Unit) → Balanced O1 (λ _. 0) (B1 m) (Booked O1 C0 ord1 c0 w0 code0 T0 1 (B1 m) (d0 ∷ []) ((q0 ∷ [], []) ∷ [])) v c0 (gives_back n b d) →
+  Even O1 (λ _. 0) (B1 m) c0 d (brought nothing true v) 0
+balanced1 m v n b d (inl x) = absurd (addresses-apart m 0 (odd_in-less O1 _ _ _ _ run (λ _ _ y. y) (1 ∷ 3 ∷ 4 ∷ 5 ∷ []) x))
+  where
+    run : (s b : ℕ) → Booked O1 C0 ord1 c0 w0 code0 T0 1 (B1 m) (d0 ∷ []) ((q0 ∷ [], []) ∷ []) s b → Run1 m 0 s b
+    run s b (inl y) = absurd y
+    run s b (inr y) = inr (hashed-any h1 ord1 s b y)
+balanced1 m v n b d (inr y) = y

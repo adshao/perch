@@ -1,0 +1,98 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- Checked MIR over the vault's accessors. Register 0 borrows the vault, 1 is
+-- the caller, and 2 and 3 are the arguments. An address is one number here.
+pub data Flow : Type 0 where
+  accept : Flow
+  move : ℕ → Arg → Flow → Flow
+  calc : ℕ → ℕ → Arg → Arg → Flow → Flow
+  borrow : ℕ → Flow → Flow
+  same : ℕ → ℕ → ℕ → Flow → Flow
+  total : ℕ → ℕ → ℕ → Flow → Flow
+  held : ℕ → ℕ → ℕ → Flow → Flow
+  setTotal : ℕ → ℕ → ℕ → ℕ → Flow → Flow
+  setHeld : ℕ → ℕ → ℕ → ℕ → Flow → Flow
+  leave : ℕ → ℕ → Flow → Flow
+  -- A request to the token, 1 to collect and 0 to pay out, and then `accept`.
+  ask : ℕ → ℕ → ℕ → ℕ → ℕ → Flow
+
+abbrev flowCount : Flow → ℕ
+flowCount accept = 2
+flowCount (move d a t) = suc (flowCount t)
+flowCount (calc op d a b t) = suc (flowCount t)
+flowCount (borrow d t) = suc (flowCount t)
+flowCount (same d x y t) = suc (flowCount t)
+flowCount (total s d b t) = suc (flowCount t)
+flowCount (held d b w t) = suc (flowCount t)
+flowCount (setTotal s d b x t) = suc (flowCount t)
+flowCount (setHeld d b w x t) = suc (flowCount t)
+flowCount (leave r v t) = suc (flowCount t)
+flowCount (ask k d b w x) = 3
+
+abbrev flowSize : Flow → ℕ
+flowSize accept = 16
+flowSize (move d a t) = 3 + argSize a + flowSize t
+flowSize (calc op d a b t) = 6 + modeSize op + argSize a + argSize b + flowSize t
+flowSize (borrow d t) = 8 + flowSize t
+flowSize (same d x y t) = 21 + flowSize t
+flowSize (total s d b t) = 19 + flowSize t
+flowSize (held d b w t) = 21 + flowSize t
+flowSize (setTotal s d b x t) = 21 + flowSize t
+flowSize (setHeld d b w x t) = 23 + flowSize t
+flowSize (leave r v t) = 20 + flowSize t
+flowSize (ask k d b w x) = 39
+
+-- A direct call names its callee by the callee's identifier.
+abbrev callWire : ℕ → ℕ → ℕ → ℕ → ℕ
+callWire d callee n rest = cat 1 4 (cat 1 d (cat 1 0 (cat 8 callee (cat 1 0 (cat 1 (n + 1) (cat 4 (2 * n) rest))))))
+abbrev regWire : ℕ → ℕ → ℕ
+regWire r t = cat 1 0 (cat 1 r t)
+
+abbrev endWire : ℕ → ℕ
+endWire k = cat 1 0 (cat 1 k (cat 1 0 (cat 10 65793 (cat 2 13 (cat 1 k 1)))))
+abbrev flowWire : ℕ → Flow → ℕ
+flowWire k accept = endWire k
+flowWire k (ask out d b w x) =
+  callWire d (isEq (compare out 0) @pay@ @pull@) 3 (regWire b (regWire w (regWire x (endWire k))))
+flowWire k (move d a t) = cat 1 0 (cat 1 d (cat 1 0 (argWire a (flowWire k t))))
+flowWire k (calc op d a b t) =
+  cat 1 0 (cat 1 d (cat 1 2 (cat 1 op (cat (modeSize op) 0 (cat 2 1030 (argWire a (argWire b (flowWire k t))))))))
+flowWire k (borrow d t) = cat 1 0 (cat 1 d (cat 6 13035896846 (flowWire k t)))
+flowWire k (same d x y t) = callWire d @same@ 2 (regWire x (regWire y (flowWire k t)))
+flowWire k (total s d b t) = callWire d (isEq (compare s 0) @assets@ @supply@) 1 (regWire b (flowWire k t))
+flowWire k (held d b w t) = callWire d @held@ 2 (regWire b (regWire w (flowWire k t)))
+flowWire k (setTotal s d b x t) =
+  callWire d (isEq (compare s 0) @set_assets@ @set_supply@) 2 (regWire b (regWire x (flowWire k t)))
+flowWire k (setHeld d b w x t) =
+  callWire d @set_held@ 3 (regWire b (regWire w (regWire x (flowWire k t))))
+flowWire k (leave r v t) = cat 2 8 (cat 1 r (cat 5 2818 (cat 12 (65805 + v * 2 ^ 24) (flowWire k t))))
+
+-- `head` is the signature and the local types, which Python alone reads.
+abbrev recordOf : ℕ → ℕ → ℕ → Flow → ℕ
+recordOf size head k f = cat size head (cat 1 (suc (flowCount f)) (cat 4 (flowSize f) (flowWire k f)))
+
+abbrev takes : ℕ → Bool
+takes zero = false
+takes (suc k) = true
+abbrev pub wanted : Bool → (self who n : ℕ) → Store → Request
+wanted true self who n s = pull self who n s
+wanted false self who n s = pay who n s
+
+-- The accessors read and write the words that Rules gives a meaning. `orig` is
+-- the storage before the call, to which a failure returns.
+abbrev pub eval : Call → Store → Flow → Store → Store → Outcome
+eval c orig accept db regs = delivered db 1
+eval c orig (move d a t) db regs = eval c orig t db (set regs d (argOf regs a))
+eval c orig (calc op d a b t) db regs = strict invalid op (argOf regs a) (argOf regs b) (λ v. eval c orig t db (set regs d v))
+eval c orig (borrow d t) db regs = eval c orig t db (set regs d 0)
+eval c orig (same d x y t) db regs = eval c orig t db (set regs d (bitEQ (compare (regs x) (regs y))))
+eval c orig (total s d b t) db regs = eval c orig t db (set regs d (db s))
+eval c orig (held d b w t) db regs = eval c orig t db (set regs d (db (slot c (regs w))))
+eval c orig (setTotal s d b x t) db regs = eval c orig t (set db s (regs x)) (set regs d 0)
+eval c orig (setHeld d b w x t) db regs = eval c orig t (set db (slot c (regs w)) (regs x)) (set regs d 0)
+eval c orig (leave r v t) db regs =
+  isEq (compare (regs r) 0) (eval c orig t db regs) (isEq (compare v 0) (undone orig) (delivered db 1))
+eval c orig (ask k d b w x) db regs =
+  asked (wanted (takes k) c.self (regs w) (regs x) db) db (settle orig)
+
+abbrev pub source : Flow → Call → Store → Outcome
+source f c db = eval c db f db (set (set (set (λ k. 0) 1 c.caller) 2 c.arg) 3 c.other)

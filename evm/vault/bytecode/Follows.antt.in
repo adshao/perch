@@ -1,0 +1,56 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- What follows from the statement alone.
+-- The economic rules for every accepted call, whatever program performs it.
+pub depositRules : (db : Store) → (n : ℕ) →
+  Fair (db 0) (db 1) (depositTo db n 0) (depositTo db n 1) × Tight n (db 1) (db 0) (depositTo db n 1 - db 1)
+depositRules db n =
+  let m = quote n (db 1) (db 0) in
+  let same : db 1 + m - db 1 ≡ m = omega in
+  (deposit-fair (db 0) (db 1) n m (floor-below n (db 1) (db 0)),
+   subst (Tight n (db 1) (db 0)) (sym same) (floor-tight n (db 1) (db 0)))
+pub redeemRules : (db : Store) → (n : ℕ) → redeemOK db n →
+  Fair (db 0) (db 1) (redeemTo db n 0) (redeemTo db n 1) × Tight n (db 0) (db 1) (db 0 - redeemTo db n 0)
+redeemRules db n ok =
+  let p = quote n (db 0) (db 1) in
+  let held : n ≤ db 1 = omega ok in
+  let funded : p ≤ db 0 = redeem-funded (db 0) (db 1) n held in
+  let same : db 0 - (db 0 - p) ≡ p = omega in
+  (redeem-fair (db 0) (db 1) n p held funded (floor-below n (db 0) (db 1)),
+   subst (Tight n (db 0) (db 1)) (sym same) (floor-tight n (db 0) (db 1)))
+
+-- Acceptance is decidable, so the statement leaves one outcome for each call.
+both : {A B : Type 0} → A ⊎ (A → ⊥) → B ⊎ (B → ⊥) → (A × B) ⊎ (A × B → ⊥)
+both (inl a) (inl b) = inl (a, b)
+both (inl a) (inr k) = inr (λ p. k p.1)
+both (inr k) q = inr (λ p. k p.0)
+turn : {A B : Type 0} → (A → B) → (B → A) → A ⊎ (A → ⊥) → B ⊎ (B → ⊥)
+turn f g (inl a) = inl (f a)
+turn f g (inr k) = inr (λ b. k (g b))
+below : (x y : ℕ) → (x ≤ y) ⊎ (x ≤ y → ⊥)
+below x y = let cases : (x ≤ y) ⊎ (y < x) = omega in
+  elim cases [ inl h ↦ inl h | inr h ↦ inr (λ k. absurd omega) ]
+same : (x y : ℕ) → (x ≡ y) ⊎ (x ≡ y → ⊥)
+same x y = let cases : (x ≡ y) ⊎ (x ≢ y) = omega in cases
+
+asking : (c : Call) → (sig : ℕ) → Asks c sig ⊎ (Asks c sig → ⊥)
+asking c sig = turn (λ p. omega p) (λ p. omega p) (both (same c.payment 0) (both (below 36 c.size) (same c.sig sig)))
+pub depositing : (c : Call) → (db : Store) → deposits c db ⊎ (deposits c db → ⊥)
+depositing c db = let m = quote c.arg (db 1) (db 0) in
+  turn (λ p. omega p) (λ p. omega p)
+    (both (asking c 3065339685) (both (below (db 0) cap) (both (below (db 1) cap) (both (below (db 2) (db 1))
+      (both (below (db 0 + c.arg) cap) (both (below 1 m) (below (db 1 + m) cap)))))))
+pub redeeming : (c : Call) → (db : Store) → redeems c db ⊎ (redeems c db → ⊥)
+redeeming c db =
+  turn (λ p. omega p) (λ p. omega p)
+    (both (asking c 3674237557) (both (below (db 0) cap) (both (below (db 1) cap) (both (below (db 2) (db 1))
+      (both (below c.arg (db 2)) (below 1 (quote c.arg (db 0) (db 1))))))))
+
+-- Two programs that meet the statement agree on every call and state.
+settle : {A B : Type 0} → {x y u v w : Outcome} → A ⊎ (A → ⊥) → B ⊎ (B → ⊥) →
+  (A → x ≡ u) × (B → x ≡ v) × ((A → ⊥) → (B → ⊥) → x ≡ w) →
+  (A → y ≡ u) × (B → y ≡ v) × ((A → ⊥) → (B → ⊥) → y ≡ w) → x ≡ y
+settle (inl a) q f g = f.0 a ∙ sym (g.0 a)
+settle (inr k) (inl b) f g = f.1 b ∙ sym (g.1 b)
+settle (inr k) (inr j) f g = f.2 k j ∙ sym (g.2 k j)
+pub agree : (c : Call) → (db : Store) → (x y : Outcome) → Vault c db x → Vault c db y → x ≡ y
+agree c db x y f g = settle (depositing c db) (redeeming c db) f g

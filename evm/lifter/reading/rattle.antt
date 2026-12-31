@@ -1,0 +1,43 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- How to read a contract from our own compiler, whose certificate says where its functions are.
+from Prim.Native.Nat use ℕ, ◌+◌
+from contract use code, faithful, table
+from loops use cut-right, cuts
+pub from loops use names, names-small
+from lifter.Cases use End, Step, Way, Went, ending, judge, ordered
+from lifter.Machine use at, ended, run
+from lifter.Places use Facts, Known
+from lifter.Rule use every-run, met
+from lifter.Terms use Exp, Ordinary, Scene, Words
+from lifter.Walk use Tree, explore, fresh
+from lifter.World use Call, Chain, Outside, W, allows_of, begun, ends_of, evm, gives_of, leaves_of, reverts
+from std.Bool use Bool, true
+from std.List use List, []
+from std.Path use ◌≡◌
+
+-- All that a call may do, if these facts hold when it comes.
+abbrev pub tree : Facts → Tree
+tree f = explore cuts table 200 0 [] (fresh f)
+
+-- How the contract writes an address that it read from storage: as it found it.
+abbrev pub shown : Exp → Exp
+shown a = a
+
+mod _ {Rest : Type 0} (O : Outside Rest) (C : Call) (o : Ordinary O C) (c : Chain Rest) (w : Words c) (f : Facts) where
+  abbrev pub scene : Scene Rest
+  scene = met O C o c w names names-small (tree f)
+
+  -- What a run did, which the check found right.
+  pub record Ran (check : List Step → End → Bool) : Type 0 where
+    pub steps : List Step
+    pub end : End
+    pub found : check steps end ≡ true
+    pub went : Went scene steps
+    pub comes : (m : ℕ) × (run (evm O C) code m (at 0 [] (begun O C c)) ≡ ended (ending scene end))
+
+  -- If a check finds every way through the tree right, then every run of the bytecode ends as one of them does.
+  pub every : (check : List Step → End → Bool) → ordered 0 (tree f) ≡ true → judge check [] (tree f) ≡ true → Known scene f → Ran check
+  every check in_order right known =
+    let r : Way O C c names check scene [] _ = every-run O C o c w names names-small cuts table (W + 3) 200 f check (cut-right O C o.writes) in_order right known in
+    record { steps = r.steps; end = r.end; found = r.found; went = r.went tt;
+      comes = faithful (allows_of O C) (reverts 0 0) (gives_of O C) (leaves_of O C) (ends_of O C) (200 + (W + 3 + 0)) (begun O C c) (ending scene r.end) (r.comes) }

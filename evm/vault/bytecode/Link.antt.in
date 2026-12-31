@@ -1,0 +1,42 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- The compiled Rattle runtime does what the checked source does.
+pub depositRefines : (c : Call) → (db : Store) → c.size < 2 ^ 64 → Asks c @deposit@ →
+  invoke rattleImage c db ≡ source depositFlow0 db c.arg
+depositRefines c db small ask =
+  let run : Vault c db (invoke rattleImage c db) = rattleMeets c db small in
+  decide (turn (λ p. omega p) (λ p. omega (ask, p)) (depositing c db)) (depositSource db c.arg)
+    (λ ok. run.0 (omega (ask, ok))) (λ bad. run.2 (λ d. bad (omega d)) (λ r. absurd (omega (ask, r))))
+
+pub redeemRefines : (c : Call) → (db : Store) → c.size < 2 ^ 64 → Asks c @redeem@ →
+  invoke rattleImage c db ≡ source redeemFlow0 db c.arg
+redeemRefines c db small ask =
+  let run : Vault c db (invoke rattleImage c db) = rattleMeets c db small in
+  decide (turn (λ p. omega p) (λ p. omega (ask, p)) (redeeming c db)) (redeemSource db c.arg)
+    (λ ok. run.1 (omega (ask, ok))) (λ bad. run.2 (λ d. absurd (omega (ask, d))) (λ r. bad (omega r)))
+
+-- Both runtimes give the same outcome for every call in every state.
+pub equivalent : (c : Call) → (db : Store) → c.size < 2 ^ 64 →
+  invoke rattleImage c db ≡ invoke solidityImage c db
+equivalent c db small =
+  agree c db (invoke rattleImage c db) (invoke solidityImage c db)
+    (rattleMeets c db small) (solidityMeets c db small)
+
+-- Hence they stay together over every finite sequence of calls.
+pub data Calls : Type 0 where
+  none : Calls
+  next : (c : Call) → c.size < 2 ^ 64 → Calls → Calls
+abbrev pub after : Outcome → Store → Store
+after invalid old = old
+after (undone db) old = db
+after (delivered db v) old = db
+after (passed db) old = db
+-- This vault asks nobody.
+after (asked q db k) old = old
+abbrev pub play : ℕ → Calls → Store → Store
+play code none db = db
+play code (next c h rest) db = play code rest (after (invoke code c db) db)
+pub sameHistory : (calls : Calls) → (db : Store) → play rattleImage calls db ≡ play solidityImage calls db
+sameHistory none db = refl
+sameHistory (next c h rest) db =
+  ap (λ o. play rattleImage rest (after o db)) (equivalent c db h)
+  ∙ sameHistory rest (after (invoke solidityImage c db) db)

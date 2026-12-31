@@ -1,0 +1,60 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- How a reply settles a call, and transfers to oneself.
+abbrev pub Good : Reply → Type 0
+Good r = (0 < r.good) × (32 ≤ sized r) × (r.word ≡ 1)
+abbrev pub Settles : Store → Reply → Store → Outcome → Type 0
+Settles old r new o = o ≡ settle old r new
+
+-- The ways in which a reply settles a call.
+settleWhen : (P : Outcome → Type 0) → (o1 o2 o3 o4 : Ordering) → (old new : Store) → (g s w : ℕ) →
+  Order g 0 o1 → Order s 0 o2 → Order 32 s o3 → Order w 1 o4 →
+  (g ≡ 0 → s ≡ 0 → P (undone old)) → (g ≡ 0 → 0 < s → P (passed old)) →
+  (0 < g → s < 32 → P (undone old)) → (0 < g → 32 ≤ s → w ≡ 1 → P (delivered new 1)) → (0 < g → 32 ≤ s → w ≢ 1 → P (undone old)) →
+  P (isEq o1 (isEq o2 (undone old) (passed old)) (isGt o3 (undone old) (isEq o4 (delivered new 1) (undone old))))
+settleWhen P eq eq o3 o4 old new g s w h1 h2 h3 h4 a b c d e = a h1 h2
+settleWhen P eq gt o3 o4 old new g s w h1 h2 h3 h4 a b c d e = b h1 h2
+settleWhen P gt o2 gt o4 old new g s w h1 h2 h3 h4 a b c d e = c h1 h3
+settleWhen P gt o2 lt eq old new g s w h1 h2 h3 h4 a b c d e = d h1 omega h4
+settleWhen P gt o2 lt lt old new g s w h1 h2 h3 h4 a b c d e = e h1 omega omega
+settleWhen P gt o2 lt gt old new g s w h1 h2 h3 h4 a b c d e = e h1 omega omega
+settleWhen P gt o2 eq eq old new g s w h1 h2 h3 h4 a b c d e = d h1 omega h4
+settleWhen P gt o2 eq lt old new g s w h1 h2 h3 h4 a b c d e = e h1 omega omega
+settleWhen P gt o2 eq gt old new g s w h1 h2 h3 h4 a b c d e = e h1 omega omega
+settleWhen P lt o2 o3 o4 old new g s w h1 h2 h3 h4 a b c d e = absurd omega
+settleWhen P eq lt o3 o4 old new g s w h1 h2 h3 h4 a b c d e = absurd omega
+pub settles : (P : Outcome → Type 0) → (old : Store) → (r : Reply) → (new : Store) →
+  (r.good ≡ 0 → sized r ≡ 0 → P (undone old)) → (r.good ≡ 0 → 0 < sized r → P (passed old)) →
+  (0 < r.good → sized r < 32 → P (undone old)) → (0 < r.good → 32 ≤ sized r → r.word ≡ 1 → P (delivered new 1)) →
+  (0 < r.good → 32 ≤ sized r → r.word ≢ 1 → P (undone old)) → P (settle old r new)
+settles P old r new =
+  settleWhen P (compare r.good 0) (compare (sized r) 0) (compare 32 (sized r)) (compare r.word 1) old new r.good (sized r) r.word
+    (order r.good 0) (order (sized r) 0) (order 32 (sized r)) (order r.word 1)
+
+-- Sending to oneself: the debit is read back, so everything returns.
+againWhen : (o : Ordering) → (f : Store) → (k v w j : ℕ) → Order j k o → w ≡ f k →
+  f j ≡ isEq o w (isEq o v (f j))
+againWhen lt f k v w j h e = refl
+againWhen eq f k v w j h e = ap f h ∙ sym e
+againWhen gt f k v w j h e = refl
+pub restored : (f : Store) → (k v w : ℕ) → w ≡ f k → f ≡ set (set f k v) k w
+restored f k v w e = λ i j. againWhen (compare j k) f k v w j (order j k) e i
+
+pub self-received : (c : Call) → (db : Store) → c.caller ≡ c.arg → c.other ≤ db (slot c c.caller) →
+  debited c db (slot c c.arg) + c.other ≡ db (slot c c.caller)
+self-received c db e h =
+  let k = slot c c.caller in
+  let there : debited c db (slot c c.arg) ≡ debited c db k = ap (λ a. debited c db (slot c a)) (sym e) in
+  let back : debited c db k ≡ db k - c.other = set-same db k (db k - c.other) in
+  omega (there, back, h)
+pub self-transfer : (c : Call) → (db : Store) → c.caller ≡ c.arg → c.other ≤ db (slot c c.caller) →
+  delivered db 1 ≡ delivered (transferTo c db) 1
+self-transfer c db e h =
+  let k = slot c c.caller in
+  let same : db ≡ set (debited c db) k (debited c db (slot c c.arg) + c.other) =
+    restored db k (db k - c.other) (debited c db (slot c c.arg) + c.other) (self-received c db e h) in
+  ap (λ s. delivered s 1)
+    (same ∙ ap (λ a. set (debited c db) (slot c a) (debited c db (slot c c.arg) + c.other)) e)
+
+pub slots-apart : (c : Call) → Separate c.keccak → c.caller < 2 ^ 160 → c.arg < 2 ^ 160 →
+  c.caller ≢ c.arg → slot c c.caller ≢ slot c c.arg
+slots-apart c sep hc ha n e = n (sep.apart c.caller c.arg hc ha e)

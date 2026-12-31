@@ -1,0 +1,51 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- What main.rt does to a vault, as pure functions. Contracts.antt proves that
+-- these are what the Rattle contracts promise. The proof about the EVM runtime
+-- compiles this same file and proves that storage follows them.
+mod Ledger where
+from Rattle.multivault.specs use Address, Ask, Row, at, quote
+from RattleGenerated.Prelude use [], false, true, Bool, List, ℕ, ◌+◌, ◌++◌, ◌-◌, ◌<◌, ◌∷◌, ◌≤◌
+
+pub record Ledger : Type 0 where
+  pub assets : ℕ
+  pub supply : ℕ
+  pub rows : List Row
+  pub asks : List Ask
+
+-- The accessors.
+abbrev pub shares_of : Ledger → Address → ℕ
+shares_of v who = at v.rows who
+abbrev pub with_assets : Ledger → ℕ → Ledger
+with_assets v x = record { assets = x; supply = v.supply; rows = v.rows; asks = v.asks }
+abbrev pub with_supply : Ledger → ℕ → Ledger
+with_supply v x = record { assets = v.assets; supply = x; rows = v.rows; asks = v.asks }
+abbrev pub with_held : Ledger → Address → ℕ → Ledger
+with_held v who x = record { assets = v.assets; supply = v.supply; rows = v.rows ++ (who, x) ∷ []; asks = v.asks }
+abbrev pub with_ask : Ledger → Bool → Address → ℕ → Ledger
+with_ask v take who x = record { assets = v.assets; supply = v.supply; rows = v.rows; asks = v.asks ++ (take, (who, x)) ∷ [] }
+
+-- When each function returns true, and the vault that it then leaves.
+abbrev pub cap : ℕ
+cap = 18446744073709551615
+
+abbrev pub DepositFits : Ledger → Address → ℕ → Type 0
+DepositFits v who n = let m = quote n v.supply v.assets in
+  (v.assets ≤ cap) × (v.supply ≤ cap) × (shares_of v who ≤ v.supply) × (v.assets + n ≤ cap) × (0 < m) × (v.supply + m ≤ cap)
+abbrev pub deposited : Ledger → Address → ℕ → Ledger
+deposited v who n = let m = quote n v.supply v.assets in
+  with_ask (with_held (with_supply (with_assets v (v.assets + n)) (v.supply + m)) who (shares_of v who + m)) true who n
+
+abbrev pub RedeemFits : Ledger → Address → ℕ → Type 0
+RedeemFits v who n =
+  (v.assets ≤ cap) × (v.supply ≤ cap) × (shares_of v who ≤ v.supply) × (n ≤ shares_of v who) × (0 < quote n v.assets v.supply)
+abbrev pub redeemed : Ledger → Address → ℕ → Ledger
+redeemed v who n = let out = quote n v.assets v.supply in
+  with_ask (with_held (with_supply (with_assets v (v.assets - out)) (v.supply - n)) who (shares_of v who - n)) false who out
+
+abbrev pub paid : Ledger → Address → ℕ → Ledger
+paid v who n = with_held v who (shares_of v who - n)
+abbrev pub TransferFits : Ledger → Address → Address → ℕ → Type 0
+TransferFits v who to n =
+  (v.supply ≤ cap) × (shares_of v who ≤ v.supply) × (n ≤ shares_of v who) × (shares_of (paid v who n) to + n ≤ v.supply)
+abbrev pub transferred : Ledger → Address → Address → ℕ → Ledger
+transferred v who to n = with_held (paid v who n) to (shares_of (paid v who n) to + n)

@@ -1,0 +1,256 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- Words that hold several smaller numbers: what is left of them if only some of their bits are asked for.
+from Prim.Native.Nat use ℕ, bit_or, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌%◌, ◌^◌, ◌<◌, ◌∣◌, ◌≤◌
+from lifter.Places use Facts, Known, both_true, by_case, denied, denied-is, either_true, less-not, narrow, narrow-is, numbered
+from lifter.Terms use Exp, Fair, Scene, asked, atom, code_at, recalled, duo, eval, eval-small, got, hashed, held, input, kept, long, named, num, reply, trio, uno
+from lifter.World use W, binary
+from native.Bits use bit_or-div-two-pow, bit_or-mod-two-pow, bit_or-zero, bit_or_comm
+from native.Bool use eqb, eqb-eq-false_iff, eqb-eq-true_iff, leb, leb-eq-true_iff, ltb, ltb-eq-true_iff
+from native.Nat use div-le_self, div-lt_iff_lt-mul, dvd-mul_right, mod-eq_of_lt, mod-lt, mod-mod_of_dvd, mul-div_left, mul-mod_right, mul-lt-mul_of_pos_right, one-le-pow, pow-add, zero-mod
+from std.Bool use Bool, cond, false, true, ◌&&◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- Whether what is left of a division by this has no more than k bits.
+abbrev divides_to : ℕ → Exp → Bool
+divides_to k b = elim (numbered b) [ none ↦ false | some m ↦ ltb 0 (m.0 % W) && leb (m.0 % W) (2 ^ k) ]
+
+-- Whether this is known to have no more than k bits, also as a difference that isn't below zero, as a quotient or as
+-- what is left of a division.
+abbrev pub fits : Facts → ℕ → Exp → Bool
+fits f k (duo o a b) = cond (narrow f k (duo o a b)) true (cond (eqb o 3) (denied f (duo 16 a b) && fits f k a) (cond (eqb o 6) (divides_to k b) (eqb o 4 && fits f k a)))
+fits f k (num n) = ltb (n % W) (2 ^ k)
+fits f k e = narrow f k e
+
+-- Whether this was shifted to the left by at least k bits, so that its last k are zero.
+abbrev pub raised : ℕ → Exp → Bool
+raised k (duo o a b) = elim (numbered a) [ none ↦ false | some p ↦ eqb o 27 && (leb k p.0 && ltb p.0 256) ]
+raised k _ = false
+
+-- A term with the same last k bits.
+abbrev pub lower : ℕ → Exp → Exp
+lower k (duo o a b) = cond (eqb o 23) (cond (raised k a) (lower k b) (cond (raised k b) (lower k a) (duo o a b))) (cond (raised k (duo o a b)) (num 0) (duo o a b))
+lower k e = e
+
+-- A term with the same bits but for the last k.
+abbrev pub upper : Facts → ℕ → Exp → Exp
+upper f k (duo o a b) = cond (eqb o 23) (cond (fits f k b) (upper f k a) (cond (fits f k a) (upper f k b) (duo o a b))) (cond (fits f k (duo o a b)) (num 0) (duo o a b))
+upper f k e = e
+
+-- What was shifted to the left by k bits, if none were lost by it.
+abbrev pub unraised : Facts → ℕ → Exp → Exp
+unraised f k (duo o a b) = elim (numbered a) [ none ↦ duo 28 (num k) (duo o a b)
+  | some p ↦ cond (eqb o 27 && (eqb p.0 k && fits f (256 - k) b)) b (duo 28 (num k) (duo o a b)) ]
+unraised f k (num n) = num (n % W / 2 ^ k)
+unraised f k e = duo 28 (num k) e
+
+abbrev pub shifted : Facts → ℕ → Exp → Exp
+shifted f k x = cond (ltb k 256) (unraised f k (upper f k x)) (duo 28 (num k) x)
+
+mod _ {Rest : Type 0} (G : Scene Rest) (fair : Fair G) where
+  abbrev va : Exp → ℕ
+  va = eval G
+
+  lesser : (x y n : ℕ) → x < n → x < W → binary 16 x y ≡ 0 → binary 3 x y < n
+  unfolding binary
+  lesser x y n l w z = let u : y ≤ x = less-not x y z in omega (l, w, u)
+  rest_of : (x y n : ℕ) → 0 < y → y ≤ n → binary 6 x y < n
+  unfolding binary
+  rest_of x y n p l = subst (λ t. cond t 0 (x % y) < n) (sym ((eqb-eq-false_iff y 0).1 (λ e. omega (e, p)))) (omega (mod-lt x p, l))
+  parted : (x y n : ℕ) → x < n → binary 4 x y < n
+  unfolding binary
+  parted x y n l = omega (l, div-le_self x y)
+
+  pub fits-is : (f : Facts) → Known G f → (k : ℕ) → (e : Exp) → fits f k e ≡ true → va e < 2 ^ k
+  fits-is f kn k (num n) h = (ltb-eq-true_iff (n % W) (2 ^ k)).0 h
+  fits-is f kn k (duo o a b) h = go (fits-is f kn k a) (either_true (narrow f k (duo o a b)) _ h)
+    where
+      left_over : (x : ℕ) → (o : Option ((m : ℕ) × (b ≡ num m))) → elim o [ none ↦ false | some m ↦ ltb 0 (m.0 % W) && leb (m.0 % W) (2 ^ k) ] ≡ true → binary 6 x (va b) < 2 ^ k
+      left_over x none h = absurd (grind_qf h)
+      left_over x (some m) h = let u : _ = both_true _ _ h in
+        subst (λ t. binary 6 x t < 2 ^ k) (sym (ap va (m.1))) (rest_of x (m.0 % W) (2 ^ k) ((ltb-eq-true_iff _ _).0 (u.0)) ((leb-eq-true_iff _ _).0 (u.1)))
+      go : (fits f k a ≡ true → va a < 2 ^ k) → (narrow f k (duo o a b) ≡ true) ⊎ (cond (eqb o 3) (denied f (duo 16 a b) && fits f k a) (cond (eqb o 6) (divides_to k b) (eqb o 4 && fits f k a)) ≡ true) → binary o (va a) (va b) < 2 ^ k
+      go ha (inl q) = narrow-is G fair f kn k (duo o a b) q
+      go ha (inr q) = by_case _ (eqb o 3)
+        (λ r. let u : _ = both_true _ _ (subst (λ t. cond t (denied f (duo 16 a b) && fits f k a) (cond (eqb o 6) (divides_to k b) (eqb o 4 && fits f k a)) ≡ true) r q) in
+          subst (λ t. binary t (va a) (va b) < 2 ^ k) (sym ((eqb-eq-true_iff o 3).0 r)) (lesser (va a) (va b) (2 ^ k) (ha (u.1)) (eval-small G fair a) (denied-is G fair f kn (duo 16 a b) (u.0))))
+        (λ r. let q : cond (eqb o 6) (divides_to k b) (eqb o 4 && fits f k a) ≡ true = subst (λ t. cond t (denied f (duo 16 a b) && fits f k a) (cond (eqb o 6) (divides_to k b) (eqb o 4 && fits f k a)) ≡ true) r q in by_case _ (eqb o 6)
+          (λ s. subst (λ t. binary t (va a) (va b) < 2 ^ k) (sym ((eqb-eq-true_iff o 6).0 s)) (left_over (va a) (numbered b) (subst (λ t. cond t (divides_to k b) (eqb o 4 && fits f k a) ≡ true) s q)))
+          (λ s. let u : _ = both_true _ _ (subst (λ t. cond t (divides_to k b) (eqb o 4 && fits f k a) ≡ true) s q) in
+            subst (λ t. binary t (va a) (va b) < 2 ^ k) (sym ((eqb-eq-true_iff o 4).0 (u.0))) (parted (va a) (va b) (2 ^ k) (ha (u.1)))))
+  fits-is f kn k (atom a) h = narrow-is G fair f kn k (atom a) h
+  fits-is f kn k (input a) h = narrow-is G fair f kn k (input a) h
+  fits-is f kn k (code_at a) h = narrow-is G fair f kn k (code_at a) h
+  fits-is f kn k (recalled a) h = narrow-is G fair f kn k (recalled a) h
+  fits-is f kn k (held i a) h = narrow-is G fair f kn k (held i a) h
+  fits-is f kn k (kept i a) h = narrow-is G fair f kn k (kept i a) h
+  fits-is f kn k (got a) h = narrow-is G fair f kn k (got a) h
+  fits-is f kn k (long a) h = narrow-is G fair f kn k (long a) h
+  fits-is f kn k (reply i a) h = narrow-is G fair f kn k (reply i a) h
+  fits-is f kn k (uno o a) h = narrow-is G fair f kn k (uno o a) h
+  fits-is f kn k (trio o a b m) h = narrow-is G fair f kn k (trio o a b m) h
+  fits-is f kn k (hashed d) h = narrow-is G fair f kn k (hashed d) h
+  fits-is f kn k (asked o a i j) h = narrow-is G fair f kn k (asked o a i j) h
+  fits-is f kn k (named i a) h = narrow-is G fair f kn k (named i a) h
+
+  moved : (k j y : ℕ) → k ≤ j → j < 256 → y * 2 ^ j % W % 2 ^ k ≡ 0
+  moved k j y l h =
+    let a : 2 ^ j ≡ 2 ^ k * 2 ^ (j - k) = ap (λ t. 2 ^ t) {x = j} {y = k + (j - k)} (omega l) ∙ pow-add 2 k (j - k) in
+    let b : W ≡ 2 ^ k * 2 ^ (256 - k) = ap (λ t. 2 ^ t) {x = 256} {y = k + (256 - k)} (omega (l, h)) ∙ pow-add 2 k (256 - k) in
+    divides (2 ^ k) (2 ^ (j - k)) (2 ^ (256 - k)) y (one-le-pow k 2 omega) (2 ^ j) W a b
+    where
+      divides : (p q r y : ℕ) → 1 ≤ p → (s t : ℕ) → s ≡ p * q → t ≡ p * r → y * s % t % p ≡ 0
+      divides p q r y h s t a b = mod-mod_of_dvd p (y * s) (subst (λ z. p ∣ z) (sym b) (dvd-mul_right p r))
+        ∙ ap (λ z. z % p) {x = y * s} {y = p * (y * q)} (ap (λ z. y * z) a ∙ grind) ∙ mul-mod_right p (y * q)
+
+  pub raised-is : (k : ℕ) → (e : Exp) → raised k e ≡ true → va e % 2 ^ k ≡ 0
+  unfolding binary
+  raised-is k (duo o a b) h = go (numbered a) h
+    where
+      go : (q : Option ((m : ℕ) × (a ≡ num m))) → elim q [ none ↦ false | some p ↦ eqb o 27 && (leb k p.0 && ltb p.0 256) ] ≡ true → binary o (va a) (va b) % 2 ^ k ≡ 0
+      go none h = absurd (grind_qf h)
+      go (some p) h = let u : _ = both_true _ _ h in let v : _ = both_true _ _ (u.1) in
+        let l : p.0 < 256 = (ltb-eq-true_iff p.0 256).0 (v.1) in
+        let e : va a ≡ p.0 = ap va (p.1) ∙ mod-eq_of_lt {n = p.0} {m = W} (omega l) in
+        (λ i. binary ((eqb-eq-true_iff o 27).0 (u.0) i) (e i) (va b) % 2 ^ k) ∙ ap (λ t. cond t (va b * 2 ^ p.0 % W) 0 % 2 ^ k) ((ltb-eq-true_iff p.0 256).1 l)
+          ∙ moved k p.0 (va b) ((leb-eq-true_iff k p.0).0 (v.0)) l
+  raised-is k (num a) h = absurd (grind_qf h)
+  raised-is k (atom a) h = absurd (grind_qf h)
+  raised-is k (input a) h = absurd (grind_qf h)
+  raised-is k (code_at a) h = absurd (grind_qf h)
+  raised-is k (recalled a) h = absurd (grind_qf h)
+  raised-is k (held i a) h = absurd (grind_qf h)
+  raised-is k (kept i a) h = absurd (grind_qf h)
+  raised-is k (got a) h = absurd (grind_qf h)
+  raised-is k (long a) h = absurd (grind_qf h)
+  raised-is k (reply i a) h = absurd (grind_qf h)
+  raised-is k (uno o a) h = absurd (grind_qf h)
+  raised-is k (trio o a b m) h = absurd (grind_qf h)
+  raised-is k (hashed d) h = absurd (grind_qf h)
+  raised-is k (asked o a i j) h = absurd (grind_qf h)
+  raised-is k (named i a) h = absurd (grind_qf h)
+
+  or-low : (k a b : ℕ) → a % 2 ^ k ≡ 0 → b % 2 ^ k ≡ bit_or a b % 2 ^ k
+  or-low k a b h = sym (bit_or-mod-two-pow k a b ∙ ap (λ t. bit_or t (b % 2 ^ k)) h ∙ bit_or_comm 0 (b % 2 ^ k) ∙ bit_or-zero (b % 2 ^ k))
+  gone : (p b : ℕ) → b < p → b / p ≡ 0
+  gone p b h = let l : b / p < 1 = (div-lt_iff_lt-mul {k = p} {x = b} {y = 1} (omega h)).1 (omega h) in omega l
+  or-high : (k a b : ℕ) → b < 2 ^ k → a / 2 ^ k ≡ bit_or a b / 2 ^ k
+  or-high k a b h = sym (bit_or-div-two-pow k a b ∙ ap (bit_or (a / 2 ^ k)) (gone (2 ^ k) b h) ∙ bit_or-zero (a / 2 ^ k))
+
+  -- What is above these bits and what is in them is as a sum.
+  pub or-parts : (k a b : ℕ) → a % 2 ^ k ≡ 0 → b < 2 ^ k → bit_or a b ≡ a + b
+  or-parts k a b h l = by_parts (2 ^ k) (bit_or a b) a b (one-le-pow k 2 omega) (sym (or-high k a b l)) (sym (or-low k a b h)) h l
+    where
+      by_parts : (p x a b : ℕ) → 1 ≤ p → x / p ≡ a / p → x % p ≡ b % p → a % p ≡ 0 → b < p → x ≡ a + b
+      by_parts p x a b h u v w l = sym (native.Nat.div-add-mod x p) ∙ (λ i. p * u i + v i) ∙ omega (native.Nat.div-add-mod a p, w, mod-eq_of_lt l)
+
+  pub lower-is : (k : ℕ) → (e : Exp) → va (lower k e) % 2 ^ k ≡ va e % 2 ^ k
+  unfolding binary
+  lower-is k (duo o a b) = go (lower-is k a) (lower-is k b)
+    where
+      E : Bool → Bool → Bool → Exp
+      E s t u = cond s (cond t (lower k b) (cond u (lower k a) (duo o a b))) (cond (raised k (duo o a b)) (num 0) (duo o a b))
+      go : va (lower k a) % 2 ^ k ≡ va a % 2 ^ k → va (lower k b) % 2 ^ k ≡ va b % 2 ^ k → va (lower k (duo o a b)) % 2 ^ k ≡ binary o (va a) (va b) % 2 ^ k
+      go ha hb = by_case _ (eqb o 23)
+        (λ q. let w : bit_or (va a) (va b) % 2 ^ k ≡ binary o (va a) (va b) % 2 ^ k = ap (λ t. binary t (va a) (va b) % 2 ^ k) (sym ((eqb-eq-true_iff o 23).0 q)) in
+          by_case _ (raised k a)
+          (λ r. (λ i. va (E (q i) (r i) (raised k b)) % 2 ^ k) ∙ hb ∙ or-low k (va a) (va b) (raised-is k a r) ∙ w)
+          (λ r. by_case _ (raised k b)
+            (λ s. (λ i. va (E (q i) (r i) (s i)) % 2 ^ k) ∙ ha ∙ or-low k (va b) (va a) (raised-is k b s) ∙ ap (λ t. t % 2 ^ k) (bit_or_comm (va b) (va a)) ∙ w)
+            (λ s. λ i. va (E (q i) (r i) (s i)) % 2 ^ k)))
+        (λ q. (λ i. va (E (q i) (raised k a) (raised k b)) % 2 ^ k) ∙ by_case _ (raised k (duo o a b))
+          (λ r. ap (λ t. va (cond t (num 0) (duo o a b)) % 2 ^ k) r ∙ zero-mod (2 ^ k) ∙ sym (raised-is k (duo o a b) r)) (λ r. ap (λ t. va (cond t (num 0) (duo o a b)) % 2 ^ k) r))
+  lower-is k (num a) = refl
+  lower-is k (atom a) = refl
+  lower-is k (input a) = refl
+  lower-is k (code_at a) = refl
+  lower-is k (recalled a) = refl
+  lower-is k (held i a) = refl
+  lower-is k (kept i a) = refl
+  lower-is k (got a) = refl
+  lower-is k (long a) = refl
+  lower-is k (reply i a) = refl
+  lower-is k (uno o a) = refl
+  lower-is k (trio o a b m) = refl
+  lower-is k (hashed d) = refl
+  lower-is k (asked o a i j) = refl
+  lower-is k (named i a) = refl
+
+  pub upper-is : (f : Facts) → Known G f → (k : ℕ) → (e : Exp) → va (upper f k e) / 2 ^ k ≡ va e / 2 ^ k
+  unfolding binary
+  upper-is f kn k (duo o a b) = go (upper-is f kn k a) (upper-is f kn k b)
+    where
+      E : Bool → Bool → Bool → Exp
+      E s t u = cond s (cond t (upper f k a) (cond u (upper f k b) (duo o a b))) (cond (fits f k (duo o a b)) (num 0) (duo o a b))
+      go : va (upper f k a) / 2 ^ k ≡ va a / 2 ^ k → va (upper f k b) / 2 ^ k ≡ va b / 2 ^ k → va (upper f k (duo o a b)) / 2 ^ k ≡ binary o (va a) (va b) / 2 ^ k
+      go ha hb = by_case _ (eqb o 23)
+        (λ q. let w : bit_or (va a) (va b) / 2 ^ k ≡ binary o (va a) (va b) / 2 ^ k = ap (λ t. binary t (va a) (va b) / 2 ^ k) (sym ((eqb-eq-true_iff o 23).0 q)) in
+          by_case _ (fits f k b)
+          (λ r. (λ i. va (E (q i) (r i) (fits f k a)) / 2 ^ k) ∙ ha ∙ or-high k (va a) (va b) (fits-is f kn k b r) ∙ w)
+          (λ r. by_case _ (fits f k a)
+            (λ s. (λ i. va (E (q i) (r i) (s i)) / 2 ^ k) ∙ hb ∙ or-high k (va b) (va a) (fits-is f kn k a s) ∙ ap (λ t. t / 2 ^ k) (bit_or_comm (va b) (va a)) ∙ w)
+            (λ s. λ i. va (E (q i) (r i) (s i)) / 2 ^ k)))
+        (λ q. (λ i. va (E (q i) (fits f k b) (fits f k a)) / 2 ^ k) ∙ by_case _ (fits f k (duo o a b))
+          (λ r. ap (λ t. va (cond t (num 0) (duo o a b)) / 2 ^ k) r ∙ gone (2 ^ k) (0 % W) (one-le-pow k 2 omega) ∙ sym (gone (2 ^ k) _ (fits-is f kn k (duo o a b) r))) (λ r. ap (λ t. va (cond t (num 0) (duo o a b)) / 2 ^ k) r))
+  upper-is f kn k (num a) = refl
+  upper-is f kn k (atom a) = refl
+  upper-is f kn k (input a) = refl
+  upper-is f kn k (code_at a) = refl
+  upper-is f kn k (recalled a) = refl
+  upper-is f kn k (held i a) = refl
+  upper-is f kn k (kept i a) = refl
+  upper-is f kn k (got a) = refl
+  upper-is f kn k (long a) = refl
+  upper-is f kn k (reply i a) = refl
+  upper-is f kn k (uno o a) = refl
+  upper-is f kn k (trio o a b m) = refl
+  upper-is f kn k (hashed d) = refl
+  upper-is f kn k (asked o a i j) = refl
+  upper-is f kn k (named i a) = refl
+
+  pub down : (k x : ℕ) → k < 256 → binary 28 (k % W) x ≡ x / 2 ^ k
+  unfolding binary
+  down k x l = ap (λ t. cond (ltb t 256) (x / 2 ^ t) 0) (mod-eq_of_lt {n = k} {m = W} (omega l)) ∙ ap (λ t. cond t (x / 2 ^ k) 0) ((ltb-eq-true_iff k 256).1 l)
+
+  back_again : (k x : ℕ) → k < 256 → x < 2 ^ (256 - k) → x ≡ x * 2 ^ k % W / 2 ^ k
+  back_again k x l h =
+    let b : W ≡ 2 ^ (256 - k) * 2 ^ k = ap (λ t. 2 ^ t) {x = 256} {y = (256 - k) + k} (omega l) ∙ pow-add 2 (256 - k) k in
+    let p : 1 ≤ 2 ^ k = one-le-pow k 2 omega in
+    let c : x * 2 ^ k < W = subst (λ t. x * 2 ^ k < t) (sym b) (mul-lt-mul_of_pos_right h p) in
+    sym (ap (λ t. t / 2 ^ k) (mod-eq_of_lt {n = x * 2 ^ k} {m = W} c) ∙ mul-div_left x p)
+
+  unraised-is : (f : Facts) → Known G f → (k : ℕ) → k < 256 → (e : Exp) → va (unraised f k e) ≡ va e / 2 ^ k
+  unfolding binary
+  unraised-is f kn k l (duo o a b) = go (numbered a)
+    where
+      go : (q : Option ((m : ℕ) × (a ≡ num m))) → va (elim q [ none ↦ duo 28 (num k) (duo o a b) | some p ↦ cond (eqb o 27 && (eqb p.0 k && fits f (256 - k) b)) b (duo 28 (num k) (duo o a b)) ]) ≡ binary o (va a) (va b) / 2 ^ k
+      go none = down k (va (duo o a b)) l
+      go (some p) = by_case _ (eqb o 27 && (eqb p.0 k && fits f (256 - k) b))
+        (λ q. let u : _ = both_true _ _ q in let v : _ = both_true _ _ (u.1) in
+          let e : va a ≡ k = ap va (p.1) ∙ ap (λ t. t % W) ((eqb-eq-true_iff p.0 k).0 (v.0)) ∙ mod-eq_of_lt {n = k} {m = W} (omega l) in
+          let w : binary 27 k (va b) ≡ va b * 2 ^ k % W = ap (λ t. cond t (va b * 2 ^ k % W) 0) ((ltb-eq-true_iff k 256).1 l) in
+          ap (λ t. va (cond t b (duo 28 (num k) (duo o a b)))) q ∙ back_again k (va b) l (fits-is f kn (256 - k) b (v.1)) ∙ ap (λ t. t / 2 ^ k) (sym w)
+            ∙ (λ i. binary (sym ((eqb-eq-true_iff o 27).0 (u.0)) i) (sym e i) (va b) / 2 ^ k))
+        (λ q. ap (λ t. va (cond t b (duo 28 (num k) (duo o a b)))) q ∙ down k (va (duo o a b)) l)
+  unraised-is f kn k l (num a) = mod-eq_of_lt {n = a % W / 2 ^ k} {m = W} (omega (div-le_self (a % W) (2 ^ k), mod-lt a {m = W} omega))
+  unraised-is f kn k l (atom a) = down k (va (atom a)) l
+  unraised-is f kn k l (input a) = down k (va (input a)) l
+  unraised-is f kn k l (code_at a) = down k (va (code_at a)) l
+  unraised-is f kn k l (recalled a) = down k (va (recalled a)) l
+  unraised-is f kn k l (held i a) = down k (va (held i a)) l
+  unraised-is f kn k l (kept i a) = down k (va (kept i a)) l
+  unraised-is f kn k l (got a) = down k (va (got a)) l
+  unraised-is f kn k l (long a) = down k (va (long a)) l
+  unraised-is f kn k l (reply i a) = down k (va (reply i a)) l
+  unraised-is f kn k l (uno o a) = down k (va (uno o a)) l
+  unraised-is f kn k l (trio o a b m) = down k (va (trio o a b m)) l
+  unraised-is f kn k l (hashed d) = down k (va (hashed d)) l
+  unraised-is f kn k l (asked o a i j) = down k (va (asked o a i j)) l
+  unraised-is f kn k l (named i a) = down k (va (named i a)) l
+
+  pub shifted-is : (f : Facts) → Known G f → (k : ℕ) → (x : Exp) → va (shifted f k x) ≡ binary 28 (k % W) (va x)
+  shifted-is f kn k x = by_case _ (ltb k 256)
+    (λ q. let l : k < 256 = (ltb-eq-true_iff k 256).0 q in
+      ap (λ t. va (cond t (unraised f k (upper f k x)) (duo 28 (num k) x))) q ∙ unraised-is f kn k l (upper f k x) ∙ upper-is f kn k x ∙ sym (down k (va x) l))
+    (λ q. ap (λ t. va (cond t (unraised f k (upper f k x)) (duo 28 (num k) x))) q)

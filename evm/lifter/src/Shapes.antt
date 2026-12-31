@@ -1,0 +1,28 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- How many words each instruction takes, and whether it gives one. All of the EVM of Cancun, with CLZ from
+-- Osaka, but for those that `Machine.antt` has itself.
+from Prim.Native.Nat use ℕ
+from lifter.Machine use Shape, final, silent, unknown, valued
+from native.Bool use eqb, leb
+from std.Bool use cond
+
+abbrev within : ℕ → ℕ → ℕ → Shape → Shape → Shape
+within b from to s t = cond (leb from b) (cond (leb b to) s t) t
+
+abbrev one : ℕ → ℕ → Shape → Shape → Shape
+one b n s t = cond (eqb b n) s t
+
+abbrev pub shape_of : ℕ → Shape
+shape_of b =
+  cond (leb b 47)
+    (one b 0 (final 0) (one b 8 (valued 3) (one b 9 (valued 3) (one b 21 (valued 1) (one b 25 (valued 1) (one b 30 (valued 1)
+      (one b 32 (valued 2) (within b 1 11 (valued 2) (within b 16 29 (valued 2) unknown)))))))))
+  (cond (leb b 79)
+    (one b 49 (valued 1) (one b 53 (valued 1) (one b 55 (silent 3) (one b 57 (silent 3) (one b 59 (valued 1) (one b 60 (silent 4)
+      (one b 62 (silent 3) (one b 63 (valued 1) (one b 64 (valued 1) (one b 73 (valued 1) (within b 48 74 (valued 0) unknown)))))))))))
+  (cond (leb b 95)
+    (one b 81 (valued 1) (one b 82 (silent 2) (one b 83 (silent 2) (one b 84 (valued 1) (one b 85 (silent 2)
+      (one b 89 (valued 0) (one b 90 (valued 0) (one b 92 (valued 1) (one b 93 (silent 2) (one b 94 (silent 3) unknown))))))))))
+    (one b 160 (silent 2) (one b 161 (silent 3) (one b 162 (silent 4) (one b 163 (silent 5) (one b 164 (silent 6)
+      (one b 240 (valued 3) (one b 241 (valued 7) (one b 242 (valued 7) (one b 243 (final 2) (one b 244 (valued 6)
+      (one b 245 (valued 4) (one b 250 (valued 6) (one b 253 (final 2) (one b 254 (final 0) (one b 255 (final 1) unknown)))))))))))))))))

@@ -1,0 +1,336 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- A gas-independent, single-frame EVM fragment. The stack top comes first.
+-- An instruction outside the fragment ends in `invalid`, which no theorem accepts.
+from Prim.Native.Nat use
+    ℕ, zero, suc, bit_and, compare, Ordering, zero-le, suc-le-suc, ◌+◌, ◌*◌, ◌/◌, ◌%◌, ◌^◌, ◌-◌, ◌<◌, ◌≤◌
+from Prim.Native.Nat.Ordering use eq, gt, lt
+use Prim.Native.Nat.compare
+from native.Bits use bit_and-le_left, bit_and-two-pow-sub-one, bit_and_comm
+from native.Nat use
+    div-mul-le_self, lt-div-mul-add, mod-eq_of_lt, mul-le-mul, mul-le-mul_right
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, refl, sym, subst, transport, ◌∙◌, ◌≡◌
+from std.Logic use ◌≢◌
+
+pub data Stack : Type 0 where
+  nil : Stack
+  push : ℕ → Stack → Stack
+
+abbrev pub Store : Type 0
+Store = ℕ → ℕ
+
+-- A call to another contract, and what comes back. `good` is not 0 if it
+-- succeeded, and `word` is what then stands in the 32 bytes of output.
+pub record Request : Type 0 where
+  target : ℕ
+  value : ℕ
+  sig : ℕ
+  args : Stack
+pub record Reply : Type 0 where
+  good : ℕ
+  size : ℕ
+  word : ℕ
+-- No reply is as long as 2^64 bytes, so this changes no real one.
+abbrev pub sized : Reply → ℕ
+sized r = r.size % 2 ^ 64
+
+-- `undone` reverts without data and `passed` with the data of the last reply.
+-- `asked` waits for another contract. Any code may run meanwhile, this contract
+-- included, so the rest is a function of the reply and of any storage.
+pub data Outcome : Type 0 where
+  invalid : Outcome
+  undone : Store → Outcome
+  passed : Store → Outcome
+  delivered : Store → ℕ → Outcome
+  asked : Request → Store → (Reply → Store → Outcome) → Outcome
+
+-- Memory is the list of what was written, the latest first. `echo` is a copy of
+-- the last reply and `gave` holds its length.
+pub data Memory : Type 0 where
+  blank : Memory
+  put : ℕ → ℕ → Memory → Memory
+  echo : ℕ → ℕ → Memory → Memory
+  gave : ℕ → Memory → Memory
+
+pub data Phase : Type 0 where
+  ended : Outcome → Phase
+  at : ℕ → Stack → Memory → Store → Phase
+  waiting : Request → Store → (Reply → Store → Phase) → Phase
+
+abbrev isEq : {A : Type 0} → Ordering → A → A → A
+isEq eq a b = a
+isEq _ a b = b
+abbrev isGt : {A : Type 0} → Ordering → A → A → A
+isGt gt a b = a
+isGt _ a b = b
+abbrev bitLT : Ordering → ℕ
+bitLT lt = 1
+bitLT _ = 0
+abbrev bitEQ : Ordering → ℕ
+bitEQ eq = 1
+bitEQ _ = 0
+
+abbrev set : Store → ℕ → ℕ → Store
+set f k v j = isEq (compare j k) v (f j)
+
+abbrev W : ℕ
+W = 2 ^ 256
+abbrev addW : ℕ → ℕ → ℕ
+addW x y = (x + y) % W
+abbrev subW : ℕ → ℕ → ℕ
+subW x y = (x + W - y) % W
+abbrev mulW : ℕ → ℕ → ℕ
+mulW x y = (x * y) % W
+abbrev divW : ℕ → ℕ → ℕ
+divW x y = isEq (compare y 0) 0 (x / y)
+-- Signed order of words: flip the sign bit, then compare.
+abbrev flip : ℕ → ℕ
+flip x = (x + 2 ^ 255) % W
+
+-- Code is little endian with a final marker byte, so byte k is the k-th digit.
+abbrev byte : ℕ → ℕ → ℕ
+byte code k = code / (256 ^ k) % 256
+abbrev immediate : ℕ → ℕ → ℕ → ℕ → ℕ
+immediate zero code k acc = acc
+immediate (suc n) code k acc = immediate n code (suc k) (256 * acc + byte code k)
+abbrev pushed : ℕ → ℕ
+pushed op = isGt (compare op 95) (isGt (compare 128 op) (op - 95) 0) 0
+
+-- A jump needs a JUMPDEST that starts an instruction, not one inside push data.
+abbrev starts : ℕ → ℕ → ℕ → ℕ → Phase → Phase
+starts zero code pc target ok = ended invalid
+starts (suc n) code pc target ok =
+  isEq (compare pc target) (isEq (compare (byte code pc) 91) ok (ended invalid))
+    (isGt (compare pc target) (ended invalid)
+      (starts n code (pc + 1 + pushed (byte code pc)) target ok))
+
+abbrev nth : ℕ → Stack → ℕ → (ℕ → Phase) → Phase
+nth n nil d f = ended invalid
+nth zero (push x xs) d f = f x
+nth (suc n) (push x xs) d f = nth n xs d f
+abbrev replace : ℕ → Stack → ℕ → Stack
+replace n nil v = nil
+replace zero (push x xs) v = push v xs
+replace (suc n) (push x xs) v = push x (replace n xs v)
+
+-- The environment of one call. `arg` and `other` are the two words after the
+-- selector. `keccak` hashes two words and is left abstract.
+pub record Call : Type 0 where
+  size : ℕ
+  sig : ℕ
+  arg : ℕ
+  other : ℕ
+  payment : ℕ
+  caller : ℕ
+  self : ℕ
+  keccak : ℕ → ℕ → ℕ
+
+abbrev one : Stack → (ℕ → Stack → Phase) → Phase
+one nil f = ended invalid
+one (push a r) f = f a r
+abbrev two : Stack → (ℕ → ℕ → Stack → Phase) → Phase
+two s f = one s (λ a r. one r (f a))
+
+-- Read `wide` bytes at `a`. A read that overlaps a write in part is outside the fragment.
+abbrev apart : ℕ → ℕ → ℕ → Phase → Phase
+apart wide a b p =
+  isGt (compare (a + wide) b) (isGt (compare (b + 32) a) (ended invalid) p) p
+abbrev load : ℕ → Memory → (ℕ → Phase) → Phase
+load a blank f = f 0
+load a (put b v m) f = isEq (compare a b) (f v) (apart 32 a b (load a m f))
+load a (echo b n m) f = ended invalid
+load a (gave n m) f = load a m f
+abbrev selector : ℕ → Memory → (ℕ → Phase) → Phase
+selector a blank f = f 0
+selector a (put b v m) f = isEq (compare a b) (f (v / 2 ^ 224)) (apart 4 a b (selector a m f))
+selector a (echo b n m) f = ended invalid
+selector a (gave n m) f = selector a m f
+abbrev loads : ℕ → ℕ → Memory → (Stack → Phase) → Phase
+loads zero a m f = f nil
+loads (suc n) a m f = load a m (λ x. loads n (a + 32) m (λ xs. f (push x xs)))
+abbrev replied : Memory → ℕ
+replied blank = 0
+replied (put b v m) = replied m
+replied (echo b n m) = replied m
+replied (gave n m) = n
+-- Revert with bytes [a, a+n), which have to be a whole reply.
+abbrev bounce : ℕ → ℕ → Memory → Store → Phase
+bounce a n blank orig = ended invalid
+bounce a n (put b v m) orig = ended invalid
+bounce a n (gave k m) orig = ended invalid
+bounce a n (echo b k m) orig = isEq (compare a b) (isEq (compare n k) (ended (passed orig)) (ended invalid)) (ended invalid)
+
+-- A call with all remaining gas. Its input is a selector and whole words, less
+-- than a kilobyte in all, and its output one word.
+abbrev outward : ℕ → Stack → Memory → Store → Phase
+outward pc st mem db =
+  two st (λ to value s. two s (λ a n s'. two s' (λ out wide rest.
+    isEq (compare wide 32) (isGt (compare n 1024) (ended invalid) (isEq (compare (n % 32) 4)
+      (selector a mem (λ sig. loads (n / 32) (a + 4) mem (λ args.
+        waiting (record { target = to; value = value; sig = sig; args = args }) db
+          (λ r new. at pc (push (bitLT (compare 0 r.good)) rest) (put out r.word (gave (sized r) mem)) new))))
+      (ended invalid))) (ended invalid))))
+
+abbrev step : ℕ → Call → Store → ℕ → ℕ → Stack → Memory → Store → Phase
+step code c orig op pc st mem db =
+  let go : Stack → Phase = λ s. at pc s mem db in
+  let math : (ℕ → ℕ → ℕ) → Phase = λ f. two st (λ a b r. go (push (f a b) r)) in
+  let jump : ℕ → Stack → Phase = λ t r. starts 2000 code 0 t (at t r mem db) in
+  isGt (compare op 143)
+    (isGt (compare 160 op)
+      (one st (λ x r. nth (op - 144) r 0 (λ y. go (push y (replace (op - 144) r x)))))
+      (isEq (compare op 243) (two st (λ a n r. isEq (compare n 32) (load a mem (λ v. ended (delivered db v))) (ended invalid)))
+      (isEq (compare op 253) (two st (λ a n r. isEq (compare n 0) (ended (undone orig)) (bounce a n mem orig)))
+      (ended invalid))))
+  (isGt (compare op 127) (nth (op - 128) st 0 (λ x. go (push x st)))
+  (isGt (compare op 94) (at (pc + (op - 95)) (push (immediate (op - 95) code pc 0) st) mem db)
+  (isEq (compare op 1) (math addW)
+  (isEq (compare op 2) (math mulW)
+  (isEq (compare op 3) (math subW)
+  (isEq (compare op 4) (math divW)
+  (isEq (compare op 16) (math (λ a b. bitLT (compare a b)))
+  (isEq (compare op 17) (math (λ a b. bitLT (compare b a)))
+  (isEq (compare op 18) (math (λ a b. bitLT (compare (flip a) (flip b))))
+  (isEq (compare op 20) (math (λ a b. bitEQ (compare a b)))
+  (isEq (compare op 21) (one st (λ a r. go (push (bitEQ (compare a 0)) r)))
+  (isEq (compare op 22) (math bit_and)
+  (isEq (compare op 32) (two st (λ a n r. isEq (compare n 64)
+     (load a mem (λ x. load (a + 32) mem (λ y. go (push (c.keccak x y) r)))) (ended invalid)))
+  (isEq (compare op 25) (one st (λ a r. go (push (W - 1 - a) r)))
+  (isEq (compare op 48) (go (push c.self st))
+  (isEq (compare op 61) (go (push (replied mem) st))
+  (isEq (compare op 62) (two st (λ a b s. one s (λ n r. isEq (compare b 0) (isEq (compare n (replied mem))
+     (at pc r (echo a n mem) db) (ended invalid)) (ended invalid))))
+  (isEq (compare op 90) (isEq (compare (byte code pc) 241) (outward (suc pc) st mem db) (ended invalid))
+  (isEq (compare op 51) (go (push c.caller st))
+  (isEq (compare op 27) (math (λ a b. b * 2 ^ a % W))
+  (isEq (compare op 28) (math (λ a b. b / 2 ^ a))
+  (isEq (compare op 52) (go (push c.payment st))
+  (isEq (compare op 53) (one st (λ a r.
+     isEq (compare a 0)
+       -- The first word overlaps the argument. Only its selector is modeled.
+       (isEq (compare (byte code pc + 256 * (byte code (pc + 1) + 256 * byte code (pc + 2))) 1892448)
+         (at (pc + 3) (push c.sig r) mem db) (ended invalid))
+       (isEq (compare a 4) (go (push c.arg r))
+       (isEq (compare a 36) (go (push c.other r)) (ended invalid)))))
+  (isEq (compare op 54) (go (push c.size st))
+  (isEq (compare op 80) (one st (λ a r. go r))
+  (isEq (compare op 81) (one st (λ a r. load a mem (λ v. go (push v r))))
+  (isEq (compare op 82) (two st (λ a v r. at pc r (put a v mem) db))
+  (isEq (compare op 84) (one st (λ a r. go (push (db a) r)))
+  (isEq (compare op 85) (two st (λ a v r. at pc r mem (set db a v)))
+  (isEq (compare op 86) (one st jump)
+  (isEq (compare op 87) (two st (λ t v r. isEq (compare v 0) (go r) (jump t r)))
+  (isEq (compare op 91) (go st)
+  (ended invalid)))))))))))))))))))))))))))))))))
+
+abbrev run : ℕ → ℕ → Call → Store → Phase → Outcome
+run zero code c orig p = invalid
+run (suc n) code c orig (ended o) = o
+run (suc n) code c orig (waiting q db k) = asked q db (λ r new. run n code c orig (k r new))
+run (suc n) code c orig (at pc st mem db) =
+  run n code c orig (step code c orig (byte code pc) (suc pc) st mem db)
+
+abbrev pub invoke : ℕ → Call → Store → Outcome
+invoke code c db = run 800 code c db (at 0 nil blank db)
+
+-- Case analysis on what a comparison says about its operands.
+abbrev Order : ℕ → ℕ → Ordering → Type 0
+Order x y lt = x < y
+Order x y eq = x ≡ y
+Order x y gt = y < x
+
+lift : (o : Ordering) → (x y : ℕ) → Order x y o → Order (suc x) (suc y) o
+lift lt x y h = omega
+lift eq x y h = omega
+lift gt x y h = omega
+
+pub order : (x y : ℕ) → Order x y (compare x y)
+order zero zero = omega
+order zero (suc y) = transport (ap (Order zero (suc y)) (sym (compare.zero-suc y))) omega
+order (suc x) zero = transport (ap (Order (suc x) zero) (sym (compare.suc-zero x))) omega
+order (suc x) (suc y) = transport (ap (Order (suc x) (suc y)) (sym (compare.suc-suc x y))) (lift (compare x y) x y (order x y))
+
+ltWhen : (P : ℕ → Type 0) → (x y : ℕ) → (x < y → P 1) → (y ≤ x → P 0) → (o : Ordering) → Order x y o → P (bitLT o)
+ltWhen P x y hit miss lt h = hit h
+ltWhen P x y hit miss eq h = miss omega
+ltWhen P x y hit miss gt h = miss omega
+pub splitLT : (P : ℕ → Type 0) → (x y : ℕ) → (x < y → P 1) → (y ≤ x → P 0) → P (bitLT (compare x y))
+splitLT P x y hit miss = ltWhen P x y hit miss (compare x y) (order x y)
+
+eqWhen : (P : ℕ → Type 0) → (x y : ℕ) → (x ≡ y → P 1) → (x ≢ y → P 0) → (o : Ordering) → Order x y o → P (bitEQ o)
+eqWhen P x y hit miss lt h = miss omega
+eqWhen P x y hit miss eq h = hit h
+eqWhen P x y hit miss gt h = miss omega
+pub splitEQ : (P : ℕ → Type 0) → (x y : ℕ) → (x ≡ y → P 1) → (x ≢ y → P 0) → P (bitEQ (compare x y))
+splitEQ P x y hit miss = eqWhen P x y hit miss (compare x y) (order x y)
+
+zeroWhen : (P : Phase → Type 0) → (x : ℕ) → (p q : Phase) → (x ≡ 0 → P p) → (0 < x → P q) → (o : Ordering) → Order x 0 o → P (isEq o p q)
+zeroWhen P x p q hit miss lt h = absurd omega
+zeroWhen P x p q hit miss eq h = hit h
+zeroWhen P x p q hit miss gt h = miss h
+pub splitZero : (P : Phase → Type 0) → (x : ℕ) → (p q : Phase) → (x ≡ 0 → P p) → (0 < x → P q) → P (isEq (compare x 0) p q)
+splitZero P x p q hit miss = zeroWhen P x p q hit miss (compare x 0) (order x 0)
+
+-- Replace a word by the number that it stands for.
+pub become : (P : ℕ → Type 0) → (w v : ℕ) → w ≡ v → P v → P w
+become P w v e h = subst P (sym e) h
+
+pub addIs : (x y v : ℕ) → x + y ≡ v → v < W → addW x y ≡ v
+addIs x y v e h = mod-eq_of_lt (omega (e, h)) ∙ e
+pub subIs : (x y v : ℕ) → y ≤ x → x < W → x - y ≡ v → subW x y ≡ v
+subIs x y v h b e = omega
+pub mulIs : (x y v : ℕ) → x < 2 ^ 128 → y < 2 ^ 128 → x * y ≡ v → mulW x y ≡ v
+mulIs x y v hx hy e = 
+  let top : x ≤ 2 ^ 128 = omega in
+  let grow : x * y ≤ 2 ^ 128 * y = mul-le-mul_right y top in
+  mod-eq_of_lt (omega (grow, hy)) ∙ e
+divWhen : (o : Ordering) → (x y : ℕ) → 0 < y → Order y 0 o → isEq o 0 (x / y) ≡ x / y
+divWhen lt x y h k = absurd omega
+divWhen eq x y h k = absurd omega
+divWhen gt x y h k = refl
+pub divIs : (x y : ℕ) → 0 < y → divW x y ≡ x / y
+divIs x y h = divWhen (compare y 0) x y h (order y 0)
+
+sameWhen : (P : Phase → Type 0) → (n : ℕ) → (p q : Phase) → P p → (o : Ordering) → Order n n o → P (isEq o p q)
+sameWhen P n p q h lt k = absurd omega
+sameWhen P n p q h eq k = h
+sameWhen P n p q h gt k = absurd omega
+-- A comparison of an unknown number with itself.
+pub itself : (P : Phase → Type 0) → (n : ℕ) → (p q : Phase) → P p → P (isEq (compare n n) p q)
+itself P n p q h = sameWhen P n p q h (compare n n) (order n n)
+
+-- Two programs that ask the same and go on alike have one outcome.
+pub waits : (q : Store → Request) → {s s' : Store} → {k k' : Reply → Store → Outcome} → s ≡ s' →
+  ((r : Reply) → (new : Store) → k r new ≡ k' r new) → asked (q s) s k ≡ asked (q s') s' k'
+waits q e f = λ i. asked (q (e i)) (e i) (λ r new. f r new i)
+
+-- Reads and writes at addresses that are not known. A read finds a write at its
+-- own address, and looks past one that lies wholly behind it or before it.
+equalWhen : (P : Phase → Type 0) → (a b : ℕ) → (p q : Phase) → a ≡ b → P p → (o : Ordering) → Order a b o → P (isEq o p q)
+equalWhen P a b p q e h lt k = absurd omega
+equalWhen P a b p q e h eq k = h
+equalWhen P a b p q e h gt k = absurd omega
+pub finds : (P : Phase → Type 0) → (a b : ℕ) → (p q : Phase) → a ≡ b → P p → P (isEq (compare a b) p q)
+finds P a b p q e h = equalWhen P a b p q e h (compare a b) (order a b)
+
+passWhen : (P : Phase → Type 0) → (o o' o'' : Ordering) → (wide a b : ℕ) → (p q : Phase) → 0 < wide → (a + wide ≤ b) ⊎ (b + 32 ≤ a) →
+  Order a b o → Order (a + wide) b o' → Order (b + 32) a o'' → P q → P (isEq o p (isGt o' (isGt o'' (ended invalid) q) q))
+passWhen P eq o' o'' wide a b p q w (inl h) h1 h2 h3 r = absurd omega
+passWhen P eq o' o'' wide a b p q w (inr h) h1 h2 h3 r = absurd omega
+passWhen P lt lt o'' wide a b p q w h h1 h2 h3 r = r
+passWhen P lt eq o'' wide a b p q w h h1 h2 h3 r = r
+passWhen P lt gt lt wide a b p q w h h1 h2 h3 r = r
+passWhen P lt gt eq wide a b p q w h h1 h2 h3 r = r
+passWhen P lt gt gt wide a b p q w (inl h) h1 h2 h3 r = absurd omega
+passWhen P lt gt gt wide a b p q w (inr h) h1 h2 h3 r = absurd omega
+passWhen P gt lt o'' wide a b p q w h h1 h2 h3 r = r
+passWhen P gt eq o'' wide a b p q w h h1 h2 h3 r = r
+passWhen P gt gt lt wide a b p q w h h1 h2 h3 r = r
+passWhen P gt gt eq wide a b p q w h h1 h2 h3 r = r
+passWhen P gt gt gt wide a b p q w (inl h) h1 h2 h3 r = absurd omega
+passWhen P gt gt gt wide a b p q w (inr h) h1 h2 h3 r = absurd omega
+pub skips : (P : Phase → Type 0) → (wide a b : ℕ) → (p q : Phase) → 0 < wide → (a + wide ≤ b) ⊎ (b + 32 ≤ a) →
+  P q → P (isEq (compare a b) p (apart wide a b q))
+skips P wide a b p q w h r =
+  passWhen P (compare a b) (compare (a + wide) b) (compare (b + 32) a) wide a b p q w h (order a b) (order (a + wide) b) (order (b + 32) a) r

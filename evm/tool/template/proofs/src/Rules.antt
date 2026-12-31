@@ -1,0 +1,107 @@
+-- SPDX-License-Identifier: UNLICENSED
+-- No call makes the count smaller, and none takes it over 1000.
+from Prim.Native.Nat use ℕ, ◌*◌, ◌+◌, ◌/◌, ◌%◌, ◌^◌, ◌≤◌
+from contract use code, faithful, table
+from lifter.Follow use explore-is
+from lifter.Machine use at, ended, run
+from lifter.Outcome use Answered, asked_in, outcome, outcome-is, whole
+from lifter.Program use execute, halted
+from lifter.Terms use Fair, Ordinary, Scene, Words, fair-once, plainly
+from lifter.Walk use Tree, explore, fresh
+from lifter.World use Call, Chain, Ending, Outside, W, allows_of, begun, ends_of, evm, fetch, gives_back, gives_of, leaves_of, reverts, write
+from native.Bool use eqb, ltb, ltb-eq-false_iff
+from std.Bool use Bool, cond, false, true
+from std.List use List, [], ◌∷◌
+from std.Path use ap, refl, ◌∙◌, ◌≡◌
+
+-- Every way that a call can take through the bytecode.
+abbrev tree : Tree
+tree = explore [] table 40 0 [] (fresh [])
+
+-- Words one after another, behind the bytes of `front`.
+abbrev pub row : List ℕ → ℕ → ℕ
+row [] front = front
+row (x ∷ xs) front = row xs (front * W + x)
+
+mod _ {Rest : Type 0} (O : Outside Rest) (C : Call) where
+  abbrev silent : Ending Rest
+  silent = reverts 0 0
+
+  -- The contract, as one can read it in out/tree.txt. Word 0 of the storage is the count.
+  abbrev pub add : Chain Rest → Ending Rest
+  add c =
+    let count : ℕ = (c.storage 0 + fetch 32 C.input 4) % W in
+    cond (ltb C.size 36) silent (
+    cond (ltb count (c.storage 0)) (reverts 36 (row (17 ∷ []) 0x4e487b71)) (
+    cond (ltb 1000 count) (reverts 36 (row (count ∷ []) 0x2f14a114)) (
+    gives_back 0 0 (record c {
+      storage = write c.storage 0 count;
+      logs = record { topics = 0x661fab7f24b9fdb6d088a46b82c477922b83ae7f1de8173a4670c3802fc6f921 ∷ C.caller ∷ []; size = 32; bytes = row (count ∷ []) 0 } ∷ c.logs }))))
+
+  unfoldable pub when : ℕ → Ending Rest → Ending Rest → Ending Rest
+  when name this others = cond (eqb name (fetch 32 C.input 0 / 2 ^ 224)) this others
+
+  abbrev pub counter : Chain Rest → Ending Rest
+  counter c =
+    cond (ltb C.size 4) silent (cond (eqb C.value 0) (
+    when 0x1003e2d2 (add c) (
+    when 0x06661abd (gives_back 32 (row (c.storage 0 ∷ []) 0) c)
+    silent)) silent)
+
+  -- What stands for the words that no one knows yet. The counter calls no other contract, so the request doesn't matter.
+  abbrev scene : Chain Rest → Scene Rest
+  scene c = plainly O C c (λ _. O.calls (record { kind = 0; gas = 0; target = 0; value = 0; size = 0; input = 0; salt = 0 }) c) (λ _ _. 0)
+
+  same : (c : Chain Rest) → outcome (scene c) tree ≡ counter c
+  unfolding lifter.World.binary lifter.World.unary when
+  same c = refl
+
+  called : (c : Chain Rest) → Answered (scene c) (asked_in tree)
+  unfolding lifter.World.binary lifter.World.unary
+  called c = tt
+
+no-gaps : whole tree ≡ true
+unfolding lifter.World.binary lifter.World.unary
+no-gaps = refl
+
+-- What the rule asks of the storage before and after a call.
+pub record Kept (before after : ℕ → ℕ) : Type 0 where
+  pub grows : before 0 ≤ after 0
+  pub ends : before 0 ≤ 1000 → after 0 ≤ 1000
+
+mod _ {Rest : Type 0} where
+  -- That something is true of the chain after the call, unless all is undone.
+  abbrev pub After : (Chain Rest → Type 0) → Ending Rest → Type 0
+  After P (gives_back n x c) = P c
+  After P (reverts n x) = Unit
+
+  if-so : (P : Chain Rest → Type 0) → (t : Bool) → (a b : Ending Rest) → (t ≡ true → After P a) → (t ≡ false → After P b) → After P (cond t a b)
+  if-so P true a b f g = f refl
+  if-so P false a b f g = g refl
+
+counter-kept : {Rest : Type 0} → (O : Outside Rest) → (C : Call) → (c : Chain Rest) → After (λ d. Kept c.storage d.storage) (counter O C c)
+unfolding when write
+counter-kept O C c =
+  let P : Chain _ → Type 0 = λ d. Kept c.storage d.storage in
+  let still : P c = record { grows = omega; ends = λ h. h } in
+  let count : ℕ = (c.storage 0 + fetch 32 C.input 4) % W in
+  if-so P (ltb C.size 4) _ _ (λ _. tt) (λ _.
+  if-so P (eqb C.value 0) _ _ (λ _.
+    if-so P (eqb 0x1003e2d2 (fetch 32 C.input 0 / 2 ^ 224)) _ _
+      (λ _. if-so P (ltb C.size 36) _ _ (λ _. tt) (λ _.
+        if-so P (ltb count (c.storage 0)) _ _ (λ _. tt) (λ up.
+        if-so P (ltb 1000 count) _ _ (λ _. tt) (λ far.
+          record { grows = (ltb-eq-false_iff count (c.storage 0)).0 up; ends = λ _. (ltb-eq-false_iff 1000 count).0 far }))))
+      (λ _. if-so P (eqb 0x06661abd (fetch 32 C.input 0 / 2 ^ 224)) _ _ (λ _. still) (λ _. tt)))
+    (λ _. tt))
+
+-- After any call, whoever makes it: the bytecode ends, and has kept the rule.
+pub kept : {Rest : Type 0} → (O : Outside Rest) → (C : Call) → Ordinary O C → (c : Chain Rest) → Words c →
+  (m : ℕ) × ((e : Ending Rest) × ((run (evm O C) code m (at 0 [] (begun O C c)) ≡ ended e) × After (λ d. Kept c.storage d.storage) e))
+kept O C o c w =
+  let G : Scene _ = scene O C c in
+  let fair : Fair G = fair-once O C o c w _ in
+  let r : execute (evm O C) table 40 0 [] (begun O C c) ≡ halted (outcome G tree) =
+    outcome-is G refl tree no-gaps (called O C c) _ (explore-is G fair [] table 0 tt 40 0 0 [] (fresh []) tt) in
+  let l : _ = faithful (allows_of O C) (reverts 0 0) (gives_of O C) (leaves_of O C) (ends_of O C) 40 (begun O C c) (counter O C c) (r ∙ ap halted (same O C c)) in
+  (l.0, (counter O C c, (l.1, counter-kept O C c)))

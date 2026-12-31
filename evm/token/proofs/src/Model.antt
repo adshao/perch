@@ -1,0 +1,171 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- What the token has to do, for each call. `Link.antt` proves that its bytecode does this.
+from Prim.Native.Nat use ℕ, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌%◌, ◌^◌
+from lifter.World use Answer, Call, Chain, Ending, Log, Outside, W, fetch, gives_back, reverts, write
+from native.Bool use eqb, ltb
+from std.Bool use cond, not, ◌&&◌
+from std.List use List, [], ◌∷◌
+
+abbrev pub Storage : Type 0
+Storage = ℕ → ℕ
+
+-- Words one after another, behind the bytes of `front`.
+abbrev pub row : List ℕ → ℕ → ℕ
+row [] front = front
+row (x ∷ xs) front = row xs (front * W + x)
+
+abbrev pub bytes_of : List ℕ → ℕ
+bytes_of [] = 0
+bytes_of (x ∷ xs) = 32 + bytes_of xs
+
+mod _ {Rest : Type 0} where
+  -- A refusal says why by four bytes, and then some words.
+  abbrev pub refuses : ℕ → List ℕ → Ending Rest
+  refuses why xs = reverts (4 + bytes_of xs) (row xs why)
+
+  abbrev pub silent : Ending Rest
+  silent = reverts 0 0
+
+  -- The refusal of Solidity's checked arithmetic.
+  abbrev pub overflow : Ending Rest
+  overflow = refuses 0x4e487b71 (17 ∷ [])
+
+  abbrev pub answers : List ℕ → Chain Rest → Ending Rest
+  answers xs c = gives_back (bytes_of xs) (row xs 0) c
+
+  abbrev pub no_receiver : Ending Rest
+  no_receiver = refuses 0xc8721389 []
+
+  abbrev pub poor : ℕ → ℕ → ℕ → Ending Rest
+  poor holder has needs = refuses 0xdb42144d (holder ∷ has ∷ needs ∷ [])
+
+  abbrev pub not_allowed : ℕ → ℕ → ℕ → Ending Rest
+  not_allowed spender has needs = refuses 0x192b9e4e (spender ∷ has ∷ needs ∷ [])
+
+  abbrev pub wrong_signer : Ending Rest
+  wrong_signer = refuses 0xa7932e6a []
+
+  abbrev pub expired : ℕ → Ending Rest
+  expired deadline = refuses 0xf80dbaea (deadline ∷ [])
+
+  -- The chain with this storage and one more log.
+  abbrev pub logged : Chain Rest → Storage → Log → Chain Rest
+  logged c s l = record c { storage = s; logs = l ∷ c.logs }
+
+-- The address that an answer has, or 0 if it has none.
+abbrev pub address_in : {Rest : Type 0} → Answer Rest → ℕ
+address_in a = cond (not (eqb a.result 0) && eqb 32 a.size) (fetch 32 a.bytes 0 % 2 ^ 160) 0
+
+abbrev pub Transfer : ℕ → ℕ → ℕ → Log
+Transfer from to value = record { topics = 0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef ∷ from ∷ to ∷ []; size = 32; bytes = row (value ∷ []) 0 }
+
+abbrev pub Approval : ℕ → ℕ → ℕ → Log
+Approval holder spender value = record { topics = 0x8c5be1e5ebec7d5bd14f71427d1e84f3dd0314c0f7b2291e5b200ac8c7c3b925 ∷ holder ∷ spender ∷ []; size = 32; bytes = row (value ∷ []) 0 }
+
+mod _ {Rest : Type 0} (O : Outside Rest) (C : Call) where
+  -- Where the storage has what: the supply at 0, and the rest at hashes, as Solidity does.
+  abbrev pub hash : List ℕ → ℕ
+  hash xs = O.hash (bytes_of xs) (row xs 0)
+
+  abbrev pub balance : ℕ → ℕ
+  balance holder = hash (holder ∷ 1 ∷ [])
+
+  abbrev pub allowance : ℕ → ℕ → ℕ
+  allowance holder spender = hash (spender ∷ hash (holder ∷ 2 ∷ []) ∷ [])
+
+  abbrev pub nonce : ℕ → ℕ
+  nonce holder = hash (holder ∷ 3 ∷ [])
+
+  -- The call's words: four bytes that name the function, then its arguments.
+  abbrev pub word : ℕ → ℕ
+  word at = fetch 32 C.input at
+
+  abbrev pub selector : ℕ
+  selector = word 0 / 2 ^ 224
+
+  -- Goes on if there are so many arguments.
+  unfoldable pub given : ℕ → Ending Rest → Ending Rest
+  given n next = cond (ltb C.size (4 + 32 * n)) silent next
+
+  -- Goes on if this argument has no more than so many bits.
+  unfoldable pub fits : ℕ → ℕ → Ending Rest → Ending Rest
+  fits at bits next = cond (eqb (word at / 2 ^ bits) 0) next silent
+
+  abbrev pub address : ℕ → Ending Rest → Ending Rest
+  address at next = fits at 160 next
+
+  -- Takes `value` from one and gives it to the other.
+  abbrev pub moves : ℕ → ℕ → ℕ → Storage → (Storage → Ending Rest) → Ending Rest
+  moves from to value s next =
+    cond (eqb to 0) no_receiver (
+    let had : ℕ = s (balance from) in
+    cond (ltb had value) (poor from had value) (
+    let taken : Storage = write s (balance from) (had - value) in
+    let has : ℕ = taken (balance to) in
+    cond (ltb (has + value) W) (next (write taken (balance to) (has + value))) overflow))
+
+  abbrev pub transfer : ℕ → ℕ → Chain Rest → Ending Rest
+  transfer to value c = moves C.caller to value c.storage λ s. answers (1 ∷ []) (logged c s (Transfer C.caller to value))
+
+  -- What the caller may spend goes down first, but for the highest word, which stands for no limit.
+  abbrev pub spends : ℕ → ℕ → Storage → (Storage → Ending Rest) → Ending Rest
+  spends from value s next =
+    let left : ℕ = s (allowance from C.caller) in
+    cond (eqb (W - 1) left) (next s) (cond (ltb left value) (not_allowed C.caller left value) (next (write s (allowance from C.caller) (left - value))))
+
+  abbrev pub transfer_from : ℕ → ℕ → ℕ → Chain Rest → Ending Rest
+  transfer_from from to value c = spends from value c.storage λ t. moves from to value t λ s. answers (1 ∷ []) (logged c s (Transfer from to value))
+
+  abbrev pub allows : ℕ → ℕ → ℕ → Storage → Storage
+  allows holder spender value s = write s (allowance holder spender) value
+
+  abbrev pub approve : ℕ → ℕ → Chain Rest → Ending Rest
+  approve spender value c = answers (1 ∷ []) (logged c (allows C.caller spender value c.storage) (Approval C.caller spender value))
+
+  -- EIP-712: the hash of EIP712Domain's type, of the name and of the version, the chain's number and this contract.
+  abbrev pub domain : Chain Rest → ℕ
+  domain c = hash (0x8b73c3c69bb8fe3d512ecc4cf759cc79239f7b179b0ffacaa9a75d522b39400f ∷ O.hash 11 0x506572636820546f6b656e ∷
+    0xc89efdaa54c0f20c7adf612882df0950f5a951637e0307cdcb4c672f298b8bc6 ∷ O.asks 70 0 0 c.rest ∷ C.self ∷ [])
+
+  -- What a holder signs. It has their nonce, which goes up each time.
+  abbrev pub digest : ℕ → ℕ → ℕ → ℕ → Chain Rest → ℕ
+  digest holder spender value deadline c = O.hash 66 (row (domain c ∷
+    hash (0x6e71edae12b1b97f4d1f60370fef10105fa2faae0126114a169c64845d6126c9 ∷ holder ∷ spender ∷ value ∷ c.storage (nonce holder) ∷ deadline ∷ []) ∷ []) 0x1901)
+
+  -- The contract at address 1 says who signed. It's part of the EVM.
+  abbrev pub signer : ℕ → ℕ → ℕ → ℕ → Chain Rest → Answer Rest
+  signer m v r s c = O.calls (record { kind = 250; gas = O.asks 90 0 0 c.rest; target = 1; value = 0; size = 128; input = row (m ∷ v ∷ r ∷ s ∷ []) 0; salt = 0 }) c
+
+  abbrev pub permit : ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → Chain Rest → Ending Rest
+  permit holder spender value deadline v r s c =
+    cond (ltb deadline (O.asks 66 0 0 c.rest)) (expired deadline) (
+    let found : ℕ = address_in (signer (digest holder spender value deadline c) v r s c) in
+    cond (not (eqb found 0) && eqb found holder)
+      (let used : ℕ = c.storage (nonce holder) in
+        cond (ltb (1 + used) W)
+          (gives_back 0 0 (logged c (allows holder spender value (write c.storage (nonce holder) (1 + used))) (Approval holder spender value))) overflow)
+      wrong_signer)
+
+  unfoldable pub when : ℕ → Ending Rest → Ending Rest → Ending Rest
+  when name this others = cond (eqb name selector) this others
+
+  -- A text, which is where it starts, its length and its bytes, with zeros up to 32.
+  abbrev pub text : ℕ → ℕ → Chain Rest → Ending Rest
+  text n x c = answers (32 ∷ n ∷ x * 256 ^ (32 - n) ∷ []) c
+
+  abbrev pub token : Chain Rest → Ending Rest
+  token c =
+    cond (ltb C.size 4) silent (cond (eqb C.value 0) (
+    when 0x3644e515 (answers (domain c ∷ []) c) (
+    when 0xdd62ed3e (given 2 (address 4 (address 36 (answers (c.storage (allowance (word 4) (word 36)) ∷ []) c)))) (
+    when 0x095ea7b3 (given 2 (address 4 (approve (word 4) (word 36) c))) (
+    when 0x70a08231 (given 1 (address 4 (answers (c.storage (balance (word 4)) ∷ []) c))) (
+    when 0x313ce567 (answers (18 ∷ []) c) (
+    when 0x06fdde03 (text 11 0x506572636820546f6b656e c) (
+    when 0x7ecebe00 (given 1 (address 4 (answers (c.storage (nonce (word 4)) ∷ []) c))) (
+    when 0xd505accf (given 7 (address 4 (address 36 (fits 132 8 (permit (word 4) (word 36) (word 68) (word 100) (word 132) (word 164) (word 196) c))))) (
+    when 0x95d89b41 (text 4 0x50524348 c) (
+    when 0x18160ddd (answers (c.storage 0 ∷ []) c) (
+    when 0xa9059cbb (given 2 (address 4 (transfer (word 4) (word 36) c))) (
+    when 0x23b872dd (given 3 (address 4 (address 36 (transfer_from (word 4) (word 36) (word 68) c))))
+    silent)))))))))))) silent)

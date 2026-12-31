@@ -1,0 +1,23 @@
+-- SPDX-License-Identifier: Apache-2.0
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+from RattleGenerated.Prelude use ℕ, ◌*◌, ◌+◌, ◌-◌, ◌≡◌, ◌≤◌
+from Rattle.vault.crate.needs use redeem-returns-clause-fair-goal
+from Rattle.vault.specs use Fair, floor-below, quote, redeem-fair, redeem-funded
+from std.Path use ap, subst, sym, ◌∙◌
+
+pub from Rattle.core.specs.Lemmas.Auto use auto as default_tactic
+
+pub redeem-returns-clause-fair {𝓁} : redeem-returns-clause-fair-goal {𝓁}
+redeem-returns-clause-fair known =
+  let a = known.args.assets.old in
+  let s = known.args.supply.old in
+  let n = known.args.shares in
+  let p = quote n a s in
+  let held : n ≤ s = omega (known.if-supply-held.is, known.if-held-shares.is) in
+  let base : Fair a s (a - p) (s - n) =
+    redeem-fair a s n p held (redeem-funded a s n held) (floor-below n a s) in
+  let paid : known.args.assets.new ≡ a - p = known.end-assets ∙ ap (λ x. a - x) known.paid.is in
+  subst (λ x. Fair a s x known.args.supply.new) (sym paid)
+    (subst (λ x. Fair a s (a - p) x) (sym known.end-supply) base)

@@ -1,0 +1,915 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- Runs in legs. A loop has no tree, as nobody knows how often it goes round, and where many ways join and part again there
+-- are too many of them for one. So a run is cut at posts: places with what is known whenever a run comes there. From
+-- each post a tree is followed until it ends or comes to a post again, and has to leave known there what that one says.
+-- There are finitely many such legs, and every run is some of them, one after the other.
+from Prim.Native.Nat use ℕ, suc, zero, ◌+◌, ◌-◌, ◌%◌, ◌^◌, ◌<◌, ◌≤◌
+from lifter.Cases use End, Met, Step, Way, Went, before, ending, eval-same, fair-of, judge_all, meets_in, meets_in-fair, no-tame, no_fates, ordered, scene_in, settle, settle-plain, settle-same, way_all-of
+from lifter.Copies use memory-bytes, on_some-is, word_at-is
+from lifter.Facts use Follows, Vain, all_words, bytes_of_last, chain-words, evals, known-is, one-is, size_of_last, two-is, world
+from lifter.Least use reaches, reaches-is
+from lifter.Machine use Code, State, step, failed, land, lands, len, nth, run, at, ended
+from lifter.Memory use DEEP, Writes, gather, gather-is, lowest, lowest-is, memory, put_at, store-same, whole
+from lifter.Paces use paced, paced-is, same_base
+from lifter.Places use Facts, Known, Place, both_true, either_true, left, less-not, none-not, numbered, place-is, place_of, right, some-is, sums
+from lifter.Program use Block, Instr, Result, Table, halted, nothing, returned
+from lifter.Flow use pace
+from lifter.Reach use Comes, Halfway, reach, reach-all, reach-comes, reach-more, reach-split, run-add, through
+from lifter.Sound use Closed, Right
+from lifter.Terms use C0, Data, Exp, Fair, O0, quiet, empty, ord0, part, same_data, total, width, Ordinary, Scene, Words, answered, atom, duo, eval, eval-small, fetch-small, got, input, num, reply, same, uno, recalled
+from lifter.Trail use no_names
+from lifter.Walk use Blocks, Sym, Tree, back, blank_chain, fresh, known, lost, on_some, one, two, word_at
+from lifter.World use Answer, Bytes, Call, Chain, Ending, Outside, W, World, begun, evm, fetch, gives_back, store, unary, binary
+from native.Bool use eqb, eqb-eq-true_iff, leb, leb-eq-true_iff, ltb, ltb-eq-true_iff
+from native.Nat use mod-eq_of_lt
+from std.Bool use Bool, cond, false, true, ◌&&◌
+from std.List use List, [], ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- That so many bytes of memory, from there on, are the lowest ones of this word. The place is a word and a number behind it.
+pub record Kept : Type 0 where
+  pub size : ℕ
+  pub base : Exp
+  pub off : ℕ
+  pub word : Exp
+
+-- `stack` has the words on the stack, with what they are whenever a run comes here: a number, or something in the words below.
+-- The others are `got 2` and so on, counted with all. `claims` is what else is known, also of memory: `reply 0 a` is the word
+-- at a. `kept` is what memory has at places that no number says.
+pub record Post : Type 0 where
+  pub label : ℕ
+  pub stack : List (Option Exp)
+  pub claims : Facts
+  pub kept : List Kept
+
+abbrev pub words_from : ℕ → List (Option Exp) → List Exp
+words_from i [] = []
+words_from i (o ∷ os) = elim o [ none ↦ got i | some e ↦ e ] ∷ words_from (suc i) os
+
+abbrev pub laid : List Kept → Writes → Writes
+laid [] m = m
+laid (k ∷ ks) m = put_at k.size (k.base ∷ []) k.off k.word (laid ks m)
+
+-- What a leg starts with. Answer 0 has the memory and the chain, answer 1 what came back from the last call.
+abbrev pub starting : Post → Sym
+starting q = record { mem = laid q.kept (whole (answered 0)); facts = q.claims; chain = blank_chain 1; last = some 1; count = suc (suc (len q.stack)); clock = 0 }
+
+-- What a claim says where a run arrives with these words and this memory.
+mod _ (f : Facts) (xs : List Exp) (m : Writes) where
+  abbrev pub carry : Exp → Option Exp
+  carry (num n) = some (num n)
+  carry (atom i) = some (atom i)
+  carry (input a) = on_some (carry a) λ x. some (known f (input x))
+  carry (got (suc (suc i))) = nth i xs
+  carry (reply zero d) = word_at f [] d m
+  carry (recalled a) = on_some (carry a) λ x. elim (place_of f x) [ none ↦ none | some p ↦ word_at f p.base p.off m ]
+  carry (uno o a) = on_some (carry a) λ x. some (known f (one f o x))
+  carry (duo o a b) = on_some (carry a) λ x. on_some (carry b) λ y. some (known f (two f o x y))
+  carry _ = none
+
+-- No word is less than this, as far as a fact says.
+abbrev least_by : Exp × ℕ → Exp → ℕ
+least_by p x = elim (numbered (right p.0)) [ none ↦ 0
+  | some m ↦ elim (same p.0 (duo 16 x (num m.0))) [ none ↦ 0 | some _ ↦ cond (eqb p.1 0 && ltb m.0 W) m.0 0 ] ]
+abbrev more_of : ℕ → ℕ → ℕ
+more_of a b = cond (leb a b) b a
+abbrev least_word : Facts → Exp → ℕ
+least_word [] x = 0
+least_word (p ∷ f) x = more_of (least_by p x) (least_word f x)
+abbrev least_sum : Facts → List Exp → ℕ
+least_sum f [] = 0
+least_sum f (x ∷ xs) = least_word f x + least_sum f xs
+abbrev least : Facts → Exp → ℕ
+least f x = elim (place_of f x) [ none ↦ least_word f x | some p ↦ p.off + least_sum f p.base ]
+
+-- Whether a word is this number for sure: also zero as the answer to whether a sum is less than a number, or a place in memory
+-- more than one, when a loop moves it.
+abbrev not_less : Facts → Exp → ℕ → Bool
+not_less f x n = eqb n 0 && elim (numbered (right x)) [ none ↦ false
+  | some m ↦ elim (same x (duo 16 (left x) (num m.0))) [ none ↦ false | some _ ↦ ltb m.0 W && cond (leb m.0 (least f (left x))) true (reaches f m.0 (left x)) ] ]
+abbrev settles : Facts → Exp → ℕ → Bool
+settles f x n = elim (same x (num n)) [ some _ ↦ true | none ↦ cond (not_less f x n) true (eqb n 0 && paced f x) ]
+-- The same, or a fact says that it is.
+abbrev pub settled : Facts → Exp → ℕ → Bool
+settled f x n = elim (same (known f x) (num n)) [ some _ ↦ true | none ↦ settles f x n ]
+
+abbrev pub claims_fit : Facts → List Exp → Writes → Facts → Bool
+claims_fit f xs m [] = true
+claims_fit f xs m (c ∷ cs) = elim (carry f xs m c.0) [ none ↦ false | some x ↦ settled f x c.1 ] && claims_fit f xs m cs
+
+-- Whether two words are the same: as terms, or as places in memory.
+abbrev pub same_place : Option Place → Option Place → Bool
+same_place (some p) (some q) = eqb p.off q.off && elim (same_base p.base q.base) [ none ↦ false | some _ ↦ true ]
+same_place _ _ = false
+abbrev pub alike : Facts → Exp → Exp → Bool
+alike f x y = elim (same x y) [ some _ ↦ true | none ↦ same_place (place_of f x) (place_of f y) ]
+
+-- Whether these words are what the post says, where all words of the stack are these.
+abbrev pub stack_fits : Facts → List Exp → Writes → List (Option Exp) → List Exp → Bool
+stack_fits f all m [] [] = true
+stack_fits f all m (o ∷ os) (x ∷ xs) =
+  elim o [ none ↦ true | some e ↦ elim (carry f all m e) [ none ↦ false | some y ↦ alike f x y ] ] && stack_fits f all m os xs
+stack_fits f all m _ _ = false
+
+-- What so many bytes at a place are, if they are the lowest ones of a word.
+abbrev pub read_at : Facts → Writes → ℕ → Exp → ℕ → Option Exp
+read_at f m n b o = elim (place_of f b) [ none ↦ none | some p ↦ lowest n (gather DEEP f n p.base (p.off + o) m) ]
+abbrev kept_fit : Facts → List Exp → Writes → Kept → Bool
+kept_fit f xs m k = elim (carry f xs m k.base) [ none ↦ false
+  | some b ↦ elim (read_at f m k.size b k.off) [ none ↦ false
+    | some x ↦ elim (carry f xs m k.word) [ none ↦ false | some y ↦ alike f x y ] ] ]
+abbrev all_kept : Facts → List Exp → Writes → List Kept → Bool
+all_kept f xs m [] = true
+all_kept f xs m (k ∷ ks) = kept_fit f xs m k && all_kept f xs m ks
+
+abbrev pub fits_post : Post → List Exp → Sym → Bool
+fits_post q xs s = stack_fits s.facts xs s.mem q.stack xs && (claims_fit s.facts xs s.mem q.claims && all_kept s.facts xs s.mem q.kept)
+
+-- The number of the first post there that this fits.
+abbrev pub find_post : List Post → ℕ → ℕ → List Exp → Sym → Option ℕ
+find_post [] k l xs s = none
+find_post (q ∷ qs) k l xs s = cond (eqb l q.label && fits_post q xs s) (some k) (find_post qs (suc k) l xs s)
+
+-- What has to be true where a leg arrives at a post, by its number.
+abbrev pub Arrives : Type 0
+Arrives = ℕ → List Step → List Exp → Sym → Bool
+
+abbrev pub arrives : List Post → Arrives → List Step → List Exp → Sym → Bool
+arrives ps h p [] s = false
+arrives ps h p (x ∷ xs) s = elim (numbered x) [ none ↦ false | some l ↦ ltb l.0 W && elim (find_post ps 0 l.0 xs s) [ none ↦ false | some k ↦ h k p xs s ] ]
+
+abbrev pub posted : List Post → ℕ → Bool
+posted [] l = false
+posted (q ∷ qs) l = cond (eqb l q.label) true (posted qs l)
+
+-- A tree that is left where a run stops. It doesn't stop where it starts.
+abbrev pub halting : (ℕ → Bool) → Blocks → Blocks
+halting S E l xs s = cond (S l) (cond (ltb l W) (back (num l ∷ xs) s) lost) (E l xs s)
+
+-- So many parts a word has at most, before it gets a name.
+abbrev pub BIG : ℕ
+BIG = 200
+
+abbrev block_at : Option Block → Blocks → Blocks
+block_at none E l xs s = lost
+block_at (some b) E l xs s = elim b.code [ [] ↦ lost | ◌∷◌ i is ↦ lifter.Flow.track_in BIG E (i ∷ is) l xs s ]
+
+abbrev pub trek : (ℕ → Bool) → Table → ℕ → Blocks
+trek S T zero l xs s = lost
+trek S T (suc n) l xs s = block_at (T l) (halting S (trek S T n)) l xs s
+
+abbrev pub first_leg : List Post → Table → ℕ → Facts → Tree
+first_leg ps T n f = trek (posted ps) T n 0 [] (fresh f)
+abbrev pub leg_from : List Post → Table → ℕ → Post → Tree
+leg_from ps T n q = trek (posted ps) T n q.label (words_from 2 q.stack) (starting q)
+
+abbrev claims_before : ℕ → Facts → Bool
+claims_before n [] = true
+claims_before n (c ∷ cs) = before n c.0 && claims_before n cs
+abbrev stack_before : ℕ → List (Option Exp) → Bool
+stack_before n [] = true
+stack_before n (o ∷ os) = elim o [ none ↦ true | some e ↦ before n e ] && stack_before n os
+abbrev kept_before : ℕ → List Kept → Bool
+kept_before n [] = true
+kept_before n (k ∷ ks) = (before n k.base && before n k.word) && kept_before n ks
+abbrev pub post_before : ℕ → Post → Bool
+post_before n q = claims_before n q.claims && (stack_before n q.stack && kept_before n q.kept)
+
+-- What each leg is checked for, by the number of its post, from 1 on: its ends, and what it leaves at others. 0 is the first leg.
+pub record Checks : Type 0 where
+  pub ends : ℕ → List Step → End → Bool
+  pub leaves : ℕ → Arrives
+
+abbrev pub leg_right : List Post → Table → ℕ → Checks → ℕ → Post → Bool
+leg_right ps T n h k q = let n' : ℕ = suc (suc (len q.stack)) in let t : Tree = leg_from ps T n q in
+  (lifter.Reach.filled (T q.label) && post_before n' q) && (ordered n' t && judge_all true (h.ends (suc k)) (arrives ps (h.leaves (suc k))) [] t)
+abbrev pub legs_right : List Post → Table → ℕ → Checks → ℕ → List Post → Bool
+legs_right ps T n h k [] = true
+legs_right ps T n h k (q ∷ qs) = leg_right ps T n h k q && legs_right ps T n h (suc k) qs
+
+mod _ {Rest : Type 0} (G : Scene Rest) (fair : Fair G) where
+  abbrev va : Exp → ℕ
+  va = eval G
+  abbrev I : lifter.Machine.Instructions (World Rest) (Ending Rest)
+  I = evm G.outside G.call
+
+  -- A run that stops at the same places, and has no fewer blocks, follows it.
+  pub trek-is : (S : ℕ → Bool) → (T : Table) → (n m : ℕ) → n ≤ m → (l : ℕ) → (xs : List Exp) → (s : Sym) → Known G s.facts → Follows G (trek S T n l xs s) (reach I S T m l (evals G xs) (world G s))
+  trek-is S T zero m le l xs s kn = tt
+  trek-is S T (suc n) zero le l xs s kn = absurd (omega le)
+  trek-is S T (suc n) (suc m) le l xs s kn = here (trek-is S T n m (omega le)) (T l)
+    where
+      E : Blocks
+      E = halting S (trek S T n)
+      Later : Type 0
+      Later = (l : ℕ) → (xs : List Exp) → (s : Sym) → Known G s.facts → Follows G (trek S T n l xs s) (reach I S T m l (evals G xs) (world G s))
+      ok : Later → (l : ℕ) → (xs : List Exp) → (s : Sym) → Known G s.facts → Follows G (E l xs s) (lifter.Reach.go_on I S (reach I S T m) l (evals G xs) (world G s))
+      ok later l xs s kn = go (S l) (later l xs s kn)
+        where
+          stop : (t : Bool) → ltb l W ≡ t → Follows G (cond t (back (num l ∷ xs) s) lost) (returned (l ∷ evals G xs) (world G s))
+          stop true q = inr ((λ i. returned (sym (mod-eq_of_lt {n = l} {m = W} ((ltb-eq-true_iff l W).0 q)) i ∷ evals G xs) (world G s)), kn)
+          stop false q = tt
+          go : (t : Bool) → Follows G (trek S T n l xs s) (reach I S T m l (evals G xs) (world G s)) →
+            Follows G (cond t (cond (ltb l W) (back (num l ∷ xs) s) lost) (trek S T n l xs s)) (cond t (returned (l ∷ evals G xs) (world G s)) (reach I S T m l (evals G xs) (world G s)))
+          go true h = stop (ltb l W) refl
+          go false h = h
+      here : Later → (b : Option Block) → Follows G (block_at b E l xs s) (through I b (lifter.Reach.go_on I S (reach I S T m)) l (evals G xs) (world G s))
+      here later none = tt
+      here later (some b) = code b.code
+        where
+          code : (is : List Instr) → Follows G (elim is [ [] ↦ lost | ◌∷◌ i is ↦ lifter.Flow.track_in BIG E (i ∷ is) l xs s ])
+            (elim is [ [] ↦ returned (l ∷ evals G xs) (world G s) | ◌∷◌ i is ↦ pace I (lifter.Reach.go_on I S (reach I S T m)) (i ∷ is) l (evals G xs) (world G s) ])
+          code [] = tt
+          code (i ∷ is) = lifter.Flow.track-is G fair BIG E (lifter.Reach.go_on I S (reach I S T m)) (ok later) (i ∷ is) l xs s kn
+
+  mod _ (f : Facts) (kn : Known G f) where
+    least_by-is : (p : Exp × ℕ) → va p.0 ≡ p.1 % W → (x : Exp) → least_by p x ≤ va x
+    least_by-is p h x = go (numbered (right p.0))
+      where
+        last : (m : ℕ) → p.0 ≡ duo 16 x (num m) → (t : Bool) → (eqb p.1 0 && ltb m W) ≡ t → cond t m 0 ≤ va x
+        last m q true e = let u : _ = both_true _ _ e in let small : m < W = (ltb-eq-true_iff m W).0 (u.1) in
+          let z : lifter.World.binary 16 (va x) (m % W) ≡ 0 = sym (ap va q) ∙ h ∙ ap (λ t. t % W) ((eqb-eq-true_iff p.1 0).0 (u.0)) in
+          omega (less-not (va x) (m % W) z, mod-eq_of_lt {n = m} {m = W} small)
+        last m q false e = omega
+        test : (m : ℕ) → (o : Option (p.0 ≡ duo 16 x (num m))) → elim o [ none ↦ 0 | some _ ↦ cond (eqb p.1 0 && ltb m W) m 0 ] ≤ va x
+        test m none = omega
+        test m (some q) = last m q (eqb p.1 0 && ltb m W) refl
+        go : (o : Option ((k : ℕ) × (right p.0 ≡ num k))) → elim o [ none ↦ 0 | some m ↦ elim (same p.0 (duo 16 x (num m.0))) [ none ↦ 0 | some _ ↦ cond (eqb p.1 0 && ltb m.0 W) m.0 0 ] ] ≤ va x
+        go none = omega
+        go (some m) = test m.0 (same p.0 (duo 16 x (num m.0)))
+
+    more-is : (a b x : ℕ) → a ≤ x → b ≤ x → more_of a b ≤ x
+    more-is a b x h k = go (leb a b)
+      where
+        go : (t : Bool) → cond t b a ≤ x
+        go true = k
+        go false = h
+
+    least_word-is : (g : Facts) → Known G g → (x : Exp) → least_word g x ≤ va x
+    least_word-is [] h x = omega
+    least_word-is (p ∷ g) h x = more-is _ _ _ (least_by-is p (h.0) x) (least_word-is g (h.1) x)
+
+    least_sum-is : (xs : List Exp) → least_sum f xs ≤ sums G xs
+    least_sum-is [] = omega
+    least_sum-is (x ∷ xs) = omega (least_word-is f kn x, least_sum-is xs)
+
+    least-is : (x : Exp) → least f x ≤ va x
+    least-is x = go (place_of f x) refl
+      where
+        go : (o : Option Place) → place_of f x ≡ o → elim o [ none ↦ least_word f x | some p ↦ p.off + least_sum f p.base ] ≤ va x
+        go none q = least_word-is f kn x
+        go (some p) q = omega ((place-is G fair f kn x p q).0, least_sum-is p.base)
+
+    settles-is : (x : Exp) → (n : ℕ) → settles f x n ≡ true → va x ≡ n % W
+    unfolding binary
+    settles-is x n h = go (same x (num n)) h
+      where
+        less : (a b : ℕ) → b ≤ a → lifter.World.binary 16 a b ≡ 0
+        less a b l = ap lifter.World.bit ((native.Bool.ltb-eq-false_iff a b).1 l)
+        most : (m : ℕ) → (y : Exp) → ltb m W ≡ true → (leb m (least f y) ≡ true) ⊎ (reaches f m y ≡ true) → m ≤ va y
+        most m y l (inl q) = omega ((leb-eq-true_iff _ _).0 q, least-is y)
+        most m y l (inr q) = reaches-is G fair f kn m ((ltb-eq-true_iff m W).0 l) y q
+        last : (m : ℕ) → x ≡ duo 16 (left x) (num m) → (ltb m W && cond (leb m (least f (left x))) true (reaches f m (left x))) ≡ true → va x ≡ 0
+        last m q h = let u : _ = both_true _ _ h in let l : m ≤ va (left x) = most m (left x) (both_true _ _ h).0 (either_true _ _ (u.1)) in
+          ap va q ∙ less (va (left x)) (m % W) (omega (l, mod-eq_of_lt {n = m} {m = W} ((ltb-eq-true_iff m W).0 (u.0))))
+        test : (m : ℕ) → (o : Option (x ≡ duo 16 (left x) (num m))) → elim o [ none ↦ false | some _ ↦ ltb m W && cond (leb m (least f (left x))) true (reaches f m (left x)) ] ≡ true → va x ≡ 0
+        test m none h = absurd (grind_qf h)
+        test m (some q) h = last m q h
+        small : (o : Option ((k : ℕ) × (right x ≡ num k))) → elim o [ none ↦ false | some m ↦ elim (same x (duo 16 (left x) (num m.0))) [ none ↦ false | some _ ↦ ltb m.0 W && cond (leb m.0 (least f (left x))) true (reaches f m.0 (left x)) ] ] ≡ true → va x ≡ 0
+        small none h = absurd (grind_qf h)
+        small (some m) h = test m.0 (same x (duo 16 (left x) (num m.0))) h
+        go : (o : Option (x ≡ num n)) → elim o [ some _ ↦ true | none ↦ cond (not_less f x n) true (eqb n 0 && paced f x) ] ≡ true → va x ≡ n % W
+        go (some q) h = ap va q
+        go none h = either (either_true _ _ h)
+          where
+            either : (not_less f x n ≡ true) ⊎ ((eqb n 0 && paced f x) ≡ true) → va x ≡ n % W
+            either (inl h) = let u : _ = both_true _ _ h in small (numbered (right x)) (u.1) ∙ sym (ap (λ t. t % W) ((eqb-eq-true_iff n 0).0 (u.0)))
+            either (inr h) = let u : _ = both_true _ _ h in paced-is G fair f kn x (u.1) ∙ sym (ap (λ t. t % W) ((eqb-eq-true_iff n 0).0 (u.0)))
+
+    settled-is : (x : Exp) → (n : ℕ) → settled f x n ≡ true → va x ≡ n % W
+    settled-is x n h = go (same (known f x) (num n)) h
+      where
+        go : (o : Option (known f x ≡ num n)) → elim o [ some _ ↦ true | none ↦ settles f x n ] ≡ true → va x ≡ n % W
+        go (some q) h = sym (known-is G f kn x) ∙ ap va q
+        go none h = settles-is x n h
+
+-- The words of a stack by their places.
+abbrev pub word_in : List ℕ → ℕ → ℕ
+word_in [] i = 0
+word_in (x ∷ xs) zero = x
+word_in (x ∷ xs) (suc i) = word_in xs i
+
+abbrev pub stack_is : {Rest : Type 0} → Scene Rest → List (Option Exp) → List ℕ → Type 0
+stack_is G [] [] = Unit
+stack_is G (o ∷ os) (x ∷ xs) = (elim o [ none ↦ Unit {0} | some e ↦ x ≡ eval G e ]) × stack_is G os xs
+stack_is G _ _ = ⊥
+
+-- That memory has what is kept.
+abbrev pub Keeps : {Rest : Type 0} → Scene Rest → Bytes → List Kept → Type 0
+Keeps G m [] = Unit
+Keeps G m (k ∷ ks) = (fetch k.size m (eval G k.base + k.off) ≡ eval G k.word % 256 ^ k.size) × Keeps G m ks
+
+-- Whether these data are among those.
+abbrev pub listed : Data → List Data → Bool
+listed d [] = false
+listed d (x ∷ xs) = elim (same_data d x) [ some _ ↦ true | none ↦ listed d xs ]
+
+mod _ {Rest : Type 0} (O : Outside Rest) (C : Call) (ord : Ordinary O C) (c : Chain Rest) (w : Words c) where
+  abbrev pub Answers : Type 0
+  Answers = ℕ → Answer Rest
+
+  -- What a leg has already, if it starts with this.
+  abbrev pub preset : List ℕ → World Rest → Answers
+  preset st v zero = record { result = 0; size = 0; bytes = v.memory; chain = v.chain }
+  preset st v (suc zero) = record { result = 0; size = v.reply_size; bytes = v.reply; chain = c }
+  preset st v (suc (suc i)) = record { result = word_in st i; size = 0; bytes = λ _. 0; chain = c }
+
+  abbrev pub scene_from : ℕ → Answers → Scene Rest
+  scene_from n f = scene_in O C c no_names false no_fates n f
+
+  -- That a run with these words and this world is at a post, and all is true there that it says.
+  pub record At (q : Post) (st : List ℕ) (v : World Rest) : Type 0 where
+    pub shape : stack_is (scene_from v.clock (preset st v)) q.stack st
+    pub words : all_words st ≡ true
+    pub bytes : (i : ℕ) → v.memory i < 256
+    pub replies : (i : ℕ) → v.reply i < 256
+    pub size : v.reply_size < 2 ^ 32
+    pub chain : Words v.chain
+    pub claims : Known (scene_from v.clock (preset st v)) q.claims
+    pub keeps : Keeps (scene_from v.clock (preset st v)) v.memory q.kept
+
+  word_in-small : (st : List ℕ) → all_words st ≡ true → (i : ℕ) → word_in st i < W
+  word_in-small [] h i = omega
+  word_in-small (x ∷ xs) h zero = (ltb-eq-true_iff x W).0 ((both_true _ _ h).0)
+  word_in-small (x ∷ xs) h (suc i) = word_in-small xs ((both_true _ _ h).1) i
+
+  pub names-small : (k x : ℕ) → no_names k x < W
+  names-small k x = omega
+
+  -- That a run of this code comes to this place with these words and this world, after so many steps.
+  abbrev pub Reached : Code → ℕ → List ℕ → World Rest → Type 0
+  Reached code l st v = (j : ℕ) × (run (evm O C) code j (at 0 [] (begun O C c)) ≡ at l st v)
+
+  -- The scenes in which the legs of a proof have their terms: the first leg's, and that of a leg from a post, where a run is.
+  abbrev pub first_scene : List Post → Table → ℕ → Facts → Scene Rest
+  first_scene ps T n f = scene_in O C c no_names false no_fates 0 (meets_in O C c no_names false no_fates 0 ord w names-small (no-tame O C c no_names ord w names-small) (first_leg ps T n f))
+  abbrev pub post_scene : List Post → Table → ℕ → Post → List ℕ → World Rest → Scene Rest
+  post_scene ps T n q st v = scene_from v.clock (settle O C c no_names false no_fates v.clock (leg_from ps T n q) (preset st v))
+
+  -- The bytes of the data in the list, in a scene that a run of this code comes to: the first, or that of a post where the run
+  -- is at some step. Since a run has few steps and the list is short, these are few: there are far fewer such bytes than hashes.
+  abbrev pub In_scene : Code → List Post → Table → ℕ → Facts → Data → ℕ → ℕ → Type 0
+  In_scene code ps T n f d size bytes = ((width (first_scene ps T n f) d ≡ size) × (total (first_scene ps T n f) d 0 ≡ bytes)) ⊎
+    ((i : ℕ) × ((q : Post) × ((st : List ℕ) × ((v : World Rest) × ((nth i ps ≡ some q) × (Reached code q.label st v ×
+      ((width (post_scene ps T n q st v) d ≡ size) × (total (post_scene ps T n q st v) d 0 ≡ bytes))))))))
+  abbrev pub Hashed : Code → List Post → Table → ℕ → Facts → List Data → ℕ → ℕ → Type 0
+  Hashed code ps T n f L size bytes = (d : Data) × ((listed d L ≡ true) × In_scene code ps T n f d size bytes)
+
+  -- The same, of one of these proofs, each with its posts and what it knows of the call.
+  abbrev pub Hashed_any : Code → Table → ℕ → List Data → List (List Post × Facts) → ℕ → ℕ → Type 0
+  Hashed_any code T n L [] size bytes = ⊥
+  Hashed_any code T n L (x ∷ xs) size bytes = Hashed code x.0 T n x.1 L size bytes ⊎ Hashed_any code T n L xs size bytes
+
+  pub hashed_any-of : (code : Code) → (T : Table) → (n : ℕ) → (L : List Data) → (xs : List (List Post × Facts)) → (k : ℕ) → (ps : List Post) → (f : Facts) →
+    nth k xs ≡ some (ps, f) → (size bytes : ℕ) → Hashed code ps T n f L size bytes → Hashed_any code T n L xs size bytes
+  hashed_any-of code T n L [] k ps f e size bytes h = absurd (none-not _ e)
+  hashed_any-of code T n L (x ∷ xs) zero ps f e size bytes h = inl (subst (λ y. Hashed code y.0 T n y.1 L size bytes) (sym (some-is _ _ e)) h)
+  hashed_any-of code T n L (x ∷ xs) (suc k) ps f e size bytes h = inr (hashed_any-of code T n L xs k ps f e size bytes h)
+
+  mod _ (n : ℕ) where
+    abbrev plainly_so : Answers → Type 0
+    plainly_so = lifter.Cases.All_plain O C c no_names false no_fates n ord w names-small (no-tame O C c no_names ord w names-small)
+
+  mod _ (G : Scene Rest) (fair : Fair G) (same_call : G.call ≡ C) (xs : List Exp) (s : Sym) (kn : Known G s.facts) where
+    abbrev f : Facts
+    f = s.facts
+    abbrev there : Scene Rest
+    there = scene_from (world G s).clock (preset (evals G xs) (world G s))
+
+    nth-word : (i : ℕ) → (ys : List Exp) → (x : Exp) → nth i ys ≡ some x → word_in (evals G ys) i ≡ eval G x
+    nth-word i [] x h = absurd (none-not x h)
+    nth-word zero (y ∷ ys) x h = ap (eval G) (some-is y x h)
+    nth-word (suc i) (y ∷ ys) x h = nth-word i ys x h
+
+    atom-is : (i : ℕ) → eval there (atom i) ≡ eval G (atom i)
+    atom-is zero = ap (λ t. t.caller) (sym same_call)
+    atom-is (suc zero) = ap (λ t. t.value) (sym same_call)
+    atom-is (suc (suc zero)) = ap (λ t. t.self) (sym same_call)
+    atom-is (suc (suc (suc zero))) = ap (λ t. t.size) (sym same_call)
+    atom-is (suc (suc (suc (suc i)))) = ap (λ t. t.code_size) (sym same_call)
+
+    -- What a claim is about is this there.
+    carry-is : (e x : Exp) → carry f xs s.mem e ≡ some x → eval there e ≡ eval G x
+    carry-is (num n) x h = ap (eval G) (some-is (num n) x h)
+    carry-is (atom i) x h = atom-is i ∙ ap (eval G) (some-is (atom i) x h)
+    carry-is (input a) x h = let p : _ = on_some-is (carry f xs s.mem a) _ x h in
+      (λ i. fetch 32 (sym same_call i).input (carry-is a (p.0) (p.1.0) i)) ∙ sym (known-is G f kn (input (p.0))) ∙ ap (eval G) (some-is _ x (p.1.1))
+    carry-is (got zero) x h = absurd (none-not x h)
+    carry-is (got (suc zero)) x h = absurd (none-not x h)
+    carry-is (got (suc (suc i))) x h = nth-word i xs x h
+    carry-is (reply zero d) x h = ap (fetch 32 (memory G s.mem)) {x = d} {y = d + 0} omega ∙ sym (word_at-is G fair f kn [] d s.mem x h)
+    carry-is (reply (suc k) d) x h = absurd (none-not x h)
+    carry-is (uno o a) x h = let p : _ = on_some-is (carry f xs s.mem a) _ x h in
+      ap (unary o) (carry-is a (p.0) (p.1.0)) ∙ sym (one-is G fair f o (p.0)) ∙ sym (known-is G f kn (one f o (p.0))) ∙ ap (eval G) (some-is _ x (p.1.1))
+    carry-is (duo o a b) x h = let p : _ = on_some-is (carry f xs s.mem a) _ x h in let q : _ = on_some-is (carry f xs s.mem b) _ x (p.1.1) in
+      (λ i. binary o (carry-is a (p.0) (p.1.0) i) (carry-is b (q.0) (q.1.0) i)) ∙ sym (two-is G fair f kn o (p.0) (q.0)) ∙ sym (known-is G f kn (two f o (p.0) (q.0))) ∙ ap (eval G) (some-is _ x (q.1.1))
+    carry-is (Exp.code_at a) x h = absurd (none-not x h)
+    carry-is (Exp.recalled a) x h = go (carry f xs s.mem a) (carry-is a) h
+      where
+        found : (y : Exp) → (o : Option Place) → place_of f y ≡ o → elim o [ none ↦ none | some p ↦ word_at f p.base p.off s.mem ] ≡ some x → fetch 32 (memory G s.mem) (eval G y) ≡ eval G x
+        found y none q h = absurd (none-not x h)
+        found y (some p) q h = ap (fetch 32 (memory G s.mem)) ((place-is G fair f kn y p q).0) ∙ sym (word_at-is G fair f kn p.base p.off s.mem x h)
+        go : (o : Option Exp) → ((y : Exp) → o ≡ some y → eval there a ≡ eval G y) → on_some o (λ y. elim (place_of f y) [ none ↦ none | some p ↦ word_at f p.base p.off s.mem ]) ≡ some x → fetch 32 (memory G s.mem) (eval there a) ≡ eval G x
+        go none k h = absurd (none-not x h)
+        go (some y) k h = ap (fetch 32 (memory G s.mem)) (k y refl) ∙ found y (place_of f y) refl h
+    carry-is (Exp.held k a) x h = absurd (none-not x h)
+    carry-is (Exp.kept k a) x h = absurd (none-not x h)
+    carry-is (Exp.long i) x h = absurd (none-not x h)
+    carry-is (Exp.trio o a b m) x h = absurd (none-not x h)
+    carry-is (Exp.hashed d) x h = absurd (none-not x h)
+    carry-is (Exp.asked o a i j) x h = absurd (none-not x h)
+    carry-is (Exp.named k a) x h = absurd (none-not x h)
+
+    claims-are : (cs : Facts) → claims_fit f xs s.mem cs ≡ true → Known there cs
+    claims-are [] h = tt
+    claims-are (d ∷ cs) h = let u : _ = both_true _ _ h in (go (carry f xs s.mem d.0) refl (u.0), claims-are cs (u.1))
+      where
+        go : (o : Option Exp) → carry f xs s.mem d.0 ≡ o → elim o [ none ↦ false | some x ↦ settled f x d.1 ] ≡ true → eval there d.0 ≡ d.1 % W
+        go none q h = absurd (grind_qf h)
+        go (some x) q h = carry-is d.0 x q ∙ settled-is G fair f kn x d.1 h
+
+    alike-is : (x y : Exp) → alike f x y ≡ true → eval G x ≡ eval G y
+    alike-is x y h = go (same x y) h
+      where
+        bases : (us vs : List Exp) → (o : Option (us ≡ vs)) → elim o [ none ↦ false | some _ ↦ true ] ≡ true → sums G us ≡ sums G vs
+        bases us vs none h = absurd (grind_qf h)
+        bases us vs (some q) h = ap (sums G) q
+        places : (p q : Option Place) → place_of f x ≡ p → place_of f y ≡ q → same_place p q ≡ true → eval G x ≡ eval G y
+        places none q u v h = absurd (grind_qf h)
+        places (some p) none u v h = absurd (grind_qf h)
+        places (some p) (some q) u v h = let t : _ = both_true _ _ h in
+          omega ((place-is G fair f kn x p u).0, (place-is G fair f kn y q v).0, (eqb-eq-true_iff p.off q.off).0 (t.0), bases p.base q.base (same_base p.base q.base) (t.1))
+        go : (o : Option (x ≡ y)) → elim o [ some _ ↦ true | none ↦ same_place (place_of f x) (place_of f y) ] ≡ true → eval G x ≡ eval G y
+        go (some q) h = ap (eval G) q
+        go none h = places (place_of f x) (place_of f y) refl refl h
+
+    shape-is : (os : List (Option Exp)) → (ys : List Exp) → stack_fits f xs s.mem os ys ≡ true → stack_is there os (evals G ys)
+    shape-is [] [] h = tt
+    shape-is [] (y ∷ ys) h = absurd (grind_qf h)
+    shape-is (o ∷ os) [] h = absurd (grind_qf h)
+    shape-is (o ∷ os) (y ∷ ys) h = let u : _ = both_true _ _ h in (go o (u.0), shape-is os ys (u.1))
+      where
+        said : (e : Exp) → (q : Option Exp) → carry f xs s.mem e ≡ q → elim q [ none ↦ false | some z ↦ alike f y z ] ≡ true → eval G y ≡ eval there e
+        said e none k h = absurd (grind_qf h)
+        said e (some z) k h = alike-is y z h ∙ sym (carry-is e z k)
+        go : (o : Option Exp) → elim o [ none ↦ true | some e ↦ elim (carry f xs s.mem e) [ none ↦ false | some z ↦ alike f y z ] ] ≡ true → elim o [ none ↦ Unit {0} | some e ↦ eval G y ≡ eval there e ]
+        go none h = tt
+        go (some e) h = said e (carry f xs s.mem e) refl h
+
+    read_at-is : (n o : ℕ) → (b x : Exp) → read_at f s.mem n b o ≡ some x → fetch n (memory G s.mem) (eval G b + o) ≡ eval G x % 256 ^ n
+    read_at-is n o b x h = go (place_of f b) refl h
+      where
+        small : {c : ℕ} → fetch n (memory G s.mem) c ≡ eval G x → fetch n (memory G s.mem) c ≡ eval G x % 256 ^ n
+        small {c} v = v ∙ sym (mod-eq_of_lt {n = eval G x} {m = 256 ^ n} (subst (λ t. t < 256 ^ n) v (fetch-small n (memory G s.mem) c (memory-bytes G fair s.mem))))
+        go : (p : Option Place) → place_of f b ≡ p → elim p [ none ↦ none | some p ↦ lowest n (gather DEEP f n p.base (p.off + o) s.mem) ] ≡ some x → fetch n (memory G s.mem) (eval G b + o) ≡ eval G x % 256 ^ n
+        go none q h = absurd (none-not x h)
+        go (some p) q h = ap (fetch n (memory G s.mem)) {x = eval G b + o} {y = p.off + o + sums G p.base} (omega (place-is G fair f kn b p q).0)
+          ∙ small (lowest-is G fair n (p.off + o + sums G p.base) s.mem (gather DEEP f n p.base (p.off + o) s.mem) x h (λ e k. gather-is G fair f kn DEEP n p.base (p.off + o) s.mem e k))
+
+    keeps-are : (ks : List Kept) → all_kept f xs s.mem ks ≡ true → Keeps there (memory G s.mem) ks
+    keeps-are [] h = tt
+    keeps-are (k ∷ ks) h = let u : _ = both_true _ _ h in (first (carry f xs s.mem k.base) refl (u.0), keeps-are ks (u.1))
+      where
+        Is : Type 0
+        Is = fetch k.size (memory G s.mem) (eval there k.base + k.off) ≡ eval there k.word % 256 ^ k.size
+        third : (b x : Exp) → carry f xs s.mem k.base ≡ some b → read_at f s.mem k.size b k.off ≡ some x → (o : Option Exp) → carry f xs s.mem k.word ≡ o → elim o [ none ↦ false | some y ↦ alike f x y ] ≡ true → Is
+        third b x p q none r h = absurd (grind_qf h)
+        third b x p q (some y) r h = ap (λ t. fetch k.size (memory G s.mem) (t + k.off)) (carry-is k.base b p) ∙ read_at-is k.size k.off b x q
+          ∙ ap (λ t. t % 256 ^ k.size) (alike-is x y h ∙ sym (carry-is k.word y r))
+        second : (b : Exp) → carry f xs s.mem k.base ≡ some b → (o : Option Exp) → read_at f s.mem k.size b k.off ≡ o → elim o [ none ↦ false | some x ↦ elim (carry f xs s.mem k.word) [ none ↦ false | some y ↦ alike f x y ] ] ≡ true → Is
+        second b p none q h = absurd (grind_qf h)
+        second b p (some x) q h = third b x p q (carry f xs s.mem k.word) refl h
+        first : (o : Option Exp) → carry f xs s.mem k.base ≡ o → elim o [ none ↦ false | some b ↦ elim (read_at f s.mem k.size b k.off) [ none ↦ false
+          | some x ↦ elim (carry f xs s.mem k.word) [ none ↦ false | some y ↦ alike f x y ] ] ] ≡ true → Is
+        first none p h = absurd (grind_qf h)
+        first (some b) p h = second b p (read_at f s.mem k.size b k.off) refl h
+
+    words-are : (ys : List Exp) → all_words (evals G ys) ≡ true
+    words-are [] = refl
+    words-are (y ∷ ys) = rw ((ltb-eq-true_iff _ _).1 (eval-small G fair y)) (words-are ys)
+
+    pub at-post : (q : Post) → (stack_fits f xs s.mem q.stack xs && (claims_fit f xs s.mem q.claims && all_kept f xs s.mem q.kept)) ≡ true → At q (evals G xs) (world G s)
+    at-post q h = let u : _ = both_true _ _ h in let u' : _ = both_true _ _ (u.1) in record {
+        shape = shape-is q.stack xs (u.0); words = words-are xs; bytes = memory-bytes G fair s.mem; replies = last_bytes s.last; size = last_small s.last;
+        chain = chain-words G fair s.chain; claims = claims-are q.claims (u'.0); keeps = keeps-are q.kept (u'.1) }
+      where
+        last_bytes : (o : Option ℕ) → (i : ℕ) → bytes_of_last G o i < 256
+        last_bytes none i = omega
+        last_bytes (some k) i = fair.replies k i
+        last_small : (o : Option ℕ) → size_of_last G o < 2 ^ 32
+        last_small none = omega
+        last_small (some k) = fair.sizes k
+
+    -- And at which one it is, if a check of what is left at posts found it right.
+    pub find-is : (qs : List Post) → (k l : ℕ) → (i : ℕ) → find_post qs k l xs s ≡ some i →
+      (q : Post) × (((k ≤ i) × (nth (i - k) qs ≡ some q)) × ((l ≡ q.label) × At q (evals G xs) (world G s)))
+    find-is [] k l i h = absurd (none-not i h)
+    find-is (q ∷ qs) k l i h = go (eqb l q.label && (stack_fits f xs s.mem q.stack xs && (claims_fit f xs s.mem q.claims && all_kept f xs s.mem q.kept))) refl h (find-is qs (suc k) l i)
+      where
+        go : (t : Bool) → (eqb l q.label && (stack_fits f xs s.mem q.stack xs && (claims_fit f xs s.mem q.claims && all_kept f xs s.mem q.kept))) ≡ t → cond t (some k) (find_post qs (suc k) l xs s) ≡ some i →
+          (find_post qs (suc k) l xs s ≡ some i → (r : Post) × (((suc k ≤ i) × (nth (i - suc k) qs ≡ some r)) × ((l ≡ r.label) × At r (evals G xs) (world G s)))) →
+          (r : Post) × (((k ≤ i) × (nth (i - k) (q ∷ qs) ≡ some r)) × ((l ≡ r.label) × At r (evals G xs) (world G s)))
+        go true e h later = let u : _ = both_true _ _ e in let z : k ≡ i = some-is k i h in
+          (q, ((omega z, ap (λ j. nth j (q ∷ qs)) {x = i - k} {y = 0} (omega z)), ((eqb-eq-true_iff l q.label).0 (u.0), at-post q (u.1))))
+        go false e h later = let r : _ = later h in
+          (r.0, ((omega (r.1.0.0), ap (λ j. nth j (q ∷ qs)) {x = i - k} {y = suc (i - suc k)} (omega (r.1.0.0)) ∙ r.1.0.1), r.1.1))
+
+  -- What a leg starts with is what it has at its post.
+  mod _ (q : Post) (st : List ℕ) (v : World Rest) (here : At q st v) (t : Tree) (in_order : ordered (suc (suc (len q.stack))) t ≡ true) where
+    abbrev N : ℕ
+    N = suc (suc (len q.stack))
+    abbrev H : Answers
+    H = settle O C c no_names false no_fates v.clock t (preset st v)
+    abbrev pub leg_scene : Scene Rest
+    leg_scene = scene_from v.clock H
+
+    preset-plain : plainly_so v.clock (preset st v)
+    preset-plain zero = ((omega, omega), (here.bytes, here.chain))
+    preset-plain (suc zero) = ((omega, here.size), (here.replies, w))
+    preset-plain (suc (suc i)) = ((word_in-small st here.words i, omega), ((λ _. omega), w))
+
+    pub leg-fair : Fair leg_scene
+    leg-fair = fair-of O C c no_names false no_fates v.clock ord w names-small (no-tame O C c no_names ord w names-small) H
+      (settle-plain O C c no_names false no_fates v.clock ord w names-small (no-tame O C c no_names ord w names-small) t (preset st v) preset-plain)
+
+    as_before : (i : ℕ) → i < N → preset st v i ≡ H i
+    as_before = settle-same O C c no_names false no_fates v.clock t N in_order (preset st v)
+
+    pub leg-chain : (leg_scene.answers 0).chain ≡ v.chain
+    leg-chain = ap (λ a. a.chain) (sym (as_before 0 omega))
+
+    known-same : (cs : Facts) → claims_before N cs ≡ true → Known (scene_from v.clock (preset st v)) cs → Known leg_scene cs
+    known-same [] b k = tt
+    known-same (d ∷ cs) b k = let u : _ = both_true _ _ b in
+      (sym (eval-same O C c no_names false no_fates v.clock N (preset st v) H as_before d.0 (u.0)) ∙ k.0, known-same cs (u.1) (k.1))
+
+    -- A word that says nothing of later answers is the same where the run began to be known.
+    began : (e : Exp) → before N e ≡ true → eval leg_scene e ≡ eval (scene_from v.clock (preset st v)) e
+    began e b = sym (eval-same O C c no_names false no_fates v.clock N (preset st v) H as_before e b)
+
+    words-are' : (i : ℕ) → (os : List (Option Exp)) → stack_before N os ≡ true → (st' : List ℕ) → stack_is (scene_from v.clock (preset st v)) os st' → ((j : ℕ) → j < len os → (H (i + j)).result ≡ word_in st' j) →
+      evals leg_scene (words_from i os) ≡ st'
+    words-are' i [] b [] h e = refl
+    words-are' i [] b (x ∷ st') h e = absurd h
+    words-are' i (o ∷ os) b [] h e = absurd h
+    words-are' i (o ∷ os) b (x ∷ st') h e = let z : _ = both_true _ _ b in
+      let r : _ = words-are' (suc i) os (z.1) st' (h.1) (λ j l. ap (λ k. (H k).result) {x = suc i + j} {y = i + suc j} omega ∙ e (suc j) (omega l)) in
+      λ a. one_word o (z.0) (h.0) a ∷ r a
+      where
+        one_word : (o : Option Exp) → elim o [ none ↦ true | some e ↦ before N e ] ≡ true → elim o [ none ↦ Unit {0} | some e ↦ x ≡ eval (scene_from v.clock (preset st v)) e ] → eval leg_scene (elim o [ none ↦ got i | some e ↦ e ]) ≡ x
+        one_word none b h = ap (λ k. (H k).result) {x = i} {y = i + 0} omega ∙ e 0 omega
+        one_word (some y) b h = began y b ∙ sym h
+
+    pub leg-words : stack_before N q.stack ≡ true → evals leg_scene (words_from 2 q.stack) ≡ st
+    leg-words b = words-are' 2 q.stack b st here.shape (λ j l. ap (λ k. (H k).result) {x = 2 + j} {y = suc (suc j)} omega ∙ ap (λ a. a.result) (sym (as_before (suc (suc j)) (omega l))))
+
+    pub leg-word : (j : ℕ) → j < len q.stack → eval leg_scene (got (suc (suc j))) ≡ word_in st j
+    leg-word j l = ap (λ a. a.result) (sym (as_before (suc (suc j)) (omega l)))
+
+    pub leg-memory : (leg_scene.answers 0).bytes ≡ v.memory
+    leg-memory = λ i. (sym (as_before 0 omega) i).bytes
+
+    laid-is : (ks : List Kept) → kept_before N ks ≡ true → Keeps (scene_from v.clock (preset st v)) v.memory ks → memory leg_scene (laid ks (whole (answered 0))) ≡ v.memory
+    laid-is [] b h = leg-memory
+    laid-is (k ∷ ks) b h = let u : _ = both_true _ _ b in let u' : _ = both_true _ _ (u.0) in
+      (λ i. store k.size (laid-is ks (u.1) (h.1) i) (k.off + (began k.base (u'.0) i + 0)) (began k.word (u'.1) i))
+        ∙ store-same k.size v.memory (k.off + (eval (scene_from v.clock (preset st v)) k.base + 0)) (eval (scene_from v.clock (preset st v)) k.word) here.bytes
+            (ap (fetch k.size v.memory) {x = k.off + (eval (scene_from v.clock (preset st v)) k.base + 0)} {y = eval (scene_from v.clock (preset st v)) k.base + k.off} omega ∙ h.0)
+
+    pub leg-world : kept_before N q.kept ≡ true → world leg_scene (starting q) ≡ v
+    leg-world b = λ i. record { memory = laid-is q.kept b here.keeps i; reply_size = (sym (as_before 1 omega) i).size; reply = (sym (as_before 1 omega) i).bytes; clock = alone v.clock i;
+      chain = (sym (as_before 0 omega) i).chain }
+      where
+        alone : (n : ℕ) → 0 + n ≡ n
+        alone n = omega
+
+  -- What is proved of each leg is so of a whole run: if `P` is true at the first post that a run comes to, and at the next one
+  -- whenever it is true at one, and if `Q` is so of each end, then it is so of the end of every run.
+  mod _ (code : Code) (T : Table) (lifted : Right code T) (closed : Closed code) (ps : List Post) (n : ℕ) (h : Checks) (legs : legs_right ps T n h 0 ps ≡ true) where
+    abbrev I' : lifter.Machine.Instructions (World Rest) (Ending Rest)
+    I' = evm O C
+    abbrev Fate : Type 0
+    Fate = Result (World Rest) (Ending Rest)
+    abbrev never : ℕ → Bool
+    never _ = false
+    abbrev Free : ℕ → ℕ → List ℕ → World Rest → Fate
+    Free m l st v = reach I' never T m l st v
+    abbrev Legs : ℕ → ℕ → List ℕ → World Rest → Fate
+    Legs m l st v = reach I' (posted ps) T m l st v
+
+    pub leg-at : (k : ℕ) → (qs : List Post) → legs_right ps T n h k qs ≡ true → (i : ℕ) → (q : Post) → nth i qs ≡ some q → leg_right ps T n h (k + i) q ≡ true
+    leg-at k [] r i q e = absurd (none-not q e)
+    leg-at k (p ∷ qs) r zero q e = let u : _ = both_true _ _ r in subst (λ (q : Post). leg_right ps T n h (k + 0) q ≡ true) (some-is p q e) (ap (λ j. leg_right ps T n h j p) {x = k + 0} {y = k} omega ∙ u.0)
+    leg-at k (p ∷ qs) r (suc i) q e = let u : _ = both_true _ _ r in ap (λ j. leg_right ps T n h j q) {x = k + suc i} {y = suc k + i} omega ∙ leg-at (suc k) qs (u.1) i q e
+
+    -- The one of a post, by its number.
+    pub leg-of : (i : ℕ) → (q : Post) → nth i ps ≡ some q → leg_right ps T n h i q ≡ true
+    leg-of i q e = ap (λ j. leg_right ps T n h j q) {x = i} {y = 0 + i} omega ∙ leg-at 0 ps legs i q e
+
+    pub leg-before : (i : ℕ) → (q : Post) → nth i ps ≡ some q → post_before (suc (suc (len q.stack))) q ≡ true
+    leg-before i q e = (both_true _ _ ((both_true _ _ (leg-of i q e)).0)).1
+
+    pub leg-order : (i : ℕ) → (q : Post) → nth i ps ≡ some q → ordered (suc (suc (len q.stack))) (leg_from ps T n q) ≡ true
+    leg-order i q e = (both_true _ _ ((both_true _ _ (leg-of i q e)).1)).0
+
+    pub words-first : (i : ℕ) → (q : Post) → nth i ps ≡ some q → stack_before (suc (suc (len q.stack))) q.stack ≡ true
+    words-first i q e = (both_true _ _ ((both_true _ _ (leg-before i q e)).1)).0
+    pub kept-first : (i : ℕ) → (q : Post) → nth i ps ≡ some q → kept_before (suc (suc (len q.stack))) q.kept ≡ true
+    kept-first i q e = (both_true _ _ ((both_true _ _ (leg-before i q e)).1)).1
+
+    -- One leg from its post, in a run that has these words and this world there.
+    abbrev pub scene_at : (i : ℕ) → (q : Post) → nth i ps ≡ some q → (st : List ℕ) → (v : World Rest) → At q st v → Scene Rest
+    scene_at i q e st v here = leg_scene q st v here (leg_from ps T n q) (leg-order i q e)
+
+    -- From where the run is, it comes to where the blocks lead, if a block is there.
+    reached-on : (l : ℕ) → (st : List ℕ) → (v : World Rest) → Reached code l st v → (l' : ℕ) → (st' : List ℕ) → (v' : World Rest) → lifter.Reach.filled (T l') ≡ true →
+      Comes I' code T lifted (at l st v) l' st' v' → Reached code l' st' v'
+    reached-on l st v r l' st' v' f k = (r.0 + k.0, run-add I' code (r.0) (k.0) (at 0 [] (begun O C c)) ∙ ap (run I' code (k.0)) (r.1) ∙ go (k.1))
+      where
+        go : (run I' code k.0 (at l st v) ≡ at l' st' v') ⊎ ((run I' code k.0 (at l st v) ≡ land code l' st' v') × (2 < l')) → run I' code k.0 (at l st v) ≡ at l' st' v'
+        go (inl q) = q
+        go (inr q) = q.0 ∙ ap (λ t. cond t (at l' st' v') failed) (block (T l') refl f)
+          where
+            block : (b : Option Block) → T l' ≡ b → lifter.Reach.filled b ≡ true → lands code l' ≡ true
+            block none e g = absurd (grind_qf g)
+            block (some b) e g = (lifted l' b e).1 (omega (q.1))
+
+    pub scene_at-is : (i : ℕ) → (q : Post) → (e : nth i ps ≡ some q) → (st : List ℕ) → (v : World Rest) → (here : At q st v) → scene_at i q e st v here ≡ post_scene ps T n q st v
+    scene_at-is i q e st v here = refl
+
+    abbrev pub scene_first : Facts → Scene Rest
+    scene_first f = scene_in O C c no_names false no_fates 0 (meets_in O C c no_names false no_fates 0 ord w names-small (no-tame O C c no_names ord w names-small) (first_leg ps T n f))
+
+    pub scene_first-is : (f : Facts) → scene_first f ≡ first_scene ps T n f
+    scene_first-is f = refl
+
+    mod _ (P : ℕ → List ℕ → World Rest → Type 0) (Q : Ending Rest → Type 0)
+        (goes_on : (i : ℕ) → (q : Post) → (e : nth i ps ≡ some q) → (st : List ℕ) → (v : World Rest) → (here : At q st v) → Reached code q.label st v → P i st v →
+          (k : ℕ) → (p : List Step) → (xs : List Exp) → (s : Sym) → h.leaves (suc i) k p xs s ≡ true → let G : Scene Rest = scene_at i q e st v here in Fair G → Went G p → Known G s.facts → P k (evals G xs) (world G s))
+        (comes_out : (i : ℕ) → (q : Post) → (e : nth i ps ≡ some q) → (st : List ℕ) → (v : World Rest) → (here : At q st v) → Reached code q.label st v → P i st v →
+          (p : List Step) → (x : End) → h.ends (suc i) p x ≡ true → let G : Scene Rest = scene_at i q e st v here in Fair G → Went G p → Q (ending G x)) where
+
+      -- That it ended, and how.
+      abbrev Done : Fate → Type 0
+      Done R = (o : Ending Rest) × ((R ≡ halted o) × Q o)
+
+      same_end : {a b : Ending Rest} → ◌≡◌ {A = Fate} (halted a) (halted b) → a ≡ b
+      same_end e = grind_qf e
+
+      -- The rest of a run, from where a leg ends.
+      mod _ (G : Scene Rest) (fair : Fair G) (tight : G.loose ≡ false) (same_call : G.call ≡ C) (end : List Step → End → Bool) (leave : Arrives) (R : Fate) (live : R ≡ nothing → ⊥) (m : ℕ) (l : ℕ) (st : List ℕ) (v : World Rest)
+          (X : Free m l st v ≡ R) (rl : Reached code l st v)
+          (later : (k : ℕ) → (q : Post) → nth k ps ≡ some q → (st : List ℕ) → (v : World Rest) → At q st v → Reached code q.label st v → P k st v → (m' : ℕ) → m' < m → Free m' q.label st v ≡ R → Done R)
+          (on : (k : ℕ) → (p : List Step) → (xs : List Exp) → (s : Sym) → leave k p xs s ≡ true → Went G p → Known G s.facts → P k (evals G xs) (world G s))
+          (out : (p : List Step) → (x : End) → end p x ≡ true → Went G p → Q (ending G x)) where
+        abbrev Y : Fate
+        Y = Legs m l st v
+        abbrev Z : Fate
+        Z = Legs (n + m) l st v
+
+        -- The leg as the check followed it is the one that the run went.
+        agree : (Y ≡ nothing → ⊥) → Z ≡ Y
+        agree y = go (reach-more I' T (posted ps) m (n + m) omega l st v)
+          where
+            go : (Y ≡ nothing) ⊎ (Y ≡ Z) → Z ≡ Y
+            go (inl e) = absurd (y e)
+            go (inr e) = sym e
+
+        abbrev Split : Type 0
+        Split = (Free m l st v ≡ nothing) ⊎ ((Y ≡ Free m l st v) ⊎ Halfway I' T never m (Free m l st v) Y)
+
+        not-both : {a : Ending Rest} → {st : List ℕ} → {v : World Rest} → ◌≡◌ {A = Fate} (halted a) (returned st v) → ⊥
+        not-both e = grind_qf e
+        no-end : {a : Ending Rest} → ◌≡◌ {A = Fate} nothing (halted a) → ⊥
+        no-end e = grind_qf e
+        no-place : {st : List ℕ} → {v : World Rest} → ◌≡◌ {A = Fate} nothing (returned st v) → ⊥
+        no-place e = grind_qf e
+
+        comes-to : (b : Bool) → b ≡ false → {r x : Fate} → lifter.Facts.Comes_if G b r x → r ≡ x
+        comes-to false e h = h
+        comes-to true e h = absurd (grind_qf e)
+
+        ended_leg : Way O C c no_names end G [] Z → Split → Done R
+        ended_leg y (inl e) = absurd (live (sym X ∙ e))
+        ended_leg y (inr (inl e)) = (ending G y.end, (sym X ∙ sym e ∙ sym (agree (λ a. live (sym X ∙ sym e ∙ a))) ∙ z, out y.steps y.end y.found (y.went tt)))
+          where
+            z : Z ≡ halted (ending G y.end)
+            z = comes-to G.loose tight y.comes
+        ended_leg y (inr (inr e)) = absurd (not-both (sym z ∙ agree (λ a. no-place (sym a ∙ e.stops)) ∙ e.stops))
+          where
+            z : Z ≡ halted (ending G y.end)
+            z = comes-to G.loose tight y.comes
+
+        left_leg : Met (arrives ps leave) G [] Z → Split → Done R
+        left_leg y (inl e) = absurd (live (sym X ∙ e))
+        left_leg y (inr (inl e)) = absurd (at_none y.words y.found (sym e ∙ sym (agree (λ a. live (sym X ∙ sym e ∙ a))) ∙ y.is))
+          where
+            at_none : (xs : List Exp) → arrives ps leave y.steps xs y.state ≡ true → Free m l st v ≡ returned (evals G xs) (world G y.state) → ⊥
+            at_none [] f r = grind_qf f
+            at_none (x ∷ xs) f r = labelled (numbered x) f
+              where
+                labelled : (a : Option ((k : ℕ) × (x ≡ num k))) → elim a [ none ↦ false | some l ↦ ltb l.0 W && elim (find_post ps 0 l.0 xs y.state) [ none ↦ false | some k ↦ leave k y.steps xs y.state ] ] ≡ true → ⊥
+                labelled none f = grind_qf f
+                labelled (some a) f = let u : _ = both_true _ _ f in at_one (find_post ps 0 a.0 xs y.state) refl (u.1)
+                  where
+                    small : a.0 < W
+                    small = (ltb-eq-true_iff a.0 W).0 ((both_true (ltb a.0 W) _ f).0)
+                    differ : {b : Bool} → b ≡ true → b ≡ false → ⊥
+                    differ g h = grind_qf (sym g ∙ h)
+                    at_one : (b : Option ℕ) → find_post ps 0 a.0 xs y.state ≡ b → elim b [ none ↦ false | some k ↦ leave k y.steps xs y.state ] ≡ true → ⊥
+                    at_one none q g = grind_qf g
+                    at_one (some k) q g = let d : _ = find-is G fair same_call xs y.state y.facts ps 0 a.0 k q in
+                      differ ((both_true _ _ ((both_true _ _ (leg-of k (d.0) (ap (λ j. nth j ps) {x = k} {y = k - 0} omega ∙ d.1.0.1))).0)).0)
+                        (subst (λ j. lifter.Reach.filled (T j) ≡ false) (ap (eval G) (a.1) ∙ mod-eq_of_lt {n = a.0} {m = W} small ∙ d.1.1.0)
+                          (lifter.Reach.stuck-is I' T m l st v (eval G x) (evals G xs) (world G y.state) r))
+        left_leg y (inr (inr e)) = at_words y.words y.found (sym y.is ∙ agree (λ a. no-place (sym a ∙ e.stops)) ∙ e.stops)
+          where
+            parts : {a b : ℕ} → {x y : List ℕ} → {v w : World Rest} → ◌≡◌ {A = Fate} (returned (a ∷ x) v) (returned (b ∷ y) w) → (a ≡ b) × ((x ≡ y) × (v ≡ w))
+            parts h = (grind_qf h, (grind_qf h, grind_qf h))
+            at_words : (xs : List Exp) → arrives ps leave y.steps xs y.state ≡ true → ◌≡◌ {A = Fate} (returned (evals G xs) (world G y.state)) (returned (e.place ∷ e.words) e.world) → Done R
+            at_words [] f r = absurd (grind_qf f)
+            at_words (x ∷ xs) f r = labelled (numbered x) f
+              where
+                labelled : (a : Option ((k : ℕ) × (x ≡ num k))) → elim a [ none ↦ false | some l ↦ ltb l.0 W && elim (find_post ps 0 l.0 xs y.state) [ none ↦ false | some k ↦ leave k y.steps xs y.state ] ] ≡ true → Done R
+                labelled none f = absurd (grind_qf f)
+                labelled (some a) f = let u : _ = both_true _ _ f in at_one (find_post ps 0 a.0 xs y.state) refl (u.1)
+                  where
+                    small : a.0 < W
+                    small = (ltb-eq-true_iff a.0 W).0 ((both_true (ltb a.0 W) _ f).0)
+                    at_one : (b : Option ℕ) → find_post ps 0 a.0 xs y.state ≡ b → elim b [ none ↦ false | some k ↦ leave k y.steps xs y.state ] ≡ true → Done R
+                    at_one none q g = absurd (grind_qf g)
+                    at_one (some k) q g = let d : _ = find-is G fair same_call xs y.state y.facts ps 0 a.0 k q in let z : _ = parts r in
+                      let lab : (d.0).label ≡ e.place = sym (d.1.1.0) ∙ sym (mod-eq_of_lt {n = a.0} {m = W} small) ∙ sym (ap (eval G) (a.1)) ∙ z.0 in
+                      let nk : nth k ps ≡ some d.0 = ap (λ j. nth j ps) {x = k} {y = k - 0} omega ∙ d.1.0.1 in
+                      let fl : lifter.Reach.filled (T e.place) ≡ true = subst (λ j. lifter.Reach.filled (T j) ≡ true) lab ((both_true _ _ ((both_true _ _ (leg-of k (d.0) nk)).0)).0) in
+                      let there : Reached code e.place e.words e.world = reached-on l st v rl e.place e.words e.world fl (reach-comes I' code T lifted e.place e.words e.world (posted ps) m l st v e.stops) in
+                      later k (d.0) nk (evals G xs) (world G y.state) (d.1.1.1)
+                        (there.0, there.1 ∙ (λ j. at (sym lab j) (sym (z.1.0) j) (sym (z.1.1) j)))
+                        (on k y.steps xs y.state g (y.went tt) y.facts) e.blocks e.fewer
+                        ((λ j. Free e.blocks (lab j) ((z.1.0) j) ((z.1.1) j)) ∙ e.goes ∙ X)
+
+        pub leg-goes : (Vain G Z ⊎ (((G.loose ≡ true) ⊎ (true ≡ true)) × (Z ≡ nothing))) ⊎ (Way O C c no_names end G [] Z ⊎ Met (arrives ps leave) G [] Z) → Done R
+        leg-goes (inl (inl z)) = absurd (grind_qf (sym tight ∙ z.0))
+        leg-goes (inl (inr z)) = absurd (no-leg (reach-split I' T never (posted ps) (λ l h. absurd (grind_qf h)) m l st v))
+          where
+            no-leg : Split → ⊥
+            no-leg (inl e) = live (sym X ∙ e)
+            no-leg (inr (inl e)) = live (sym X ∙ sym e ∙ sym (agree (λ a. live (sym X ∙ sym e ∙ a))) ∙ z.1)
+            no-leg (inr (inr e)) = no-place (sym (z.1) ∙ agree (λ a. no-place (sym a ∙ e.stops)) ∙ e.stops)
+        leg-goes (inr (inl y)) = ended_leg y (reach-split I' T never (posted ps) (λ l h. absurd (grind_qf h)) m l st v)
+        leg-goes (inr (inr y)) = left_leg y (reach-split I' T never (posted ps) (λ l h. absurd (grind_qf h)) m l st v)
+
+      from-post : (R : Fate) → (R ≡ nothing → ⊥) → (N m : ℕ) → m < N → (k : ℕ) → (q : Post) → nth k ps ≡ some q → (st : List ℕ) → (v : World Rest) → At q st v → Reached code q.label st v → P k st v → Free m q.label st v ≡ R → Done R
+      from-post R live zero m less k q e st v here rh p X = absurd (omega less)
+      from-post R live (suc N) m less k q e st v here rh p X =
+        let t : Tree = leg_from ps T n q in let N' : ℕ = suc (suc (len q.stack)) in
+        let r : _ = both_true _ _ (leg-of k q e) in let b : _ = both_true _ _ (r.0) in let u : _ = both_true _ _ (r.1) in
+        let G : Scene Rest = scene_at k q e st v here in let fair : Fair G = leg-fair q st v here t (leg-order k q e) in
+        let follows : Follows G t (Legs (n + m) q.label st v) = subst (Follows G t) (λ i. Legs (n + m) q.label (leg-words q st v here t (leg-order k q e) (words-first k q e) i) (leg-world q st v here t (leg-order k q e) (kept-first k q e) i))
+          (trek-is G fair (posted ps) T n (n + m) omega q.label (words_from 2 q.stack) (starting q) (known-same q st v here t (leg-order k q e) q.claims (both_true _ _ (b.1)).0 here.claims)) in
+        leg-goes G fair refl refl (h.ends (suc k)) (h.leaves (suc k)) R live m q.label st v X rh
+          (λ k q e st v here r p m' l. from-post R live N m' (omega (l, less)) k q e st v here r p)
+          (λ k' s xs y f g kn. goes_on k q e st v here rh p k' s xs y f fair g kn)
+          (λ s x f g. comes_out k q e st v here rh p s x f fair g)
+          (way_all-of O C c no_names false no_fates v.clock true (h.ends (suc k)) (arrives ps (h.leaves (suc k))) t N' (u.0) [] (u.1) (preset st v) (Legs (n + m) q.label st v) follows)
+
+      -- Every run that ends.
+      pub every-run-reached : (f : Facts) → (ordered 0 (first_leg ps T n f) && judge_all true (h.ends 0) (arrives ps (h.leaves 0)) [] (first_leg ps T n f)) ≡ true → Known (scene_first f) f →
+        ((k : ℕ) → (p : List Step) → (xs : List Exp) → (s : Sym) → h.leaves 0 k p xs s ≡ true → let G : Scene Rest = scene_first f in Fair G → Went G p → Known G s.facts → P k (evals G xs) (world G s)) →
+        ((p : List Step) → (x : End) → h.ends 0 p x ≡ true → let G : Scene Rest = scene_first f in Fair G → Went G p → Q (ending G x)) →
+        (m : ℕ) → (o : Ending Rest) → run I' code m (at 0 [] (begun O C c)) ≡ ended o → Q o
+      every-run-reached f right kn on out m o e = go (Free (suc m) 0 [] (begun O C c)) refl (reach-all I' code T lifted closed o m m omega 0 [] (begun O C c) e)
+        where
+          t : Tree
+          t = first_leg ps T n f
+          G : Scene Rest
+          G = scene_first f
+          fair : Fair G
+          fair = meets_in-fair O C c no_names false no_fates 0 ord w names-small (no-tame O C c no_names ord w names-small) t
+          u : (ordered 0 t ≡ true) × (judge_all true (h.ends 0) (arrives ps (h.leaves 0)) [] t ≡ true)
+          u = both_true (ordered 0 t) (judge_all true (h.ends 0) (arrives ps (h.leaves 0)) [] t) right
+          go : (R : Fate) → Free (suc m) 0 [] (begun O C c) ≡ R → (R ≡ halted o) ⊎ ((st : List ℕ) × ((v : World Rest) × (R ≡ returned st v))) → Q o
+          go R X x = let d : Done R = all in subst Q (same (d.1.0) x) (d.1.1)
+            where
+              live : R ≡ nothing → ⊥
+              live e = lives x
+                where
+                  lives : (R ≡ halted o) ⊎ ((st : List ℕ) × ((v : World Rest) × (R ≡ returned st v))) → ⊥
+                  lives (inl a) = grind_qf (sym e ∙ a)
+                  lives (inr a) = grind_qf (sym e ∙ a.1.1)
+              same : {a : Ending Rest} → R ≡ halted a → (R ≡ halted o) ⊎ ((st : List ℕ) × ((v : World Rest) × (R ≡ returned st v))) → a ≡ o
+              same h (inl a) = same_end (sym h ∙ a)
+              same h (inr a) = absurd (grind_qf (sym h ∙ a.1.1))
+              all : Done R
+              all = leg-goes G fair refl refl (h.ends 0) (h.leaves 0) R live (suc m) 0 [] (begun O C c) X (0, refl)
+                (λ k q e st v here r p m' l. from-post R live (suc m) m' l k q e st v here r p)
+                (λ k' s xs y f g kn. on k' s xs y f fair g kn)
+                (λ s x f g. out s x f fair g)
+                (way_all-of O C c no_names false no_fates 0 true (h.ends 0) (arrives ps (h.leaves 0)) t 0 (u.0) [] (u.1) _ (Legs (n + suc m) 0 [] (begun O C c)) (trek-is G fair (posted ps) T n (n + suc m) omega 0 [] (fresh f) kn))
+
+    -- The same, for rules that don't ask where the run is.
+    mod _ (P : ℕ → List ℕ → World Rest → Type 0) (Q : Ending Rest → Type 0)
+        (goes_on : (i : ℕ) → (q : Post) → (e : nth i ps ≡ some q) → (st : List ℕ) → (v : World Rest) → (here : At q st v) → P i st v →
+          (k : ℕ) → (p : List Step) → (xs : List Exp) → (s : Sym) → h.leaves (suc i) k p xs s ≡ true → let G : Scene Rest = scene_at i q e st v here in Fair G → Went G p → Known G s.facts → P k (evals G xs) (world G s))
+        (comes_out : (i : ℕ) → (q : Post) → (e : nth i ps ≡ some q) → (st : List ℕ) → (v : World Rest) → (here : At q st v) → P i st v →
+          (p : List Step) → (x : End) → h.ends (suc i) p x ≡ true → let G : Scene Rest = scene_at i q e st v here in Fair G → Went G p → Q (ending G x)) where
+      pub every-run : (f : Facts) → (ordered 0 (first_leg ps T n f) && judge_all true (h.ends 0) (arrives ps (h.leaves 0)) [] (first_leg ps T n f)) ≡ true → Known (scene_first f) f →
+        ((k : ℕ) → (p : List Step) → (xs : List Exp) → (s : Sym) → h.leaves 0 k p xs s ≡ true → let G : Scene Rest = scene_first f in Fair G → Went G p → Known G s.facts → P k (evals G xs) (world G s)) →
+        ((p : List Step) → (x : End) → h.ends 0 p x ≡ true → let G : Scene Rest = scene_first f in Fair G → Went G p → Q (ending G x)) →
+        (m : ℕ) → (o : Ending Rest) → run I' code m (at 0 [] (begun O C c)) ≡ ended o → Q o
+      every-run = every-run-reached P Q (λ i q e st v here r. goes_on i q e st v here) (λ i q e st v here r. comes_out i q e st v here)
+
+-- That `Reached` and `Hashed_any` aren't always true. In the world `O0` of `Terms.antt`, a run of five bytes, PUSH1 3, JUMP,
+-- JUMPDEST, STOP, comes to 3 once, with nothing on the stack. A proof with a post there has its first scene, and that of the post
+-- with this stack: of the word on top of the stack in each, the only inputs are 32 bytes of 0. Were `Reached` always true, the
+-- inputs would be every word.
+abbrev pub c0 : Chain Unit
+c0 = record { storage = λ _. 0; transient = λ _. 0; logs = []; rest = tt }
+pub w0 : Words c0
+w0 = record { storage = λ i. omega; transient = λ i. omega }
+abbrev pub code0 : Code
+code0 = record { size = 5; bytes = 0x6003565b00 }
+abbrev pub q0 : Post
+q0 = record { label = 3; stack = none ∷ []; claims = []; kept = [] }
+abbrev pub T0 : Table
+T0 = λ _. none
+abbrev pub d0 : Data
+d0 = part 32 (got 2) empty
+
+-- It runs so, and ends, in every world: no step of it asks the world anything.
+pub ends0 : run (evm O0 C0) code0 4 (at 0 [] (begun O0 C0 c0)) ≡ ended (gives_back 0 0 c0)
+ends0 = refl
+
+abbrev label_of : {A : Type 0} → State A (Ending Unit) → ℕ
+label_of (at l st v) = l
+label_of _ = 0
+abbrev stack_of : {A : Type 0} → State A (Ending Unit) → List ℕ
+stack_of (at l st v) = st
+stack_of _ = []
+abbrev is_at : {A : Type 0} → State A (Ending Unit) → Bool
+is_at (at l st v) = true
+is_at _ = false
+
+listed-one : (d : Data) → listed d (d0 ∷ []) ≡ true → d ≡ d0
+listed-one d h = go (same_data d d0) h
+  where
+    go : (o : Option (d ≡ d0)) → elim o [ some _ ↦ true | none ↦ listed d [] ] ≡ true → d ≡ d0
+    go (some p) h = p
+    go none h = absurd (grind_qf h)
+
+mod _ (h : ℕ → ℕ → ℕ) (ord : Ordinary (quiet h) C0) where
+  abbrev O : Outside Unit
+  O = quiet h
+  stays : (j : ℕ) → (o : Ending Unit) → run (evm O C0) code0 j (ended o) ≡ ended o
+  stays zero o = refl
+  stays (suc j) o = stays j o
+
+  abbrev world_of : State (World Unit) (Ending Unit) → World Unit
+  world_of (at l st v) = v
+  world_of _ = begun O C0 c0
+
+  pub reached-any : (st : List ℕ) → (v : World Unit) → Reached O C0 ord c0 w0 code0 3 st v → (st ≡ []) × (v ≡ begun O C0 c0)
+  reached-any st v r = go (r.0) (r.1)
+    where
+      go : (j : ℕ) → run (evm O C0) code0 j (at 0 [] (begun O C0 c0)) ≡ at 3 st v → (st ≡ []) × (v ≡ begun O C0 c0)
+      go zero e = absurd (omega (ap label_of e))
+      go (suc zero) e = absurd (omega (ap label_of e))
+      go (suc (suc zero)) e = (sym (ap stack_of e), sym (ap world_of e))
+      go (suc (suc (suc zero))) e = absurd (omega (ap label_of e))
+      go (suc (suc (suc (suc j)))) e = absurd (grind_qf (ap is_at (sym (stays j (gives_back 0 0 c0)) ∙ e)))
+
+  pub hashed-any : (s b : ℕ) → Hashed_any O C0 ord c0 w0 code0 T0 1 (d0 ∷ []) ((q0 ∷ [], []) ∷ []) s b → (s ≡ 32) × (b ≡ 0)
+  hashed-any s b (inr x) = absurd x
+  hashed-any s b (inl x) = inside (subst (λ y. In_scene O C0 ord c0 w0 code0 (q0 ∷ []) T0 1 [] y s b) (listed-one (x.0) (x.1.0)) (x.1.1))
+    where
+      ps : List Post
+      ps = q0 ∷ []
+      post : (i : ℕ) → (q : Post) → nth i ps ≡ some q → q0 ≡ q
+      post zero q e = some-is _ _ e
+      post (suc i) q e = absurd (none-not _ e)
+      inside : In_scene O C0 ord c0 w0 code0 ps T0 1 [] d0 s b → (s ≡ 32) × (b ≡ 0)
+      inside (inl y) = (sym (y.0), sym (y.1))
+      inside (inr y) = let q : Post = y.1.0 in let st : List ℕ = y.1.1.0 in let v : World Unit = y.1.1.1.0 in
+        let eq : q0 ≡ q = post (y.0) q (y.1.1.1.1.0) in
+        let u : (st ≡ []) × (v ≡ begun O C0 c0) = reached-any st v (subst (λ x. Reached O C0 ord c0 w0 code0 x.label st v) (sym eq) (y.1.1.1.1.1.0)) in
+        let t1 : total (post_scene O C0 ord c0 w0 ps T0 1 q0 st v) d0 0 ≡ b = subst (λ x. total (post_scene O C0 ord c0 w0 ps T0 1 x st v) d0 0 ≡ b) (sym eq) (y.1.1.1.1.1.1.1) in
+        let t2 : total (post_scene O C0 ord c0 w0 ps T0 1 q0 [] v) d0 0 ≡ b = subst (λ x. total (post_scene O C0 ord c0 w0 ps T0 1 q0 x v) d0 0 ≡ b) (u.0) t1 in
+        let t3 : total (post_scene O C0 ord c0 w0 ps T0 1 q0 [] (begun O C0 c0)) d0 0 ≡ b = subst (λ x. total (post_scene O C0 ord c0 w0 ps T0 1 q0 [] x) d0 0 ≡ b) (u.1) t2 in
+        (sym (y.1.1.1.1.1.1.0), sym t3)
+
+pub reached0 : (st : List ℕ) → (v : World Unit) → Reached O0 C0 ord0 c0 w0 code0 3 st v → (st ≡ []) × (v ≡ begun O0 C0 c0)
+reached0 = reached-any (λ n x. cond (eqb n 64) (2 ^ 200) (cond (eqb x 0) (2 ^ 128) (2 ^ 160))) ord0
+pub hashed0 : (s b : ℕ) → Hashed_any O0 C0 ord0 c0 w0 code0 T0 1 (d0 ∷ []) ((q0 ∷ [], []) ∷ []) s b → (s ≡ 32) × (b ≡ 0)
+hashed0 = hashed-any (λ n x. cond (eqb n 64) (2 ^ 200) (cond (eqb x 0) (2 ^ 128) (2 ^ 160))) ord0

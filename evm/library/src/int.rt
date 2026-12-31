@@ -1,0 +1,170 @@
+// SPDX-License-Identifier: Apache-2.0
+//! Words of 256 bits, as signed integers in two's complement.
+
+use crate::refuse::overflow;
+use crate::word::U256;
+use std::cmp::Ordering;
+use std::ops::{Add, Mul, Neg, Sub};
+
+#[derive(Clone, Copy)]
+pub struct I256 {
+    bits: U256,
+}
+
+impl I256 {
+    pub const ZERO: I256 = I256 { bits: U256::ZERO };
+
+    /// EVM: nothing. The same bits.
+    pub const fn of(bits: U256) -> I256 {
+        I256 { bits }
+    }
+
+    /// EVM: nothing. The same bits.
+    pub fn bits(self) -> U256 {
+        self.bits
+    }
+
+    /// EVM: nothing. An `i128` is already sign-extended there.
+    pub fn from(x: i128) -> I256 {
+        let high = if x < 0 { u128::MAX } else { 0 };
+        I256 { bits: U256::new(high, x.cast_unsigned()) }
+    }
+
+    /// EVM: SIGNEXTEND. The low 128 bits, as a signed integer.
+    pub fn low(self) -> i128 {
+        self.bits.low().cast_signed()
+    }
+
+    /// EVM: SLT with zero
+    pub fn is_negative(self) -> bool {
+        self.bits.high() >> 127 == 1
+    }
+
+    /// EVM: SLT
+    pub fn below(self, other: I256) -> bool {
+        match (self.is_negative(), other.is_negative()) {
+            (true, false) => true,
+            (false, true) => false,
+            _ => self.bits.below(other.bits),
+        }
+    }
+
+    /// EVM: SAR. A shift by 256 or more gives the sign.
+    pub fn right(self, by: u32) -> I256 {
+        if self.is_negative() {
+            I256 { bits: self.bits.flip().right(by).flip() }
+        } else {
+            I256 { bits: self.bits.right(by) }
+        }
+    }
+
+    /// A signed number in a part of a word: this many bits, up from this one.
+    #[inline]
+    pub fn part(word: U256, at: u32, bits: u32) -> I256 {
+        I256::of(word.left(256 - at - bits)).right(256 - bits)
+    }
+
+    #[inline]
+    pub fn wrapping_add(self, other: I256) -> I256 {
+        I256::of(self.bits().wrapping_add(other.bits()))
+    }
+
+    #[inline]
+    pub fn wrapping_sub(self, other: I256) -> I256 {
+        I256::of(self.bits().wrapping_sub(other.bits()))
+    }
+
+    #[inline]
+    pub fn wrapping_mul(self, other: I256) -> I256 {
+        I256::of(self.bits().wrapping_mul(other.bits()))
+    }
+
+    #[inline]
+    pub fn wrapping_neg(self) -> I256 {
+        I256::ZERO.wrapping_sub(self)
+    }
+
+    /// The distance from zero.
+    #[inline]
+    pub fn magnitude(self) -> U256 {
+        if self.is_negative() { self.wrapping_neg().bits() } else { self.bits() }
+    }
+}
+
+impl PartialEq for I256 {
+    #[inline]
+    fn eq(&self, other: &I256) -> bool {
+        self.bits().is(other.bits())
+    }
+}
+
+impl Eq for I256 {}
+
+impl PartialOrd for I256 {
+    #[inline]
+    fn partial_cmp(&self, other: &I256) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl Ord for I256 {
+    /// EVM: SLT and SGT
+    fn cmp(&self, other: &I256) -> Ordering {
+        if self.below(*other) {
+            Ordering::Less
+        } else if self == other {
+            Ordering::Equal
+        } else {
+            Ordering::Greater
+        }
+    }
+}
+
+impl Add for I256 {
+    type Output = I256;
+
+    #[inline]
+    fn add(self, other: I256) -> I256 {
+        let sum = self.wrapping_add(other);
+        if sum.below(self) != other.is_negative() {
+            overflow();
+        }
+        sum
+    }
+}
+
+impl Sub for I256 {
+    type Output = I256;
+
+    #[inline]
+    fn sub(self, other: I256) -> I256 {
+        let difference = self.wrapping_sub(other);
+        if self.below(difference) != other.is_negative() {
+            overflow();
+        }
+        difference
+    }
+}
+
+impl Neg for I256 {
+    type Output = I256;
+
+    #[inline]
+    fn neg(self) -> I256 {
+        I256::ZERO - self
+    }
+}
+
+impl Mul for I256 {
+    type Output = I256;
+
+    #[inline]
+    fn mul(self, other: I256) -> I256 {
+        let size = self.magnitude() * other.magnitude();
+        let product = self.wrapping_mul(other);
+        if !size.is(U256::ZERO) && product.is_negative() != (self.is_negative() != other.is_negative()) {
+            overflow();
+        }
+        product
+    }
+}

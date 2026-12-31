@@ -1,0 +1,239 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- What the EVM's instructions do, but for those that only move words on the stack or jump.
+--
+-- Hashes, other contracts and the chain's state are parameters. Another contract may do anything,
+-- also call this one, so its answer comes with new storage of this contract.
+from Prim.Native.Nat use ℕ, bit_and, bit_or, bit_xor, log2, suc, zero, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌%◌, ◌^◌
+from lifter.Machine use Instructions
+from lifter.Shapes use shape_of
+from native.Bool use eqb, leb, ltb
+from std.Bool use Bool, cond, false, not, true, ◌&&◌, ◌||◌
+from std.List use List, [], ◌∷◌
+
+abbrev pub W : ℕ
+W = 2 ^ 256
+
+-- Bytes by their position.
+abbrev pub Bytes : Type 0
+Bytes = ℕ → ℕ
+
+abbrev pub blank : Bytes
+blank i = 0
+
+-- `n` bytes from `a` on, as one number, the first byte the highest.
+unfoldable pub fetch : ℕ → Bytes → ℕ → ℕ
+fetch zero m a = 0
+fetch (suc n) m a = fetch n m a * 256 + m (a + n)
+
+-- Memory of n words costs n * n / 512 gas and more. Up to here that is 2^67, and gas is counted in 64 bits.
+abbrev pub FAR : ℕ
+FAR = 2 ^ 43
+
+unfoldable pub store : ℕ → Bytes → ℕ → ℕ → Bytes
+store n m a x i = cond (leb a i && ltb i (a + n)) (x / 256 ^ (a + n - suc i) % 256) (m i)
+
+unfoldable pub copy : ℕ → Bytes → ℕ → Bytes → ℕ → Bytes
+copy n m a from b i = cond (leb a i && ltb i (a + n)) (from (b + (i - a))) (m i)
+
+unfoldable pub write : (ℕ → ℕ) → ℕ → ℕ → ℕ → ℕ
+write f k x i = cond (eqb i k) x (f i)
+
+abbrev pub bit : Bool → ℕ
+bit true = 1
+bit false = 0
+
+-- Numbers with a sign. The words from 2^255 on are below zero.
+abbrev pub below : ℕ → Bool
+below x = leb (2 ^ 255) x
+
+abbrev pub size_of : ℕ → ℕ
+size_of x = cond (below x) (W - x) x
+
+abbrev pub signed : Bool → ℕ → ℕ
+signed s x = cond s ((W - x) % W) x
+
+abbrev pub differ : Bool → Bool → Bool
+differ a b = cond a (not b) b
+
+-- Zero if the divisor is, unlike `%` of the numbers here.
+abbrev pub over : ℕ → ℕ → ℕ
+over m x = cond (eqb m 0) 0 (x % m)
+
+-- x to the y, by squares, for a y with this many bits.
+unfoldable pub power : ℕ → ℕ → ℕ → ℕ
+power zero x y = 1
+power (suc n) x y = cond (eqb (y % 2) 0) 1 x * power n (x * x % W) (y / 2) % W
+
+abbrev pub extend : ℕ → ℕ → ℕ
+extend k x = cond (leb 31 k) x
+  (let half : ℕ = 2 ^ (8 * k + 7) in let low : ℕ = x % (2 * half) in cond (leb half low) (low + (W - 2 * half)) low)
+
+unfoldable pub binary : ℕ → ℕ → ℕ → ℕ
+binary o a b =
+  cond (leb o 11)
+    (cond (eqb o 1) ((a + b) % W) (cond (eqb o 2) (a * b % W) (cond (eqb o 3) ((a + W - b) % W) (cond (eqb o 4) (a / b)
+    (cond (eqb o 5) (signed (differ (below a) (below b)) (size_of a / size_of b)) (cond (eqb o 6) (over b a)
+    (cond (eqb o 7) (signed (below a) (over (size_of b) (size_of a))) (cond (eqb o 10) (power 256 a b) (extend a b)))))))))
+  (cond (leb o 22)
+    (cond (eqb o 16) (bit (ltb a b)) (cond (eqb o 17) (bit (ltb b a)) (cond (eqb o 18) (bit (ltb ((a + 2 ^ 255) % W) ((b + 2 ^ 255) % W)))
+    (cond (eqb o 19) (bit (ltb ((b + 2 ^ 255) % W) ((a + 2 ^ 255) % W))) (cond (eqb o 20) (bit (eqb a b)) (bit_and a b))))))
+    (cond (eqb o 23) (bit_or a b) (cond (eqb o 24) (bit_xor a b) (cond (eqb o 26) (cond (ltb a 32) (b / 256 ^ (31 - a) % 256) 0)
+    (cond (eqb o 27) (cond (ltb a 256) (b * 2 ^ a % W) 0) (cond (eqb o 28) (cond (ltb a 256) (b / 2 ^ a) 0)
+      (cond (ltb a 256) (cond (below b) (W - 1 - (W - 1 - b) / 2 ^ a) (b / 2 ^ a)) (cond (below b) (W - 1) 0))))))))
+
+unfoldable pub unary : ℕ → ℕ → ℕ
+unary o a = cond (eqb o 21) (bit (eqb a 0)) (cond (eqb o 25) (W - 1 - a) (cond (eqb a 0) 256 (255 - log2 a)))
+
+-- `kind` is the instruction, such as 241 for CALL. `input` is that many bytes as one number.
+pub record Request : Type 0 where
+  pub kind : ℕ
+  pub gas : ℕ
+  pub target : ℕ
+  pub value : ℕ
+  pub size : ℕ
+  pub input : ℕ
+  pub salt : ℕ
+
+pub record Log : Type 0 where
+  pub topics : List ℕ
+  pub size : ℕ
+  pub bytes : ℕ
+
+-- What a call can change for good. `Rest` is all that isn't this contract's.
+pub record Chain (Rest : Type 0) : Type 0 where
+  pub storage : ℕ → ℕ
+  pub transient : ℕ → ℕ
+  pub logs : List Log
+  pub rest : Rest
+
+-- `result` is the word that the instruction gives: 1 or 0 for a call, an address or 0 for a new contract.
+pub record Answer (Rest : Type 0) : Type 0 where
+  pub result : ℕ
+  pub size : ℕ
+  pub bytes : Bytes
+  pub chain : Chain Rest
+
+-- `hash` takes a number of bytes, and these as one number. `asks` is for instructions that only
+-- look at the block or at other accounts, and `clock` counts the calls and the GASes before, as GAS gives less each
+-- time. MSIZE is such a one too: how far this contract got in memory isn't counted, so it may be any word.
+pub record Outside (Rest : Type 0) : Type 0 where
+  pub hash : ℕ → ℕ → ℕ
+  pub calls : Request → Chain Rest → Answer Rest
+  pub asks : ℕ → ℕ → ℕ → Rest → ℕ
+
+pub record Call : Type 0 where
+  pub size : ℕ
+  pub input : Bytes
+  pub caller : ℕ
+  pub value : ℕ
+  pub self : ℕ
+  pub code_size : ℕ
+  pub code : Bytes
+  -- Whether it may only read.
+  pub reads : Bool
+
+pub record World (Rest : Type 0) : Type 0 where
+  pub memory : Bytes
+  pub reply_size : ℕ
+  pub reply : Bytes
+  pub clock : ℕ
+  pub chain : Chain Rest
+
+pub data Ending (Rest : Type 0) : Type 0 where
+  gives_back : ℕ → ℕ → Chain Rest → Ending Rest
+  -- All that the call changed is undone.
+  reverts : ℕ → ℕ → Ending Rest
+
+-- Several words as one number, to give them to a function of one.
+abbrev pub packed : List ℕ → ℕ
+packed [] = 0
+packed (x ∷ xs) = x + W * packed xs
+
+abbrev pub arg : ℕ → List ℕ → ℕ
+arg i [] = 0
+arg zero (x ∷ xs) = x
+arg (suc i) (x ∷ xs) = arg i xs
+
+-- A log's topics come after where its data is and how long.
+abbrev pub topics : ℕ → List ℕ → List ℕ
+topics zero _ = []
+topics (suc n) (a ∷ s ∷ t ∷ ts) = t ∷ topics n (a ∷ s ∷ ts)
+topics (suc n) _ = []
+
+-- The code of another account, a byte at a time.
+abbrev pub code_of : {Rest : Type 0} → Outside Rest → ℕ → ℕ → Rest → Bytes
+code_of O a clock r i = O.asks 60 (a + W * i) clock r % 256
+
+mod _ {Rest : Type 0} (O : Outside Rest) (C : Call) where
+  abbrev pub request : ℕ → List ℕ → World Rest → Request
+  request o (g ∷ to ∷ x ∷ a ∷ n ∷ b ∷ k ∷ []) w =
+    record { kind = o; gas = g; target = to % 2 ^ 160; value = x; size = n; input = fetch n w.memory a; salt = 0 }
+  request o (g ∷ to ∷ a ∷ n ∷ b ∷ k ∷ []) w =
+    record { kind = o; gas = g; target = to % 2 ^ 160; value = 0; size = n; input = fetch n w.memory a; salt = 0 }
+  request o (x ∷ a ∷ n ∷ s ∷ []) w =
+    record { kind = o; gas = 0; target = 0; value = x; size = n; input = fetch n w.memory a; salt = s }
+  request o (to ∷ []) w = record { kind = o; gas = 0; target = to % 2 ^ 160; value = 0; size = 0; input = 0; salt = 0 }
+  request o (x ∷ a ∷ n ∷ []) w =
+    record { kind = o; gas = 0; target = 0; value = x; size = n; input = fetch n w.memory a; salt = 0 }
+  request o _ w = record { kind = o; gas = 0; target = 0; value = 0; size = 0; input = 0; salt = 0 }
+
+  -- Where a call puts what comes back, and how much of it at most.
+  abbrev pub room_for : List ℕ → ℕ × ℕ
+  room_for (g ∷ to ∷ x ∷ a ∷ n ∷ b ∷ k ∷ []) = (b, k)
+  room_for (g ∷ to ∷ a ∷ n ∷ b ∷ k ∷ []) = (b, k)
+  room_for _ = (0, 0)
+
+  abbrev pub answered : World Rest → ℕ × ℕ → Answer Rest → World Rest
+  answered w r a = record w {
+    memory = copy (cond (leb r.1 a.size) r.1 a.size) w.memory r.0 a.bytes 0;
+    reply_size = a.size; reply = a.bytes; clock = suc w.clock; chain = a.chain }
+
+  abbrev pub gives_of : ℕ → List ℕ → World Rest → ℕ
+  gives_of o xs w =
+    cond (leb 240 o) ((O.calls (request o xs w) w.chain).result)
+    (cond (leb o 32)
+      (cond (eqb o 32) (O.hash (arg 1 xs) (fetch (arg 1 xs) w.memory (arg 0 xs)))
+      (cond (eqb o 8) (over (arg 2 xs) (arg 0 xs + arg 1 xs)) (cond (eqb o 9) (over (arg 2 xs) (arg 0 xs * arg 1 xs))
+      (cond (eqb o 21 || (eqb o 25 || eqb o 30)) (unary o (arg 0 xs)) (binary o (arg 0 xs) (arg 1 xs))))))
+    (cond (eqb o 81) (fetch 32 w.memory (arg 0 xs)) (cond (eqb o 84) (w.chain.storage (arg 0 xs)) (cond (eqb o 92) (w.chain.transient (arg 0 xs))
+    (cond (eqb o 48) C.self (cond (eqb o 51) C.caller (cond (eqb o 52) C.value
+    (cond (eqb o 53) (fetch 32 C.input (arg 0 xs)) (cond (eqb o 54) C.size (cond (eqb o 56) C.code_size (cond (eqb o 61) w.reply_size
+      (O.asks o (arg 0 xs) w.clock w.chain.rest))))))))))))
+
+  abbrev pub leaves_of : ℕ → List ℕ → World Rest → World Rest
+  leaves_of o xs w =
+    let on : (Chain Rest → Chain Rest) → World Rest = λ f. record w { chain = f w.chain } in
+    let mem : Bytes → World Rest = λ m. record w { memory = m } in
+    cond (leb 240 o) (answered w (room_for xs) (O.calls (request o xs w) w.chain))
+    (cond (leb 160 o) (on (λ c. record c { logs =
+        record { topics = topics (o - 160) xs; size = arg 1 xs; bytes = fetch (arg 1 xs) w.memory (arg 0 xs) } ∷ c.logs }))
+    (cond (eqb o 82) (mem (store 32 w.memory (arg 0 xs) (arg 1 xs))) (cond (eqb o 83) (mem (store 1 w.memory (arg 0 xs) (arg 1 xs % 256)))
+    (cond (eqb o 85) (on (λ c. record c { storage = write c.storage (arg 0 xs) (arg 1 xs) }))
+    (cond (eqb o 93) (on (λ c. record c { transient = write c.transient (arg 0 xs) (arg 1 xs) }))
+    (cond (eqb o 94) (mem (copy (arg 2 xs) w.memory (arg 0 xs) w.memory (arg 1 xs)))
+    (cond (eqb o 55) (mem (copy (arg 2 xs) w.memory (arg 0 xs) C.input (arg 1 xs)))
+    (cond (eqb o 57) (mem (copy (arg 2 xs) w.memory (arg 0 xs) C.code (arg 1 xs)))
+    (cond (eqb o 62) (mem (copy (arg 2 xs) w.memory (arg 0 xs) w.reply (arg 1 xs)))
+    (cond (eqb o 60) (mem (copy (arg 3 xs) w.memory (arg 1 xs) (code_of O (arg 0 xs) w.clock w.chain.rest) (arg 2 xs)))
+    (cond (eqb o 90 || eqb o 89) (record w { clock = suc w.clock }) w)))))))))))
+
+  -- What undoes all, as if all gas were used up: reading more of a reply than there is, any change in a call that may only
+  -- read, and writing a word so far off in memory, or copying so much of the input or of memory, that no gas pays for it.
+  abbrev pub allows_of : ℕ → List ℕ → World Rest → Bool
+  allows_of o xs w =
+    cond (eqb o 62) (leb (arg 1 xs + arg 2 xs) w.reply_size)
+    (cond (eqb o 82) (ltb (arg 0 xs) FAR) (cond (eqb o 55 || eqb o 94) (ltb (arg 2 xs) FAR)
+    (cond C.reads (not (eqb o 85 || (eqb o 93 || ((leb 160 o && leb o 164) || (eqb o 240 || (eqb o 245 || (eqb o 255 || (eqb o 241 && ltb 0 (arg 2 xs))))))))) true)))
+
+  -- SELFDESTRUCT sends all that the contract has to another account, so it is like a call after which this one ends. That
+  -- the contract itself is gone after the transaction, if it was made in the same one, isn't in here.
+  abbrev pub ends_of : ℕ → List ℕ → World Rest → Ending Rest
+  ends_of o xs w = cond (eqb o 254) (reverts 0 0) (cond (eqb o 253) (reverts (arg 1 xs) (fetch (arg 1 xs) w.memory (arg 0 xs)))
+    (cond (eqb o 243) (gives_back (arg 1 xs) (fetch (arg 1 xs) w.memory (arg 0 xs)) w.chain)
+    (cond (eqb o 255) (gives_back 0 0 ((O.calls (request o xs w) w.chain).chain)) (gives_back 0 0 w.chain))))
+
+  abbrev pub evm : Instructions (World Rest) (Ending Rest)
+  evm = record { shape = shape_of; allows = allows_of; breaks = reverts 0 0; gives = gives_of; leaves = leaves_of; ends = ends_of }
+
+  abbrev pub begun : Chain Rest → World Rest
+  begun c = record { memory = blank; reply_size = 0; reply = blank; clock = 0; chain = c }

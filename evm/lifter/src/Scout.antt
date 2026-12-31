@@ -1,0 +1,106 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- What becomes of a leg of `Legs.antt`, in few words, for the program that looks for posts. No proof uses this.
+from Prim.Native.Nat use ℕ, suc, zero, ◌-◌, ◌%◌
+from lifter.Blame use from_block, here
+from lifter.Legs use BIG, Kept, Post, alike, carry, halting, read_at, settled, starting, words_from
+from lifter.Paces use same_base
+from lifter.Places use Facts, Place, numbered, place_of
+from lifter.Program use Table
+from lifter.Terms use Data, Exp, atom, duo, got, input, num, part, reply, uno
+from lifter.Walk use Blocks, Sym, Tree, asking, back, clouding, fails, fresh, gives, lost, noting, split, staging, undone, word_at, working
+from lifter.World use W
+from native.Bool use eqb, leb
+from std.Bool use Bool, cond, false, true
+from std.List use List, [], ◌∷◌
+from std.Option use Option, none, some
+
+-- How a way through a leg ends: the call ends, or nothing is known from an instruction on, which was given these words, or it
+-- is at a post, with this on the stack, with these of the claims, and with these words in memory where it was asked for them.
+pub data Found : Type 0 where
+  over : Found
+  stuck : ℕ → List Exp → Found
+  left : ℕ → List (Option Exp) → List Bool → List (Option Exp) → Found
+
+abbrev value : Exp → Option ℕ
+value x = elim (numbered x) [ none ↦ none | some p ↦ some (p.0 % W) ]
+
+-- A word as another one, such as free memory's begin, and a number, if it is that.
+abbrev beyond : Exp → Option Place → Option Place → Option Exp
+beyond y (some p) (some q) = elim (same_base p.base q.base) [ none ↦ none
+  | some _ ↦ cond (eqb p.off q.off) (some y) (cond (leb q.off p.off) (some (duo 1 (num (p.off - q.off)) y)) none) ]
+beyond _ _ _ = none
+abbrev said_as : Facts → Option Exp → Exp → Option Exp
+said_as f free x = elim (value x) [ some v ↦ some (num v) | none ↦ elim free [ none ↦ none | some y ↦ beyond (reply 0 64) (place_of f x) (place_of f y) ] ]
+abbrev all_as : Facts → Option Exp → List Exp → List (Option Exp)
+all_as f free [] = []
+all_as f free (x ∷ xs) = said_as f free x ∷ all_as f free xs
+
+-- Which word of the stack this is.
+abbrev on_stack : Facts → ℕ → List Exp → Exp → Option Exp
+on_stack f i [] x = none
+on_stack f i (y ∷ ys) x = cond (alike f y x) (some (got i)) (on_stack f (suc i) ys x)
+-- The same, or how far it is behind one, as where a list begins that was made together with a record.
+abbrev by_stack : Facts → ℕ → List Exp → Exp → Option Exp
+by_stack f i [] x = none
+by_stack f i (y ∷ ys) x = elim (beyond (got i) (place_of f x) (place_of f y)) [ some e ↦ some e | none ↦ by_stack f (suc i) ys x ]
+-- Whether a word is made of nothing but what came with the call, so that it is the same in every leg.
+abbrev of_call : Exp → Bool
+of_call (num n) = true
+of_call (atom i) = true
+of_call (input a) = of_call a
+of_call (uno o a) = of_call a
+of_call (duo o a b) = cond (of_call a) (of_call b) false
+of_call _ = false
+abbrev in_memory : List Kept → Option Exp → List Exp → Sym → List (Option Exp)
+in_memory [] free xs s = []
+in_memory (k ∷ ks) free xs s =
+  elim (carry s.facts xs s.mem k.base) [ none ↦ none | some b ↦ elim (read_at s.facts s.mem k.size b k.off) [ none ↦ none
+    | some x ↦ elim (said_as s.facts free x) [ some y ↦ some y | none ↦ cond (of_call x) (some x) (elim (on_stack s.facts 2 xs x) [ some y ↦ some y | none ↦ by_stack s.facts 2 xs x ]) ] ] ] ∷ in_memory ks free xs s
+-- Only where memory is asked about do words say where they are from its free part on.
+abbrev free_of : List Kept → Sym → Option Exp
+free_of [] s = none
+free_of (k ∷ ks) s = word_at s.facts [] 64 s.mem
+
+abbrev hold : Facts → List Exp → Sym → List Bool
+hold [] xs s = []
+hold (c ∷ cs) xs s = elim (carry s.facts xs s.mem c.0) [ none ↦ false | some x ↦ settled s.facts x c.1 ] ∷ hold cs xs s
+
+abbrev arrival : Facts → List Kept → List Exp → Sym → Found
+arrival cs ks [] s = stuck 0 []
+arrival cs ks (x ∷ xs) s = elim (value x) [ none ↦ stuck 0 (x ∷ [])
+  | some l ↦ left l (all_as s.facts (free_of ks s) xs) (hold cs xs s) (in_memory ks (free_of ks s) xs s) ]
+
+abbrev given : Data → List Exp
+given (part n x d) = x ∷ given d
+given _ = []
+
+abbrev ending : Data → Found
+ending (part zero x d) = elim (value x) [ none ↦ over | some pc ↦ stuck pc (given d) ]
+ending _ = over
+
+abbrev pub report : Facts → List Kept → Tree → List Found → List Found
+report cs ks (split e a b) fs = report cs ks a (report cs ks b fs)
+report cs ks (asking i q c t) fs = report cs ks t fs
+report cs ks (noting i m S a n t) fs = report cs ks t fs
+report cs ks (clouding i d t) fs = report cs ks t fs
+report cs ks (working i k xs t) fs = report cs ks t fs
+report cs ks (staging i k xs s l g zs t) fs = report cs ks t fs
+report cs ks (back xs s) fs = arrival cs ks xs s ∷ fs
+report cs ks (undone d) fs = ending d ∷ fs
+report cs ks (gives d c) fs = over ∷ fs
+report cs ks lost fs = stuck 0 [] ∷ fs
+report cs ks fails fs = over ∷ fs
+
+abbrev pub scout : (ℕ → Bool) → Table → ℕ → Blocks
+scout S T zero l xs s = here l []
+scout S T (suc n) l xs s = from_block BIG (T l) (halting S (scout S T n)) l xs s
+
+abbrev among : List ℕ → ℕ → Bool
+among [] l = false
+among (n ∷ ns) l = cond (native.Bool.eqb l n) true (among ns l)
+
+-- The first leg of calls of which this is known, and the one from a post.
+abbrev pub scout_first : List ℕ → Table → ℕ → Facts → List Kept → Facts → List Found
+scout_first ls T n cs ks f = report cs ks (scout (among ls) T n 0 [] (fresh f)) []
+abbrev pub scout_from : List ℕ → Table → ℕ → Facts → List Kept → Post → List Found
+scout_from ls T n cs ks q = report cs ks (scout (among ls) T n q.label (words_from 2 q.stack) (starting q)) []

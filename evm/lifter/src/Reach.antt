@@ -1,0 +1,461 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- Bytecode, followed for so many blocks, until it ends or comes to one of some places.
+--
+-- With this a stretch of a run can be looked at by itself, from where a function begins to where it returns to. What is
+-- proved of the stretch then holds inside each run that has it.
+from Prim.Native.Nat use ℕ, suc, zero, ◌+◌, ◌<◌, ◌≤◌
+from lifter.Flow use act, pace, wants
+from lifter.Machine use Code, Instructions, Shape, State, at, ended, failed, fit, land, lands, len, nth, perform, pushes, put, run, silent, step, take, unknown, valued
+from lifter.Program use Block, Instr, Result, Table, dest, dup, halted, jump, jumpi, nothing, op, pop, push, returned, swap, counter
+from lifter.Sound use Closed, Holds, Right
+from native.Bool use eqb, leb, leb-eq-true_iff, ltb, ltb-eq-false_iff, ltb-eq-true_iff
+from std.Bool use Bool, cond, false, true
+from std.List use List, [], ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- Whether a place has a block that does something.
+abbrev pub filled : Option Block → Bool
+filled none = false
+filled (some b) = elim b.code [ [] ↦ false | ◌∷◌ i is ↦ true ]
+
+mod _ {V O : Type 0} (I : Instructions V O) where
+  abbrev Fate : Type 0
+  Fate = Result V O
+  abbrev Goes : Type 0
+  Goes = ℕ → List ℕ → V → Fate
+
+  -- What is true of some ways to go on, wherever they start, is true of them after these instructions too.
+  mod _ {J : Type 0} (P : (J → Fate) → Type 0) (none-so : P (λ _. nothing)) (ends-so : (o : O) → P (λ _. halted o)) where
+    test-so : (t : Bool) → (A : J → Fate) → P A → P (λ j. cond t (A j) nothing)
+    test-so true A h = h
+    test-so false A h = none-so
+
+    may-so : (t : Bool) → (A : J → Fate) → P A → P (λ j. cond t (A j) (halted I.breaks))
+    may-so true A h = h
+    may-so false A h = ends-so I.breaks
+
+    fork-so : (t : Bool) → (A B : J → Fate) → P A → P B → P (λ j. cond t (A j) (B j))
+    fork-so true A B h k = h
+    fork-so false A B h k = k
+
+    find-so : {A : Type 0} → (q : Option A) → (F : J → A → Fate) → ((x : A) → P (λ j. F j x)) → P (λ j. elim q [ none ↦ nothing | some x ↦ F j x ])
+    find-so none F h = none-so
+    find-so (some x) F h = h x
+
+    act-so : (z : Shape) → (o : ℕ) → (p : Option (List ℕ × List ℕ)) → (v : V) → (K : J → List ℕ → V → Fate) → ((st : List ℕ) → (v : V) → P (λ j. K j st v)) → P (λ j. act I z o p v (K j))
+    act-so unknown o none v K h = none-so
+    act-so unknown o (some p) v K h = none-so
+    act-so (valued n) o none v K h = none-so
+    act-so (silent n) o none v K h = none-so
+    act-so (Shape.final n) o none v K h = none-so
+    act-so (valued n) o (some p) v K h = may-so (I.allows o p.0 v) _ (test-so (ltb (len p.1) 1024) _ (h (I.gives o p.0 v ∷ p.1) (I.leaves o p.0 v)))
+    act-so (silent n) o (some p) v K h = may-so (I.allows o p.0 v) _ (h p.1 (I.leaves o p.0 v))
+    act-so (Shape.final n) o (some p) v K h = may-so (I.allows o p.0 v) _ (ends-so (I.ends o p.0 v))
+
+    pub pace-so : (E : J → Goes) → ((l : ℕ) → (st : List ℕ) → (v : V) → P (λ j. E j l st v)) → (is : List Instr) → (pc : ℕ) → (st : List ℕ) → (v : V) → P (λ j. pace I (E j) is pc st v)
+    pace-so E h [] pc st v = h pc st v
+    pace-so E h (push n x ∷ is) pc st v = test-so (ltb (len st) 1024) _ (pace-so E h is (pc + suc n) (x ∷ st) v)
+    pace-so E h (dup i ∷ is) pc st v = test-so (ltb (len st) 1024) _ (find-so (nth i st) (λ j x. pace I (E j) is (pc + 1) (x ∷ st) v) (λ x. pace-so E h is (pc + 1) (x ∷ st) v))
+    pace-so E h (swap i ∷ is) pc [] v = none-so
+    pace-so E h (swap i ∷ is) pc (x ∷ st) v = find-so (nth i st) (λ j y. pace I (E j) is (pc + 1) (y ∷ put i x st) v) (λ y. pace-so E h is (pc + 1) (y ∷ put i x st) v)
+    pace-so E h (pop ∷ is) pc [] v = none-so
+    pace-so E h (pop ∷ is) pc (x ∷ st) v = pace-so E h is (pc + 1) st v
+    pace-so E h (dest ∷ is) pc st v = pace-so E h is (pc + 1) st v
+    pace-so E h (counter ∷ is) pc st v = test-so (ltb (len st) 1024) _ (pace-so E h is (pc + 1) (pc ∷ st) v)
+    pace-so E h (jump ∷ is) pc [] v = none-so
+    pace-so E h (jump ∷ is) pc (x ∷ st) v = test-so (ltb 2 x) _ (h x st v)
+    pace-so E h (jumpi ∷ is) pc [] v = none-so
+    pace-so E h (jumpi ∷ is) pc (x ∷ []) v = none-so
+    pace-so E h (jumpi ∷ is) pc (x ∷ y ∷ st) v = fork-so (eqb y 0) _ _ (pace-so E h is (pc + 1) st v) (test-so (ltb 2 x) _ (h x st v))
+    pace-so E h (op o ∷ is) pc st v = act-so (I.shape o) o (take (wants I (I.shape o)) st) v (λ j st v. pace I (E j) is (pc + 1) st v) (λ st v. pace-so E h is (pc + 1) st v)
+
+  -- One block. Where the table has none, the run is left alone, and the place where it is comes on top of the stack.
+  abbrev pub through : Option Block → Goes → Goes
+  through none E l st v = returned (l ∷ st) v
+  through (some b) E l st v = elim b.code [ [] ↦ returned (l ∷ st) v | ◌∷◌ i is ↦ pace I E (i ∷ is) l st v ]
+
+  -- The same where it is to stop.
+  abbrev pub go_on : (ℕ → Bool) → Goes → Goes
+  go_on S E l st v = cond (S l) (returned (l ∷ st) v) (E l st v)
+
+  -- So many blocks at most. It doesn't stop where it starts.
+  abbrev pub reach : (ℕ → Bool) → Table → ℕ → Goes
+  reach S T zero l st v = nothing
+  reach S T (suc n) l st v = through (T l) (go_on S (reach S T n)) l st v
+
+  mod _ {J : Type 0} (P : (J → Fate) → Type 0) (none-so : P (λ _. nothing)) (ends-so : (o : O) → P (λ _. halted o)) (left-so : (st : List ℕ) → (v : V) → P (λ _. returned st v)) where
+    pub through-so : (b : Option Block) → (E : J → Goes) → ((l : ℕ) → (st : List ℕ) → (v : V) → P (λ j. E j l st v)) → (l : ℕ) → (st : List ℕ) → (v : V) → P (λ j. through b (E j) l st v)
+    through-so none E h l st v = left-so (l ∷ st) v
+    through-so (some b) E h l st v = go b.code
+      where
+        go : (is : List Instr) → P (λ j. elim is [ [] ↦ returned (l ∷ st) v | ◌∷◌ i is ↦ pace I (E j) (i ∷ is) l st v ])
+        go [] = left-so (l ∷ st) v
+        go (i ∷ is) = pace-so P none-so ends-so E h (i ∷ is) l st v
+
+  mod _ (T : Table) where
+    abbrev Lasts : (Bool → Fate) → Type 0
+    Lasts A = (A false ≡ nothing) ⊎ (A false ≡ A true)
+
+    -- With more blocks it comes to the same end.
+    pub reach-more : (S : ℕ → Bool) → (n m : ℕ) → n ≤ m → (l : ℕ) → (st : List ℕ) → (v : V) → (reach S T n l st v ≡ nothing) ⊎ (reach S T n l st v ≡ reach S T m l st v)
+    reach-more S zero m h l st v = inl refl
+    reach-more S (suc n) zero h l st v = absurd (omega h)
+    reach-more S (suc n) (suc m) h l st v = through-so Lasts (inl refl) (λ _. inr refl) (λ _ _. inr refl) (T l) E (at_each (reach-more S n m (omega h))) l st v
+      where
+        E : Bool → Goes
+        E true = go_on S (reach S T m)
+        E false = go_on S (reach S T n)
+        at_each : ((l : ℕ) → (st : List ℕ) → (v : V) → (reach S T n l st v ≡ nothing) ⊎ (reach S T n l st v ≡ reach S T m l st v)) → (l : ℕ) → (st : List ℕ) → (v : V) → Lasts (λ j. E j l st v)
+        at_each ih l st v = go (S l) (ih l st v)
+          where
+            go : (t : Bool) → {a b : Fate} → (a ≡ nothing) ⊎ (a ≡ b) → (cond t (returned (l ∷ st) v) a ≡ nothing) ⊎ (cond t (returned (l ∷ st) v) a ≡ cond t (returned (l ∷ st) v) b)
+            go true h = inr refl
+            go false h = h
+
+    -- A run that stops nowhere is only left where there is nothing to run.
+    pub stuck-is : (n l : ℕ) → (st : List ℕ) → (v : V) → (a : ℕ) → (st' : List ℕ) → (v' : V) → reach (λ _. false) T n l st v ≡ returned (a ∷ st') v' → filled (T a) ≡ false
+    stuck-is n l st v a st' v' h = all n l st v h
+      where
+        P : (Unit {0} → Fate) → Type 0
+        P A = A tt ≡ returned (a ∷ st') v' → filled (T a) ≡ false
+        same_place : {x y : List ℕ} → {b c : ℕ} → {v w : V} → ◌≡◌ {A = Fate} (returned (b ∷ x) v) (returned (c ∷ y) w) → b ≡ c
+        same_place h = grind_qf h
+        all : (n l : ℕ) → (st : List ℕ) → (v : V) → reach (λ _. false) T n l st v ≡ returned (a ∷ st') v' → filled (T a) ≡ false
+        all zero l st v h = absurd (grind_qf h)
+        all (suc n) l st v h = go (all n) (T l) refl h
+          where
+            E : Goes
+            E = reach (λ _. false) T n
+            here : filled (T l) ≡ false → ◌≡◌ {A = Fate} (returned (l ∷ st) v) (returned (a ∷ st') v') → filled (T a) ≡ false
+            here k h = subst (λ (l : ℕ). filled (T l) ≡ false) (same_place h) k
+            go : ((l : ℕ) → (st : List ℕ) → (v : V) → E l st v ≡ returned (a ∷ st') v' → filled (T a) ≡ false) → (b : Option Block) → T l ≡ b →
+              through b E l st v ≡ returned (a ∷ st') v' → filled (T a) ≡ false
+            go ih none q h = here (ap filled q) h
+            go ih (some b) q h = code b.code refl h
+              where
+                code : (is : List Instr) → b.code ≡ is → elim is [ [] ↦ returned (l ∷ st) v | ◌∷◌ i is ↦ pace I E (i ∷ is) l st v ] ≡ returned (a ∷ st') v' → filled (T a) ≡ false
+                code [] c h = here (ap filled q ∙ ap (λ (z : List Instr). elim z [ [] ↦ false | ◌∷◌ i is ↦ true ]) c) h
+                code (i ∷ is) c h = pace-so P (λ h. absurd (grind_qf h)) (λ o h. absurd (grind_qf h)) (λ _. E) ih (i ∷ is) l st v h
+
+    -- Where the second run stops and the first one doesn't: from there on the first one goes on to its end.
+    pub record Halfway (S : ℕ → Bool) (n : ℕ) (x y : Fate) : Type 0 where
+      pub place : ℕ
+      pub words : List ℕ
+      pub world : V
+      pub blocks : ℕ
+      pub fewer : blocks < n
+      pub stops : y ≡ returned (place ∷ words) world
+      pub goes : go_on S (reach S T blocks) place words world ≡ x
+
+    abbrev Splits : (ℕ → Bool) → ℕ → (Bool → Fate) → Type 0
+    Splits S n A = (A false ≡ nothing) ⊎ ((A true ≡ A false) ⊎ Halfway S n (A false) (A true))
+
+    -- A run that stops at more places is the first part of the one that doesn't.
+    pub reach-split : (S S' : ℕ → Bool) → ((l : ℕ) → S l ≡ true → S' l ≡ true) → (n l : ℕ) → (st : List ℕ) → (v : V) →
+      (reach S T n l st v ≡ nothing) ⊎ ((reach S' T n l st v ≡ reach S T n l st v) ⊎ Halfway S n (reach S T n l st v) (reach S' T n l st v))
+    reach-split S S' more zero l st v = inl refl
+    reach-split S S' more (suc n) l st v = through-so (Splits S (suc n)) (inl refl) (λ _. inr (inl refl)) (λ _ _. inr (inl refl)) (T l) E (at_each (reach-split S S' more n)) l st v
+      where
+        E : Bool → Goes
+        E true = go_on S' (reach S' T n)
+        E false = go_on S (reach S T n)
+        at_each : ((l : ℕ) → (st : List ℕ) → (v : V) → (reach S T n l st v ≡ nothing) ⊎ ((reach S' T n l st v ≡ reach S T n l st v) ⊎ Halfway S n (reach S T n l st v) (reach S' T n l st v))) →
+          (l : ℕ) → (st : List ℕ) → (v : V) → Splits S (suc n) (λ j. E j l st v)
+        at_each ih l st v = go (S l) refl (S' l) refl (ih l st v)
+          where
+            X : Fate
+            X = reach S T n l st v
+            Y : Fate
+            Y = reach S' T n l st v
+            R : Fate
+            R = returned (l ∷ st) v
+            later : (X ≡ nothing) ⊎ ((Y ≡ X) ⊎ Halfway S n X Y) → (X ≡ nothing) ⊎ ((Y ≡ X) ⊎ Halfway S (suc n) X Y)
+            later (inl h) = inl h
+            later (inr (inl h)) = inr (inl h)
+            later (inr (inr h)) = inr (inr (record { place = h.place; words = h.words; world = h.world; blocks = h.blocks; fewer = omega (h.fewer); stops = h.stops; goes = h.goes }))
+            go : (t : Bool) → S l ≡ t → (u : Bool) → S' l ≡ u → (X ≡ nothing) ⊎ ((Y ≡ X) ⊎ Halfway S n X Y) → (cond t R X ≡ nothing) ⊎ ((cond u R Y ≡ cond t R X) ⊎ Halfway S (suc n) (cond t R X) (cond u R Y))
+            go true p true q ih = inr (inl refl)
+            go true p false q ih = absurd (differ (sym q ∙ more l p))
+              where
+                differ : false ≡ true → ⊥
+                differ h = grind_qf h
+            go false p true q ih = inr (inr (record { place = l; words = st; world = v; blocks = n; fewer = omega; stops = refl; goes = ap (λ t. cond t R X) p }))
+            go false p false q ih = later ih
+
+  -- Each run of the bytecode that ends is one of these. No jump may come to where the code begins, so one to there fails. Old
+  -- compilers write that when they give up.
+  mod _ (c : Code) (T : Table) (right : Right c T) (closed : Closed c) (o : O) where
+    abbrev pub Ends_so : Fate → Type 0
+    Ends_so r = (r ≡ halted o) ⊎ ((st : List ℕ) × ((v : V) × (r ≡ returned st v)))
+
+    failed-stays : (n : ℕ) → {A : Type 0} → run I c n failed ≡ ended o → A
+    failed-stays zero h = grind_qf h
+    failed-stays (suc n) h = failed-stays n h
+
+    ended-stays : (n : ℕ) → {x : O} → run I c n (ended x) ≡ ended o → x ≡ o
+    ended-stays zero h = grind_qf h
+    ended-stays (suc n) h = ended-stays n h
+
+    mod _ (E : Goes) (m : ℕ) (good : (n : ℕ) → n < m → (l : ℕ) → (st : List ℕ) → (v : V) → run I c n (at l st v) ≡ ended o → Ends_so (E l st v)) where
+      abbrev Rest : List Instr → Type 0
+      Rest is = (n : ℕ) → n < m → (pc : ℕ) → (st : List ℕ) → (v : V) → Holds c pc is → run I c n (at pc st v) ≡ ended o → Ends_so (pace I E is pc st v)
+
+      lands-at : (n : ℕ) → n < m → (x : ℕ) → (st : List ℕ) → (v : V) → run I c n (land c x st v) ≡ ended o → Ends_so (cond (ltb 2 x) (E x st v) nothing)
+      lands-at n l x st v h = go (lands c x) refl h
+        where
+          go : (t : Bool) → lands c x ≡ t → run I c n (cond t (at x st v) failed) ≡ ended o → Ends_so (cond (ltb 2 x) (E x st v) nothing)
+          go false q h = failed-stays n h
+          go true q h = pick (ltb 2 x) refl (good n l x st v h)
+            where
+              differ : false ≡ true → ⊥
+              differ h = grind_qf h
+              pick : (t : Bool) → ltb 2 x ≡ t → {r : Fate} → Ends_so r → Ends_so (cond t r nothing)
+              pick true e k = k
+              pick false e k = absurd (differ (sym (closed x (omega ((ltb-eq-false_iff 2 x).0 e))) ∙ q))
+
+      roomy : (n k : ℕ) → {s : State V O} → {r : Fate} → (run I c n s ≡ ended o → Ends_so r) → run I c n (cond (leb (suc k) 1024) s failed) ≡ ended o → Ends_so (cond (ltb k 1024) r nothing)
+      roomy n k {s} {r} f h = go (leb (suc k) 1024) refl (ltb k 1024) refl h
+        where
+          go : (t : Bool) → leb (suc k) 1024 ≡ t → (u : Bool) → ltb k 1024 ≡ u → run I c n (cond t s failed) ≡ ended o → Ends_so (cond u r nothing)
+          go true p true q h = f h
+          go true p false q h = absurd (omega ((leb-eq-true_iff _ _).0 p, (ltb-eq-false_iff _ _).0 q))
+          go false p u q h = failed-stays n h
+
+      one : (i : Instr) → (is : List Instr) → Rest is → (n : ℕ) → n ≤ m → (pc : ℕ) → (st : List ℕ) → (v : V) → Holds c pc (i ∷ is) → run I c n (at pc st v) ≡ ended o → Ends_so (pace I E (i ∷ is) pc st v)
+      one i is rest zero l pc st v h e = grind_qf e
+      one (push k x) is rest (suc n) l pc st v h e =
+        let e' : run I c n (perform I c (pushes k) pc st v) ≡ ended o = subst (λ K. run I c n (perform I c K pc st v) ≡ ended o) (h.0) e in
+        roomy n (len st) (λ q. rest n (omega l) (pc + suc k) (x ∷ st) v (h.2) q) (subst (λ y. run I c n (fit (pc + suc k) (y ∷ st) v) ≡ ended o) (h.1) e')
+      one (dup i) is rest (suc n) l pc st v h e = go (nth i st) (subst (λ K. run I c n (perform I c K pc st v) ≡ ended o) (h.0) e)
+        where
+          go : (q : Option ℕ) → run I c n (elim q [ none ↦ failed | some x ↦ fit (pc + 1) (x ∷ st) v ]) ≡ ended o →
+            Ends_so (cond (ltb (len st) 1024) (elim q [ none ↦ nothing | some x ↦ pace I E is (pc + 1) (x ∷ st) v ]) nothing)
+          go none e = failed-stays n e
+          go (some x) e = roomy n (len st) (λ q. rest n (omega l) (pc + 1) (x ∷ st) v (h.2) q) e
+      one (swap i) is rest (suc n) l pc [] v h e = failed-stays n (subst (λ K. run I c n (perform I c K pc [] v) ≡ ended o) (h.0) e)
+      one (swap i) is rest (suc n) l pc (x ∷ st) v h e = go (nth i st) (subst (λ K. run I c n (perform I c K pc (x ∷ st) v) ≡ ended o) (h.0) e)
+        where
+          go : (q : Option ℕ) → run I c n (elim q [ none ↦ failed | some y ↦ at (pc + 1) (y ∷ put i x st) v ]) ≡ ended o → Ends_so (elim q [ none ↦ nothing | some y ↦ pace I E is (pc + 1) (y ∷ put i x st) v ])
+          go none e = failed-stays n e
+          go (some y) e = rest n (omega l) (pc + 1) (y ∷ put i x st) v (h.2) e
+      one pop is rest (suc n) l pc [] v h e = failed-stays n (subst (λ K. run I c n (perform I c K pc [] v) ≡ ended o) (h.0) e)
+      one pop is rest (suc n) l pc (x ∷ st) v h e = rest n (omega l) (pc + 1) st v (h.2) (subst (λ K. run I c n (perform I c K pc (x ∷ st) v) ≡ ended o) (h.0) e)
+      one dest is rest (suc n) l pc st v h e = rest n (omega l) (pc + 1) st v (h.2) (subst (λ K. run I c n (perform I c K pc st v) ≡ ended o) (h.0) e)
+      one counter is rest (suc n) l pc st v h e =
+        roomy n (len st) (λ q. rest n (omega l) (pc + 1) (pc ∷ st) v (h.2) q) (subst (λ K. run I c n (perform I c K pc st v) ≡ ended o) (h.0) e)
+      one jump is rest (suc n) l pc [] v h e = failed-stays n (subst (λ K. run I c n (perform I c K pc [] v) ≡ ended o) (h.0) e)
+      one jump is rest (suc n) l pc (x ∷ st) v h e = lands-at n (omega l) x st v (subst (λ K. run I c n (perform I c K pc (x ∷ st) v) ≡ ended o) (h.0) e)
+      one jumpi is rest (suc n) l pc [] v h e = failed-stays n (subst (λ K. run I c n (perform I c K pc [] v) ≡ ended o) (h.0) e)
+      one jumpi is rest (suc n) l pc (x ∷ []) v h e = failed-stays n (subst (λ K. run I c n (perform I c K pc (x ∷ []) v) ≡ ended o) (h.0) e)
+      one jumpi is rest (suc n) l pc (x ∷ y ∷ st) v h e = go (eqb y 0) (subst (λ K. run I c n (perform I c K pc (x ∷ y ∷ st) v) ≡ ended o) (h.0) e)
+        where
+          go : (t : Bool) → run I c n (cond t (at (pc + 1) st v) (land c x st v)) ≡ ended o → Ends_so (cond t (pace I E is (pc + 1) st v) (cond (ltb 2 x) (E x st v) nothing))
+          go true e = rest n (omega l) (pc + 1) st v (h.2) e
+          go false e = lands-at n (omega l) x st v e
+      one (op k) is rest (suc n) l pc st v h e = go (I.shape k) (subst (λ K. run I c n (perform I c K pc st v) ≡ ended o) (h.0) e)
+        where
+          K' : List ℕ → V → Fate
+          K' st v = pace I E is (pc + 1) st v
+          allowed : (t : Bool) → {s : State V O} → {r : Fate} → (run I c n s ≡ ended o → Ends_so r) → run I c n (cond t s (ended I.breaks)) ≡ ended o → Ends_so (cond t r (halted I.breaks))
+          allowed true f e = f e
+          allowed false f e = inl (ap halted (ended-stays n e))
+          go : (z : Shape) → run I c n (lifter.Machine.act_on I c z k (pc + 1) st v) ≡ ended o → Ends_so (act I z k (take (wants I z) st) v K')
+          go unknown e = failed-stays n e
+          go (valued j) e = found (take j st) e
+            where
+              found : (p : Option (List ℕ × List ℕ)) → run I c n (elim p [ none ↦ failed | some p ↦ cond (I.allows k p.0 v) (fit (pc + 1) (I.gives k p.0 v ∷ p.1) (I.leaves k p.0 v)) (ended I.breaks) ]) ≡ ended o → Ends_so (act I (valued j) k p v K')
+              found none e = failed-stays n e
+              found (some p) e = allowed (I.allows k p.0 v) (roomy n (len p.1) (λ q. rest n (omega l) (pc + 1) (I.gives k p.0 v ∷ p.1) (I.leaves k p.0 v) (h.2) q)) e
+          go (silent j) e = found (take j st) e
+            where
+              found : (p : Option (List ℕ × List ℕ)) → run I c n (elim p [ none ↦ failed | some p ↦ cond (I.allows k p.0 v) (at (pc + 1) p.1 (I.leaves k p.0 v)) (ended I.breaks) ]) ≡ ended o → Ends_so (act I (silent j) k p v K')
+              found none e = failed-stays n e
+              found (some p) e = allowed (I.allows k p.0 v) (λ q. rest n (omega l) (pc + 1) p.1 (I.leaves k p.0 v) (h.2) q) e
+          go (Shape.final j) e = found (take j st) e
+            where
+              found : (p : Option (List ℕ × List ℕ)) → run I c n (elim p [ none ↦ failed | some p ↦ cond (I.allows k p.0 v) (ended (I.ends k p.0 v)) (ended I.breaks) ]) ≡ ended o → Ends_so (act I (Shape.final j) k p v K')
+              found none e = failed-stays n e
+              found (some p) e = allowed (I.allows k p.0 v) (λ q. inl (ap halted (ended-stays n q))) e
+
+      many : (is : List Instr) → (n : ℕ) → n < m → (pc : ℕ) → (st : List ℕ) → (v : V) → Holds c pc is → run I c n (at pc st v) ≡ ended o → Ends_so (pace I E is pc st v)
+      many [] n l pc st v h e = good n l pc st v e
+      many (i ∷ is) n l pc st v h e = one i is (many is) n (omega l) pc st v h e
+
+    abbrev Free : ℕ → Goes
+    Free n = reach (λ _. false) T n
+
+    one-more : (n m : ℕ) → ((j : ℕ) → j < m → (l : ℕ) → (st : List ℕ) → (v : V) → run I c j (at l st v) ≡ ended o → Ends_so (Free n l st v)) →
+      (l : ℕ) → (st : List ℕ) → (v : V) → run I c m (at l st v) ≡ ended o → Ends_so (Free (suc n) l st v)
+    one-more n m before l st v e = go (T l) refl
+      where
+        E : Goes
+        E = go_on (λ _. false) (Free n)
+        go : (b : Option Block) → T l ≡ b → Ends_so (through b E l st v)
+        go none q = inr (l ∷ st, (v, refl))
+        go (some b) q = code b.code ((right l b q).0)
+          where
+            code : (is : List Instr) → Holds c l is → Ends_so (elim is [ [] ↦ returned (l ∷ st) v | ◌∷◌ i is ↦ pace I E (i ∷ is) l st v ])
+            code [] h = inr (l ∷ st, (v, refl))
+            code (i ∷ is) h = one E m before i is (many E m before is) m omega l st v h e
+
+    -- With more blocks than the run has instructions.
+    pub reach-all : (n m : ℕ) → m ≤ n → (l : ℕ) → (st : List ℕ) → (v : V) → run I c m (at l st v) ≡ ended o → Ends_so (Free (suc n) l st v)
+    reach-all zero m k = one-more zero m (λ j u. absurd (omega (k, u)))
+    reach-all (suc n) m k = one-more (suc n) m (λ j u. reach-all n j (omega (k, u)))
+
+  -- A run goes on from where it got to.
+  pub run-add : (c : Code) → (n m : ℕ) → (s : State V O) → run I c (n + m) s ≡ run I c m (run I c n s)
+  run-add c zero m s = ap (λ k. run I c k s) {x = 0 + m} {y = m} omega
+  run-add c (suc n) m s = ap (λ k. run I c k s) {x = suc n + m} {y = suc (n + m)} omega ∙ run-add c n m (lifter.Machine.step I c s)
+
+  -- Where the blocks come to a place, the run comes there too: right there, or where a jump to it lands.
+  mod _ (c : Code) (T : Table) (right : Right c T) where
+    abbrev pub Comes : State V O → ℕ → List ℕ → V → Type 0
+    Comes s l st v = (j : ℕ) × ((run I c j s ≡ at l st v) ⊎ ((run I c j s ≡ land c l st v) × (2 < l)))
+
+    -- One step more before.
+    comes-step : (s : State V O) → (l : ℕ) → (st : List ℕ) → (v : V) → Comes (lifter.Machine.step I c s) l st v → Comes s l st v
+    comes-step s l st v (j, r) = (suc j, r)
+
+    -- Of a result that isn't nothing.
+    taken-true : (t : Bool) → {a : Fate} → {r : Fate} → cond t a nothing ≡ r → (nothing ≡ r → ⊥) → (t ≡ true) × (a ≡ r)
+    taken-true true h n = (refl, h)
+    taken-true false h n = absurd (n h)
+
+    returned-not : {st : List ℕ} → {v : V} → ◌≡◌ {A = Fate} nothing (returned st v) → ⊥
+    returned-not h = grind_qf h
+    halted-not : {o : O} → {st : List ℕ} → {v : V} → ◌≡◌ {A = Fate} (halted o) (returned st v) → ⊥
+    halted-not h = grind_qf h
+    returned-parts : {a b : ℕ} → {x y : List ℕ} → {v w : V} → ◌≡◌ {A = Fate} (returned (a ∷ x) v) (returned (b ∷ y) w) → (a ≡ b) × ((x ≡ y) × (v ≡ w))
+    returned-parts h = (grind_qf h, (grind_qf h, grind_qf h))
+
+    mod _ (l' : ℕ) (st' : List ℕ) (v' : V) where
+      abbrev R : Fate
+      R = returned (l' ∷ st') v'
+      abbrev Got : Goes → Type 0
+      Got E = (l : ℕ) → (st : List ℕ) → (v : V) → E l st v ≡ R → Comes (at l st v) l' st' v'
+      abbrev Lands : Goes → Type 0
+      Lands E = (l : ℕ) → (st : List ℕ) → (v : V) → 2 < l → E l st v ≡ R → Comes (land c l st v) l' st' v'
+
+      here : (l : ℕ) → (st : List ℕ) → (v : V) → returned (l ∷ st) v ≡ R → Comes (at l st v) l' st' v'
+      here l st v h = let u : _ = returned-parts h in (0, inl (λ i. at (u.0 i) (u.1.0 i) (u.1.1 i)))
+      here-land : (l : ℕ) → (st : List ℕ) → (v : V) → 2 < l → returned (l ∷ st) v ≡ R → Comes (land c l st v) l' st' v'
+      here-land l st v k h = let u : _ = returned-parts h in (0, inr ((λ i. land c (u.0 i) (u.1.0 i) (u.1.1 i)), subst (λ x. 2 < x) (u.0) k))
+
+      fits : (k : ℕ) → ltb k 1024 ≡ true → leb (suc k) 1024 ≡ true
+      fits k h = (leb-eq-true_iff (suc k) 1024).1 (omega ((ltb-eq-true_iff k 1024).0 h))
+
+      mod _ (E : Goes) (got : Got E) (lands' : Lands E) where
+        abbrev Rest_of : List Instr → Type 0
+        Rest_of is = (pc : ℕ) → (st : List ℕ) → (v : V) → Holds c pc is → pace I E is pc st v ≡ R → Comes (at pc st v) l' st' v'
+
+        -- One instruction: the run takes the same step.
+        one_on : (i : Instr) → (is : List Instr) → Rest_of is → (pc : ℕ) → (st : List ℕ) → (v : V) → Holds c pc (i ∷ is) → pace I E (i ∷ is) pc st v ≡ R → Comes (at pc st v) l' st' v'
+        one_on (push k x) is rest pc st v h e = let u : _ = taken-true _ e returned-not in
+          comes-step (at pc st v) l' st' v' (subst (λ K. Comes (perform I c K pc st v) l' st' v') (sym (h.0))
+            (subst (λ y. Comes (lifter.Machine.fit (pc + suc k) (y ∷ st) v) l' st' v') (sym (h.1))
+              (subst (λ t. Comes (cond t (at (pc + suc k) (x ∷ st) v) failed) l' st' v') (sym (fits (len st) (u.0))) (rest (pc + suc k) (x ∷ st) v (h.2) (u.1)))))
+        one_on (dup i) is rest pc st v h e = let u : _ = taken-true _ e returned-not in
+          comes-step (at pc st v) l' st' v' (subst (λ K. Comes (perform I c K pc st v) l' st' v') (sym (h.0)) (go (u.0) (nth i st) (u.1)))
+          where
+            go : ltb (len st) 1024 ≡ true → (q : Option ℕ) → elim q [ none ↦ nothing | some x ↦ pace I E is (pc + 1) (x ∷ st) v ] ≡ R → Comes (elim q [ none ↦ failed | some x ↦ lifter.Machine.fit (pc + 1) (x ∷ st) v ]) l' st' v'
+            go f none e = absurd (returned-not e)
+            go f (some x) e = subst (λ t. Comes (cond t (at (pc + 1) (x ∷ st) v) failed) l' st' v') (sym (fits (len st) f)) (rest (pc + 1) (x ∷ st) v (h.2) e)
+        one_on (swap i) is rest pc [] v h e = absurd (returned-not e)
+        one_on (swap i) is rest pc (x ∷ st) v h e =
+          comes-step (at pc (x ∷ st) v) l' st' v' (subst (λ K. Comes (perform I c K pc (x ∷ st) v) l' st' v') (sym (h.0)) (go (nth i st) e))
+          where
+            go : (q : Option ℕ) → elim q [ none ↦ nothing | some y ↦ pace I E is (pc + 1) (y ∷ put i x st) v ] ≡ R → Comes (elim q [ none ↦ failed | some y ↦ at (pc + 1) (y ∷ put i x st) v ]) l' st' v'
+            go none e = absurd (returned-not e)
+            go (some y) e = rest (pc + 1) (y ∷ put i x st) v (h.2) e
+        one_on pop is rest pc [] v h e = absurd (returned-not e)
+        one_on pop is rest pc (x ∷ st) v h e = comes-step (at pc (x ∷ st) v) l' st' v' (subst (λ K. Comes (perform I c K pc (x ∷ st) v) l' st' v') (sym (h.0)) (rest (pc + 1) st v (h.2) e))
+        one_on dest is rest pc st v h e = comes-step (at pc st v) l' st' v' (subst (λ K. Comes (perform I c K pc st v) l' st' v') (sym (h.0)) (rest (pc + 1) st v (h.2) e))
+        one_on counter is rest pc st v h e = let u : _ = taken-true _ e returned-not in
+          comes-step (at pc st v) l' st' v' (subst (λ K. Comes (perform I c K pc st v) l' st' v') (sym (h.0))
+            (subst (λ t. Comes (cond t (at (pc + 1) (pc ∷ st) v) failed) l' st' v') (sym (fits (len st) (u.0))) (rest (pc + 1) (pc ∷ st) v (h.2) (u.1))))
+        one_on jump is rest pc [] v h e = absurd (returned-not e)
+        one_on jump is rest pc (x ∷ st) v h e = let u : _ = taken-true _ e returned-not in
+          comes-step (at pc (x ∷ st) v) l' st' v' (subst (λ K. Comes (perform I c K pc (x ∷ st) v) l' st' v') (sym (h.0)) (lands' x st v ((ltb-eq-true_iff 2 x).0 (u.0)) (u.1)))
+        one_on jumpi is rest pc [] v h e = absurd (returned-not e)
+        one_on jumpi is rest pc (x ∷ []) v h e = absurd (returned-not e)
+        one_on jumpi is rest pc (x ∷ y ∷ st) v h e =
+          comes-step (at pc (x ∷ y ∷ st) v) l' st' v' (subst (λ K. Comes (perform I c K pc (x ∷ y ∷ st) v) l' st' v') (sym (h.0)) (go (eqb y 0) e))
+          where
+            go : (t : Bool) → cond t (pace I E is (pc + 1) st v) (cond (ltb 2 x) (E x st v) nothing) ≡ R → Comes (cond t (at (pc + 1) st v) (land c x st v)) l' st' v'
+            go true e = rest (pc + 1) st v (h.2) e
+            go false e = let u : _ = taken-true _ e returned-not in lands' x st v ((ltb-eq-true_iff 2 x).0 (u.0)) (u.1)
+        one_on (op k) is rest pc st v h e = comes-step (at pc st v) l' st' v' (subst (λ K. Comes (perform I c K pc st v) l' st' v') (sym (h.0)) (go (I.shape k) e))
+          where
+            K' : List ℕ → V → Fate
+            K' st v = pace I E is (pc + 1) st v
+            allowed : (t : Bool) → {a : Fate} → cond t a (halted I.breaks) ≡ R → (t ≡ true) × (a ≡ R)
+            allowed true h = (refl, h)
+            allowed false h = absurd (halted-not h)
+            go : (z : Shape) → act I z k (take (wants I z) st) v K' ≡ R → Comes (lifter.Machine.act_on I c z k (pc + 1) st v) l' st' v'
+            go unknown e = absurd (returned-not e)
+            go (valued j) e = found (take j st) e
+              where
+                found : (p : Option (List ℕ × List ℕ)) → act I (valued j) k p v K' ≡ R →
+                  Comes (elim p [ none ↦ failed | some p ↦ cond (I.allows k p.0 v) (lifter.Machine.fit (pc + 1) (I.gives k p.0 v ∷ p.1) (I.leaves k p.0 v)) (ended I.breaks) ]) l' st' v'
+                found none e = absurd (returned-not e)
+                found (some p) e = let a : _ = allowed (I.allows k p.0 v) e in let u : _ = taken-true _ (a.1) returned-not in
+                  subst (λ t. Comes (cond t (lifter.Machine.fit (pc + 1) (I.gives k p.0 v ∷ p.1) (I.leaves k p.0 v)) (ended I.breaks)) l' st' v') (sym (a.0))
+                    (subst (λ t. Comes (cond t (at (pc + 1) (I.gives k p.0 v ∷ p.1) (I.leaves k p.0 v)) failed) l' st' v') (sym (fits (len p.1) (u.0)))
+                      (rest (pc + 1) (I.gives k p.0 v ∷ p.1) (I.leaves k p.0 v) (h.2) (u.1)))
+            go (silent j) e = found (take j st) e
+              where
+                found : (p : Option (List ℕ × List ℕ)) → act I (silent j) k p v K' ≡ R →
+                  Comes (elim p [ none ↦ failed | some p ↦ cond (I.allows k p.0 v) (at (pc + 1) p.1 (I.leaves k p.0 v)) (ended I.breaks) ]) l' st' v'
+                found none e = absurd (returned-not e)
+                found (some p) e = let a : _ = allowed (I.allows k p.0 v) e in
+                  subst (λ t. Comes (cond t (at (pc + 1) p.1 (I.leaves k p.0 v)) (ended I.breaks)) l' st' v') (sym (a.0)) (rest (pc + 1) p.1 (I.leaves k p.0 v) (h.2) (a.1))
+            go (Shape.final j) e = found (take j st) e
+              where
+                found : (p : Option (List ℕ × List ℕ)) → act I (Shape.final j) k p v K' ≡ R →
+                  Comes (elim p [ none ↦ failed | some p ↦ cond (I.allows k p.0 v) (ended (I.ends k p.0 v)) (ended I.breaks) ]) l' st' v'
+                found none e = absurd (returned-not e)
+                found (some p) e = let a : _ = allowed (I.allows k p.0 v) e in absurd (halted-not (a.1))
+
+        many_on : (is : List Instr) → Rest_of is
+        many_on [] pc st v h e = got pc st v e
+        many_on (i ∷ is) pc st v h e = one_on i is (many_on is) pc st v h e
+
+      -- Blocks until one of some places.
+      pub reach-comes : (S : ℕ → Bool) → (n l : ℕ) → (st : List ℕ) → (v : V) → reach S T n l st v ≡ R → Comes (at l st v) l' st' v'
+      reach-comes S zero l st v e = absurd (returned-not e)
+      reach-comes S (suc n) l st v e = go (reach-comes S n) (T l) refl e
+        where
+          E : Goes
+          E = go_on S (reach S T n)
+          Ih : Type 0
+          Ih = (l : ℕ) → (st : List ℕ) → (v : V) → reach S T n l st v ≡ R → Comes (at l st v) l' st' v'
+          got : Ih → Got E
+          got ih l st v e = pick (S l) e
+            where
+              pick : (t : Bool) → cond t (returned (l ∷ st) v) (reach S T n l st v) ≡ R → Comes (at l st v) l' st' v'
+              pick true e = here l st v e
+              pick false e = ih l st v e
+          lands' : Ih → Lands E
+          lands' ih l st v k e = pick (S l) e
+            where
+              pick : (t : Bool) → cond t (returned (l ∷ st) v) (reach S T n l st v) ≡ R → Comes (land c l st v) l' st' v'
+              pick true e = here-land l st v k e
+              pick false e = inner n refl e
+                where
+                  inner : (m : ℕ) → m ≡ n → reach S T m l st v ≡ R → Comes (land c l st v) l' st' v'
+                  inner zero q e = absurd (returned-not e)
+                  inner (suc m) q e = block (T l) refl e
+                    where
+                      block : (b : Option Block) → T l ≡ b → through b (go_on S (reach S T m)) l st v ≡ R → Comes (land c l st v) l' st' v'
+                      block none q' e = here-land l st v k e
+                      block (some b) q' e = subst (λ t. Comes (cond t (at l st v) failed) l' st' v') (sym ((right l b q').1 (omega k))) (ih l st v (ap (λ j. reach S T j l st v) (sym q) ∙ ap (λ b. through b (go_on S (reach S T m)) l st v) q' ∙ e))
+          go : Ih → (b : Option Block) → T l ≡ b → through b E l st v ≡ R → Comes (at l st v) l' st' v'
+          go ih none q e = here l st v e
+          go ih (some b) q e = code b.code ((right l b q).0) e
+            where
+              code : (is : List Instr) → Holds c l is → elim is [ [] ↦ returned (l ∷ st) v | ◌∷◌ i is ↦ pace I E (i ∷ is) l st v ] ≡ R → Comes (at l st v) l' st' v'
+              code [] h e = here l st v e
+              code (i ∷ is) h e = one_on E (got ih) (lands' ih) i is (many_on E (got ih) (lands' ih) is) l st v h e

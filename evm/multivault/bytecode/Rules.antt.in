@@ -1,0 +1,87 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- Trusted statement of the vault with many holders. Slots 0 and 1 hold total
+-- assets and total shares. A holder's shares are at the hash of the address
+-- and 2, as in a Solidity mapping. Slot 3 holds the address of the token.
+abbrev pub cap : ℕ
+cap = 18446744073709551615
+abbrev pub quote : ℕ → ℕ → ℕ → ℕ
+quote n top bottom = n * (top + 1) / (bottom + 1)
+
+-- Kept folded, so that terms stay short.
+abbrev pub slot : Call → ℕ → ℕ
+slot c who = c.keccak who 2
+
+abbrev pub depositOK : Call → Store → Type 0
+depositOK c db = let m = quote c.arg (db 1) (db 0) in
+  (db 0 ≤ cap) × (db 1 ≤ cap) × (db (slot c c.caller) ≤ db 1) × (db 0 + c.arg ≤ cap) × (0 < m) × (db 1 + m ≤ cap)
+abbrev pub depositTo : Call → Store → Store
+depositTo c db = let m = quote c.arg (db 1) (db 0) in
+  set (set (set db 0 (db 0 + c.arg)) 1 (db 1 + m)) (slot c c.caller) (db (slot c c.caller) + m)
+
+abbrev pub redeemOK : Call → Store → Type 0
+redeemOK c db =
+  (db 0 ≤ cap) × (db 1 ≤ cap) × (db (slot c c.caller) ≤ db 1) × (c.arg ≤ db (slot c c.caller))
+  × (0 < quote c.arg (db 0) (db 1))
+abbrev pub redeemTo : Call → Store → Store
+redeemTo c db =
+  set (set (set db 0 (db 0 - quote c.arg (db 0) (db 1))) 1 (db 1 - c.arg))
+    (slot c c.caller) (db (slot c c.caller) - c.arg)
+
+-- `arg` receives `other` shares. What the receiver holds is read after the
+-- debit, which is what makes sending to oneself harmless.
+abbrev pub debited : Call → Store → Store
+debited c db = set db (slot c c.caller) (db (slot c c.caller) - c.other)
+abbrev pub transferOK : Call → Store → Type 0
+transferOK c db =
+  (db 1 ≤ cap) × (db (slot c c.caller) ≤ db 1) × (c.other ≤ db (slot c c.caller))
+  × (debited c db (slot c c.arg) + c.other ≤ db 1)
+abbrev pub transferTo : Call → Store → Store
+transferTo c db = set (debited c db) (slot c c.arg) (debited c db (slot c c.arg) + c.other)
+
+-- What the vault asks of its token: transferFrom(who, vault, n) or transfer(who, n).
+abbrev pub pull : (self who n : ℕ) → Store → Request
+pull self who n s = record {
+  target = s 3 % 2 ^ 160; value = 0; sig = 599290589; args = push who (push self (push n nil))
+}
+abbrev pub pay : (who n : ℕ) → Store → Request
+pay who n s = record {
+  target = s 3 % 2 ^ 160; value = 0; sig = 2835717307; args = push who (push n nil)
+}
+
+-- A reply agrees if the call succeeded and its first word is 1. Otherwise all is
+-- undone, with the token's own error if it reverted with one. `new` is the
+-- storage after the token ran, which may have called the vault again.
+abbrev pub settle : Store → Reply → Store → Outcome
+settle old r new =
+  isEq (compare r.good 0) (isEq (compare (sized r) 0) (undone old) (passed old))
+    (isGt (compare 32 (sized r)) (undone old) (isEq (compare r.word 1) (delivered new 1) (undone old)))
+abbrev pub depositEnd : Call → Store → Outcome
+depositEnd c db = asked (pull c.self c.caller c.arg (depositTo c db)) (depositTo c db) (settle db)
+abbrev pub redeemEnd : Call → Store → Outcome
+redeemEnd c db = asked (pay c.caller (quote c.arg (db 0) (db 1)) (redeemTo c db)) (redeemTo c db) (settle db)
+
+abbrev pub Asks : Call → ℕ → ℕ → Type 0
+Asks c sig size = (c.payment ≡ 0) × (size ≤ c.size) × (c.sig ≡ sig)
+abbrev pub deposits : Call → Store → Type 0
+deposits c db = Asks c 3065339685 36 × depositOK c db
+abbrev pub redeems : Call → Store → Type 0
+redeems c db = Asks c 3674237557 36 × redeemOK c db
+abbrev pub transfers : Call → Store → Type 0
+transfers c db = Asks c 2835717307 68 × (c.arg < 2 ^ 160) × transferOK c db
+
+abbrev pub Vault : Call → Store → Outcome → Type 0
+Vault c db o =
+  (deposits c db → o ≡ depositEnd c db)
+  × (redeems c db → o ≡ redeemEnd c db)
+  × (transfers c db → o ≡ delivered (transferTo c db) 1)
+  × ((deposits c db → ⊥) → (redeems c db → ⊥) → (transfers c db → ⊥) → o ≡ undone db)
+
+-- What is assumed of the hash, and only where a theorem names it: holders have
+-- distinct slots, and none of them is one of the slots 0 to 3.
+pub record Separate (hash : ℕ → ℕ → ℕ) : Type 0 where
+  apart : (a b : ℕ) → a < 2 ^ 160 → b < 2 ^ 160 → hash a 2 ≡ hash b 2 → a ≡ b
+  high : (a : ℕ) → a < 2 ^ 160 → 3 < hash a 2
+
+-- The assumption can be met.
+pub separable : Separate (λ a b. a + 4)
+separable = record { apart = λ a b x y e. omega; high = λ a x. omega }

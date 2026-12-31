@@ -1,0 +1,173 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- The same MIR, read over the vault that main.rt keeps instead of storage. The
+-- accessors do what their Rattle contracts say (proofs/Contracts.antt).
+pub data Kept : Type 0 where
+  broken : Kept
+  kept : ledger.Ledger → ℕ → Kept
+  -- The vault as it is when a request goes out, that request, and how the function
+  -- ends if the other side agrees. Rattle's `&mut Vault` lets nobody else in meanwhile.
+  requests : ledger.Ledger → (kind : ℕ) → specs.Address → ℕ → ℕ → Kept → Kept
+
+abbrev walk : Flow → ledger.Ledger → Store → Kept
+walk accept v regs = kept v 1
+walk (move d a t) v regs = walk t v (set regs d (argOf regs a))
+walk (calc op d a b t) v regs = strict broken op (argOf regs a) (argOf regs b) (λ x. walk t v (set regs d x))
+walk (borrow d t) v regs = walk t v (set regs d 0)
+walk (same d x y t) v regs = walk t v (set regs d (cond (specs.same (person (regs x)) (person (regs y))) 1 0))
+walk (total s d b t) v regs = walk t v (set regs d (pick s v.assets v.supply v.lock))
+walk (held d b w t) v regs = walk t v (set regs d (ledger.shares_of v (person (regs w))))
+walk (setTotal s d b x t) v regs =
+  walk t (pick s (ledger.with_assets v (argOf regs x)) (ledger.with_supply v (argOf regs x)) (ledger.with_lock v (argOf regs x))) (set regs d 0)
+walk (setHeld d b w x t) v regs = walk t (ledger.with_held v (person (regs w)) (regs x)) (set regs d 0)
+walk (leave r x t) v regs = isEq (compare (regs r) 0) (walk t v regs) (kept v x)
+walk (ask k d b w x t) v regs =
+  let sent : ledger.Ledger = ledger.with_ask v (takes k) (person (regs w)) (regs x) 0 in
+  requests sent (takes k) (person (regs w)) (regs x) 0 (walk t sent (set regs d 0))
+walk (inform d b w x y t) v regs =
+  let sent : ledger.Ledger = ledger.with_ask v 2 (person (regs w)) (regs x) (regs y) in
+  requests sent 2 (person (regs w)) (regs x) (regs y) (walk t sent (set regs d 0))
+
+-- Register kinds: 1 a number, 2 an address, 3 the borrowed vault, 4 a boolean, 5 nothing.
+abbrev kindOf : Store → Arg → ℕ
+kindOf K (reg r) = K r
+kindOf K (num x) = 1
+-- The slots that `total` and `setTotal` may name.
+abbrev Number : ℕ → Type 0
+Number s = (s ≡ 0) ⊎ ((s ≡ 1) ⊎ (s ≡ 4))
+abbrev Typed : Flow → Store → Type 0
+Typed accept K = One
+Typed (move d a t) K = Typed t (set K d (kindOf K a))
+Typed (calc op d a b t) K = (kindOf K a ≡ 1) × ((kindOf K b ≡ 1) × Typed t (set K d (isEq (compare op 23) 4 1)))
+Typed (borrow d t) K = Typed t (set K d 3)
+Typed (same d x y t) K = (K x ≡ 2) × ((K y ≡ 2) × Typed t (set K d 4))
+Typed (total s d b t) K = Number s × ((K b ≡ 3) × Typed t (set K d 1))
+Typed (held d b w t) K = (K b ≡ 3) × ((K w ≡ 2) × Typed t (set K d 1))
+Typed (setTotal s d b x t) K = Number s × ((K b ≡ 3) × ((kindOf K x ≡ 1) × Typed t (set K d 5)))
+Typed (setHeld d b w x t) K = (K b ≡ 3) × ((K w ≡ 2) × ((K x ≡ 1) × Typed t (set K d 5)))
+Typed (leave r x t) K = (K r ≡ 4) × ((x ≤ 1) × Typed t K)
+Typed (ask k d b w x t) K = (K b ≡ 3) × ((K w ≡ 2) × ((K x ≡ 1) × Typed t (set K d 5)))
+Typed (inform d b w x y t) K = (K b ≡ 3) × ((K w ≡ 2) × ((K x ≡ 1) × ((K y ≡ 1) × Typed t (set K d 5))))
+
+-- Every address register holds an address.
+abbrev Sized : Store → Store → Type 0
+Sized K regs = (r : ℕ) → K r ≡ 2 → regs r < 2 ^ 160
+sizedWhen : (o : Ordering) → (k x k' x' : ℕ) → (k ≡ 2 → x < 2 ^ 160) → (k' ≡ 2 → x' < 2 ^ 160) → isEq o k k' ≡ 2 → isEq o x x' < 2 ^ 160
+sizedWhen lt k x k' x' f g = g
+sizedWhen eq k x k' x' f g = f
+sizedWhen gt k x k' x' f g = g
+sized-set : (K regs : Store) → (d k x : ℕ) → Sized K regs → (k ≡ 2 → x < 2 ^ 160) → Sized (set K d k) (set regs d x)
+sized-set K regs d k x all new r = sizedWhen (compare r d) k x (K r) (regs r) new (all r)
+sized-arg : (K regs : Store) → (a : Arg) → Sized K regs → kindOf K a ≡ 2 → argOf regs a < 2 ^ 160
+sized-arg K regs (reg r) all e = all r e
+sized-arg K regs (num x) all e = absurd omega
+
+-- The request as others get it.
+abbrev pub sent : (self kind : ℕ) → specs.Address → ℕ → ℕ → Store → Request
+sent self kind who n m s = wanted kind self (number who) n m s
+
+-- One outcome over the vault and one over storage that say the same. A failure
+-- returns to the storage `orig` from before the call. What comes after a request
+-- is compared for the storage `db` in which it went out, since the lock keeps that
+-- as it is (Shut.antt.in).
+abbrev pub Agrees : (ℕ → ℕ → ℕ) → ℕ → Store → Kept → Outcome → Type 0
+Agrees hash self orig broken invalid = One
+Agrees hash self orig (kept v r) (undone db) = (r ≡ 0) × (db ≡ orig)
+Agrees hash self orig (kept v r) (delivered db x) = (r ≡ 1) × ((x ≡ 1) × Stored hash v db)
+Agrees hash self orig (requests v kind who n m then) (asked q db k) =
+  (q ≡ sent self kind who n m db) × (Stored hash v db ×
+    (((r : Reply) → Good r → Agrees hash self orig then (k r db)) × ((r : Reply) → (new : Store) → (Good r → ⊥) → k r new ≡ answered orig r invalid)))
+Agrees hash self orig _ _ = ⊥
+
+eqBoth : (R : Kept → Outcome → Type 0) → (o : Ordering) → (a a' : Kept) → (b b' : Outcome) → R a b → R a' b' → R (isEq o a a') (isEq o b b')
+eqBoth R lt a a' b b' f g = g
+eqBoth R eq a a' b b' f g = f
+eqBoth R gt a a' b b' f g = g
+gtBoth : (R : Kept → Outcome → Type 0) → (o : Ordering) → (a a' : Kept) → (b b' : Outcome) → R a b → R a' b' → R (isGt o a a') (isGt o b b')
+gtBoth R lt a a' b b' f g = g
+gtBoth R eq a a' b b' f g = g
+gtBoth R gt a a' b b' f g = f
+strictBoth : (R : Kept → Outcome → Type 0) → (op x y : ℕ) → (f : ℕ → Kept) → (g : ℕ → Outcome) → R broken invalid → ((z : ℕ) → R (f z) (g z)) →
+  R (strict broken op x y f) (strict invalid op x y g)
+strictBoth R op x y f g bad all =
+  eqBoth R (compare op 0) _ _ _ _ (gtBoth R (compare (2 ^ 128) (x + y)) _ _ _ _ (all (x + y)) bad)
+  (eqBoth R (compare op 1) _ _ _ _ (gtBoth R (compare y x) _ _ _ _ bad (all (x - y)))
+  (eqBoth R (compare op 2) _ _ _ _ (gtBoth R (compare (2 ^ 128) (x * y)) _ _ _ _ (all (x * y)) bad)
+  (eqBoth R (compare op 3) _ _ _ _ (eqBoth R (compare y 0) _ _ _ _ bad (all (x / y)))
+  (eqBoth R (compare op 23) _ _ _ _ (all (bitLT (compare x y))) bad))))
+
+total-is : (hash : ℕ → ℕ → ℕ) → (v : ledger.Ledger) → (db : Store) → (s : ℕ) → Number s → Stored hash v db →
+  pick s v.assets v.supply v.lock ≡ db s
+total-is hash v db s (inl e) st = subst (λ n. pick n v.assets v.supply v.lock ≡ db n) (sym e) (sym st.0)
+total-is hash v db s (inr (inl e)) st = subst (λ n. pick n v.assets v.supply v.lock ≡ db n) (sym e) (sym st.1)
+total-is hash v db s (inr (inr e)) st = subst (λ n. pick n v.assets v.supply v.lock ≡ db n) (sym e) (sym st.2)
+total-set : (hash : ℕ → ℕ → ℕ) → Separate hash → (v : ledger.Ledger) → (db : Store) → (s x : ℕ) → Number s → Stored hash v db →
+  Stored hash (pick s (ledger.with_assets v x) (ledger.with_supply v x) (ledger.with_lock v x)) (set db s x)
+total-set hash sep v db s x h st =
+  let goal : ℕ → Type 0 = λ n. Stored hash (pick n (ledger.with_assets v x) (ledger.with_supply v x) (ledger.with_lock v x)) (set db n x) in
+  elim h [ inl e ↦ subst goal (sym e) (stored-assets hash sep v db x st)
+    | inr k ↦ elim k [ inl e ↦ subst goal (sym e) (stored-supply hash sep v db x st)
+      | inr e ↦ subst goal (sym e) (stored-lock hash sep v db x st) ] ]
+same-is : (a b : ℕ) → cond (specs.same (person a) (person b)) 1 0 ≡ bitEQ (compare a b)
+same-is a b =
+  splitEQ (λ z. cond (specs.same (person a) (person b)) 1 0 ≡ z) a b
+    (λ e. ap (λ n. cond (specs.same (person a) (person n)) 1 0) (sym e) ∙ ap (λ z. cond z 1 0) (same-self (person a)))
+    (λ n. ap (λ z. cond z 1 0) (same-people a b n))
+left-with : (hash : ℕ → ℕ → ℕ) → (self : ℕ) → (orig : Store) → (v : ledger.Ledger) → (db : Store) → (x : ℕ) → x ≤ 1 → Stored hash v db →
+  Agrees hash self orig (kept v x) (isEq (compare x 0) (undone orig) (delivered db 1))
+left-with hash self orig v db zero h st = (refl, refl)
+left-with hash self orig v db (suc zero) h st = (refl, (refl, st))
+left-with hash self orig v db (suc (suc x)) h st = absurd omega
+
+notAddress : (o : Ordering) → ◌≡◌ {A = ℕ} (isEq o 4 1) 2 → ⊥
+notAddress lt e = absurd omega
+notAddress eq e = absurd omega
+notAddress gt e = absurd omega
+
+-- For every flow, putting storage in place of the vault changes nothing.
+pub in-step : (c : Call) → (orig : Store) → Separate c.keccak → (f : Flow) → (K : Store) → Typed f K → (v : ledger.Ledger) → (db regs : Store) →
+  Sized K regs → Stored c.keccak v db → Agrees c.keccak c.self orig (walk f v regs) (eval c orig f db regs)
+in-step c orig sep accept K ty v db regs all st = (refl, (refl, st))
+in-step c orig sep (move d a t) K ty v db regs all st =
+  in-step c orig sep t (set K d (kindOf K a)) ty v db (set regs d (argOf regs a))
+    (sized-set K regs d (kindOf K a) (argOf regs a) all (sized-arg K regs a all)) st
+in-step c orig sep (calc op d a b t) K ty v db regs all st =
+  let k = isEq (compare op 23) 4 1 in
+  strictBoth (Agrees c.keccak c.self orig) op (argOf regs a) (argOf regs b) (λ x. walk t v (set regs d x)) (λ x. eval c orig t db (set regs d x)) only
+    (λ x. in-step c orig sep t (set K d k) ty.1.1 v db (set regs d x) (sized-set K regs d k x all (λ e. absurd (notAddress (compare op 23) e))) st)
+in-step c orig sep (borrow d t) K ty v db regs all st =
+  in-step c orig sep t (set K d 3) ty v db (set regs d 0) (sized-set K regs d 3 0 all (λ e. absurd omega)) st
+in-step c orig sep (same d x y t) K ty v db regs all st =
+  subst (λ z. Agrees c.keccak c.self orig (walk t v (set regs d z)) (eval c orig t db (set regs d (bitEQ (compare (regs x) (regs y))))))
+    (sym (same-is (regs x) (regs y)))
+    (in-step c orig sep t (set K d 4) ty.1.1 v db (set regs d (bitEQ (compare (regs x) (regs y))))
+      (sized-set K regs d 4 (bitEQ (compare (regs x) (regs y))) all (λ e. absurd omega)) st)
+in-step c orig sep (total s d b t) K ty v db regs all st =
+  subst (λ z. Agrees c.keccak c.self orig (walk t v (set regs d z)) (eval c orig t db (set regs d (db s))))
+    (sym (total-is c.keccak v db s ty.0 st))
+    (in-step c orig sep t (set K d 1) ty.1.1 v db (set regs d (db s)) (sized-set K regs d 1 (db s) all (λ e. absurd omega)) st)
+in-step c orig sep (held d b w t) K ty v db regs all st =
+  subst (λ z. Agrees c.keccak c.self orig (walk t v (set regs d z)) (eval c orig t db (set regs d (db (slot c (regs w))))))
+    (st.3 (regs w) (all w ty.1.0))
+    (in-step c orig sep t (set K d 1) ty.1.1 v db (set regs d (db (slot c (regs w))))
+      (sized-set K regs d 1 (db (slot c (regs w))) all (λ e. absurd omega)) st)
+in-step c orig sep (setTotal s d b x t) K ty v db regs all st =
+  in-step c orig sep t (set K d 5) ty.1.1.1 (pick s (ledger.with_assets v (argOf regs x)) (ledger.with_supply v (argOf regs x)) (ledger.with_lock v (argOf regs x)))
+    (set db s (argOf regs x)) (set regs d 0) (sized-set K regs d 5 0 all (λ e. absurd omega)) (total-set c.keccak sep v db s (argOf regs x) ty.0 st)
+in-step c orig sep (setHeld d b w x t) K ty v db regs all st =
+  in-step c orig sep t (set K d 5) ty.1.1.1 (ledger.with_held v (person (regs w)) (regs x))
+    (set db (slot c (regs w)) (regs x)) (set regs d 0) (sized-set K regs d 5 0 all (λ e. absurd omega))
+    (stored-held c.keccak sep v db (regs w) (regs x) (all w ty.1.0) st)
+in-step c orig sep (leave r x t) K ty v db regs all st =
+  eqBoth (Agrees c.keccak c.self orig) (compare (regs r) 0) _ _ _ _ (in-step c orig sep t K ty.1.1 v db regs all st) (left-with c.keccak c.self orig v db x ty.1.0 st)
+in-step c orig sep (ask k d b w x t) K ty v db regs all st =
+  let sent : ledger.Ledger = ledger.with_ask v (takes k) (person (regs w)) (regs x) 0 in
+  (ap (λ n. wanted (takes k) c.self n (regs x) 0 db) (sym (number-person (regs w))), (st,
+    ((λ r good. subst (Agrees c.keccak c.self orig (walk t sent (set regs d 0))) (sym (answered-good orig r (eval c orig t db (set regs d 0)) good))
+        (in-step c orig sep t (set K d 5) ty.1.1.1 sent db (set regs d 0) (sized-set K regs d 5 0 all (λ e. absurd omega)) st)),
+     (λ r now bad. answered-bad orig r (eval c orig t now (set regs d 0)) invalid bad))))
+in-step c orig sep (inform d b w x y t) K ty v db regs all st =
+  let sent : ledger.Ledger = ledger.with_ask v 2 (person (regs w)) (regs x) (regs y) in
+  (ap (λ n. wanted 2 c.self n (regs x) (regs y) db) (sym (number-person (regs w))), (st,
+    ((λ r good. subst (Agrees c.keccak c.self orig (walk t sent (set regs d 0))) (sym (answered-good orig r (eval c orig t db (set regs d 0)) good))
+        (in-step c orig sep t (set K d 5) ty.1.1.1.1 sent db (set regs d 0) (sized-set K regs d 5 0 all (λ e. absurd omega)) st)),
+     (λ r now bad. answered-bad orig r (eval c orig t now (set regs d 0)) invalid bad))))

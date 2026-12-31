@@ -1,0 +1,619 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- What the tree of `Walk.antt` says of a run, and why its shortcuts with words are right.
+from Prim.Native.Nat use ℕ, bit_and, bit_or, log2, suc, zero, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌%◌, ◌^◌, ◌<◌, ◌≤◌
+from lifter.Clean use clean, clean-is
+from lifter.Halves use fits, fits-is, lower, lower-is, shifted, shifted-is
+from lifter.Machine use len
+from lifter.Memory use memory, Writes, whole
+from lifter.Places use FLOOR, Facts, Known, Place, both_true, by_case, decided, decided-is, floor-word, Good, left, narrow, narrow-is, none-not, numbered, passes, place-is, place_of, right, some-is, spot, sums
+from lifter.Program use Result, halted, nothing, returned
+from lifter.Terms use Exp, Fair, Scene, asked, atom, binary-small, chain_at, code_at, recalled, duo, eval, eval-small, got, hashed, held, input, kept, long, named, num, reply, same, Words, total, trio, unary-small, uno, width, answered, bytes_from
+from lifter.Walk use SChain, SLog, SRequest, Sym, Tree, asking, at_place, back, equals, fails, Forks, comparison, fork, fork_known, fork_less, fork_nil, fork_not, fork_on, gives, high_masked, inner, is_zero, known, learn, lost, masked, news, noting, one, raise, resumed, seek, staging, split, tidy, two, two_words, undone, working, unmasked, with_option, Deed, still, wrote, copied, moved, clouding, leaving, rounded, without
+from lifter.World use Bytes, Chain, Ending, Log, Request, W, World, binary, blank, fetch, gives_back, reverts, unary, write, packed, copy, store
+from native.Bits use bit_and-div-two-pow, bit_and-le_left, bit_and-le_right, bit_and-mod-two-pow, bit_and-two-pow-sub-one, bit_and_comm, bit_or-add-bit_and, bit_or-zero, bit_or_comm, log2_self-le, zero-bit_and
+from native.Bool use eqb, eqb-eq-false_iff, eqb-eq-true_iff, leb, leb-eq-true_iff, ltb, ltb-eq-false_iff, ltb-eq-true_iff
+from native.Nat use div-lt_iff_lt-mul, mod-add-div, mod-eq_of_lt, mod-lt, mul-div_left, mul-mod_left, one-le-pow, pow-add, pow-le-pow_right
+from std.Bool use Bool, cond, false, true, ◌&&◌
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+abbrev pub all_words : List ℕ → Bool
+all_words [] = true
+all_words (x ∷ xs) = ltb x W && all_words xs
+
+mod _ {Rest : Type 0} (G : Scene Rest) where
+  abbrev pub val : Exp → ℕ
+  val = eval G
+
+  abbrev pub evals : List Exp → List ℕ
+  evals [] = []
+  evals (x ∷ xs) = eval G x ∷ evals xs
+
+  abbrev pub written : (ℕ → ℕ) → List (Exp × Exp) → ℕ → ℕ
+  written g [] = g
+  written g (p ∷ ws) = write (written g ws) (eval G p.0) (eval G p.1)
+
+  abbrev pub log_of : SLog → Log
+  log_of l = record { topics = evals l.topics; size = width G l.bytes; bytes = total G l.bytes 0 }
+
+  abbrev pub log_all : List SLog → List Log → List Log
+  log_all [] ls = ls
+  log_all (l ∷ ms) ls = log_of l ∷ log_all ms ls
+
+  abbrev pub chain_of : SChain → Chain Rest
+  chain_of c = let b : Chain Rest = chain_at G c.epoch in
+    record { storage = written b.storage c.stored; transient = written b.transient c.passing; logs = log_all c.logs b.logs; rest = b.rest }
+
+  abbrev pub size_of_last : Option ℕ → ℕ
+  size_of_last none = 0
+  size_of_last (some i) = (G.answers i).size
+
+  abbrev pub bytes_of_last : Option ℕ → Bytes
+  bytes_of_last none = blank
+  bytes_of_last (some i) = (G.answers i).bytes
+
+  abbrev pub world : Sym → World Rest
+  world s = record { memory = memory G s.mem; reply_size = size_of_last s.last; reply = bytes_of_last s.last; clock = s.clock + G.since; chain = chain_of s.chain }
+
+  -- What memory is after this.
+  abbrev pub did : Deed → Bytes
+  did (still m) = memory G m
+  did (wrote n a x m) = store n (memory G m) (eval G a) (eval G x)
+  did (copied r a b n m) = copy (eval G n) (memory G m) (eval G a) (bytes_from G r) (eval G b)
+  did (moved a b n m) = copy (eval G n) (memory G m) (eval G a) (memory G m) (eval G b)
+
+  abbrev pub request_of : SRequest → Request
+  request_of r = record { kind = r.kind; gas = eval G r.gas; target = eval G r.target % 2 ^ 160; value = eval G r.value;
+    size = width G r.input; input = total G r.input 0; salt = eval G r.salt }
+
+  abbrev pub Outcome : Type 0
+  Outcome = Result (World Rest) (Ending Rest)
+
+  -- What a run comes to. A loose scene leaves open whether it does.
+  abbrev pub Comes_if : Bool → Outcome → Outcome → Type 0
+  Comes_if false r x = r ≡ x
+  Comes_if true r x = (r ≡ nothing) ⊎ (r ≡ x)
+  abbrev pub Comes : Outcome → Outcome → Type 0
+  Comes = Comes_if G.loose
+
+  pub comes : {r x : Outcome} → r ≡ x → Comes r x
+  comes {r} {x} h = go G.loose
+    where
+      go : (b : Bool) → Comes_if b r x
+      go false = h
+      go true = inr h
+
+  pub comes-on : (f : Outcome → Outcome) → f nothing ≡ nothing → {r x : Outcome} → Comes r x → Comes (f r) (f x)
+  comes-on f p {r} {x} h = go G.loose h
+    where
+      go : (b : Bool) → Comes_if b r x → Comes_if b (f r) (f x)
+      go false h = ap f h
+      go true (inl h) = inl (ap f h ∙ p)
+      go true (inr h) = inr (ap f h)
+
+  -- In a loose scene: no end, or one that undoes everything.
+  abbrev pub Vain : Outcome → Type 0
+  Vain r = (G.loose ≡ true) × ((r ≡ nothing) ⊎ ((n : ℕ) × ((b : ℕ) × (r ≡ halted (reverts n b)))))
+
+  -- That a stretch from this world on goes on there, with so many words above these. It can change the memory and what
+  -- is this contract's own.
+  pub record Leaves (r : Outcome) (l g : ℕ) (zs : List ℕ) (w : World Rest) : Type 0 where
+    pub words : List ℕ
+    pub after : World Rest
+    pub is : r ≡ returned (l ∷ (words ++ zs)) after
+    pub many : len words ≡ g
+    pub small : all_words words ≡ true
+    pub same_reply : (after.reply_size ≡ w.reply_size) × (after.reply ≡ w.reply)
+    pub same_clock : after.clock ≡ w.clock
+    pub same_rest : after.chain.rest ≡ w.chain.rest
+    pub memory : (i : ℕ) → after.memory i < 256
+    pub chain : Words after.chain
+
+  abbrev pub Stage_did : ℕ → ℕ → List Exp → Sym → ℕ → ℕ → List Exp → Type 0
+  Stage_did i k xs s l g zs = (G.fates k (evals xs) (world s) ≡ returned (l ∷ evals (news (suc i) g zs)) (world (resumed i g s []))) ×
+    ((chain_at G (suc i)).rest ≡ (chain_at G s.chain.epoch).rest)
+
+  -- What the tree says of a run that came out like this.
+  abbrev pub Follows : Tree → Result (World Rest) (Ending Rest) → Type 0
+  Follows lost r = Unit
+  Follows fails r = r ≡ nothing
+  Follows (back xs s) r = ((G.loose ≡ true) × (r ≡ nothing)) ⊎ ((r ≡ returned (evals xs) (world s)) × Known G s.facts)
+  Follows (split e a b) r = (eval G e ≡ 0 → Follows a r) × ((eval G e ≡ 0 → ⊥) → Follows b r)
+  Follows (asking i q c t) r = G.answers i ≡ G.outside.calls (request_of q) (chain_of c) → Follows t r
+  Follows (noting i m S a n t) r = (G.answers i).result ≡ fetch n (memory G m) (a + sums G S) % W → Follows t r
+  Follows (working i k xs t) r = (G.answers i).result ≡ G.names k (packed (evals xs)) → Follows t r
+  Follows (clouding i d t) r = (G.answers i).bytes ≡ did d → Follows t r
+  Follows (gives d c) r = Comes r (halted (gives_back (width G d) (total G d 0) (chain_of c)))
+  Follows (undone d) r = Comes r (halted (reverts (width G d) (total G d 0)))
+  Follows (staging i k xs s l g zs t) r = Vain r ⊎ (Leaves (G.fates k (evals xs) (world s)) l g (evals zs) (world s) × (Stage_did i k xs s l g zs → Follows t r))
+
+  -- A run that has no end follows any tree, if that is left open.
+  pub idle : G.loose ≡ true → (t : Tree) → Follows t nothing
+  idle o lost = tt
+  idle o fails = refl
+  idle o (back xs s) = inl (o, refl)
+  idle o (split e a b) = ((λ _. idle o a), (λ _. idle o b))
+  idle o (asking i q c t) = λ _. idle o t
+  idle o (noting i m S a n t) = λ _. idle o t
+  idle o (working i k xs t) = λ _. idle o t
+  idle o (clouding i d t) = λ _. idle o t
+  idle o (gives d c) = subst (λ b. Comes_if b nothing (halted (gives_back (width G d) (total G d 0) (chain_of c)))) (sym o) (inl refl)
+  idle o (undone d) = subst (λ b. Comes_if b nothing (halted (reverts (width G d) (total G d 0)))) (sym o) (inl refl)
+  idle o (staging i k xs s l g zs t) = inl (o, inl refl)
+
+  pub by_option : {A : Type 0} → (o : Option A) → (f : A → Tree) → (r : Outcome) → ((x : A) → o ≡ some x → Follows (f x) r) → Follows (with_option o f) r
+  by_option none f r h = tt
+  by_option (some x) f r h = h x refl
+
+  -- One that leaves this in memory, whether or not it's known what that is.
+  pub by_leaving : (s : Sym) → (d : Deed) → (o : Option Writes) → ((m : Writes) → o ≡ some m → memory G m ≡ did d) → (c : Sym → Tree) → (K : World Rest → Outcome) → Known G s.facts →
+    ((t : Sym) → Known G t.facts → Follows (c t) (K (world t))) → Follows (leaving s d o c) (K (record (world s) { memory = did d }))
+  by_leaving s d none h c K kn k = let t : Sym = record s { mem = whole (answered s.count); count = suc s.count } in
+    λ e. subst (λ m. Follows (c t) (K (record (world s) { memory = m }))) e (k t kn)
+  by_leaving s d (some m) h c K kn k = let t : Sym = record s { mem = m } in
+    subst (λ m. Follows (c t) (K (record (world s) { memory = m }))) (h m refl) (k t kn)
+
+  pub by_place : Fair G → (f : Facts) → Known G f → (e : Exp) → (k : Place → Tree) → (r : Outcome) → ((p : Place) → val e ≡ spot G p → Good G p → Follows (k p) r) → Follows (at_place f e k) r
+  by_place fair f kn e k r h = by_option (place_of f e) k r (λ p q. let x : _ = place-is G fair f kn e p q in h p (x.0) (x.1))
+
+  pub by_bool : (t : Bool) → (a b : Tree) → (r : Outcome) → (t ≡ true → Follows a r) → (t ≡ false → Follows b r) → Follows (cond t a b) r
+  by_bool true a b r h k = h refl
+  by_bool false a b r h k = k refl
+
+  pub known-is : (fs : Facts) → Known G fs → (e : Exp) → val (known fs e) ≡ val e
+  known-is [] h e = refl
+  known-is (p ∷ fs) h e = go (known-is fs (h.1) e) (same p.0 e)
+    where
+      go : val (known fs e) ≡ val e → (o : Option (p.0 ≡ e)) → val (elim o [ some _ ↦ num p.1 | none ↦ known fs e ]) ≡ val e
+      go rest (some q) = sym (h.0) ∙ ap val q
+      go rest none = rest
+
+  pub is_zero-is : (e : Exp) → is_zero e ≡ true → val e ≡ 0
+  is_zero-is e = go (numbered e)
+    where
+      go : (o : Option ((k : ℕ) × (e ≡ num k))) → elim o [ some p ↦ eqb p.0 0 | none ↦ false ] ≡ true → val e ≡ 0
+      go none h = absurd (grind_qf h)
+      go (some p) h = ap val (p.1) ∙ ap (λ t. t % W) ((eqb-eq-true_iff p.0 0).0 h)
+
+pub binary-or : (a b : ℕ) → binary 23 a b ≡ 0 → (a ≡ 0) × (b ≡ 0)
+unfolding binary
+binary-or a b h =
+  let s : bit_or a b + bit_and a b ≡ a + b = bit_or-add-bit_and a b in
+  (omega (h, s, bit_and-le_right a b), omega (h, s, bit_and-le_left a b))
+
+pub binary-eq : (a b : ℕ) → (binary 20 a b ≡ 0 → ⊥) → a ≡ b
+unfolding binary
+binary-eq a b h = by_case (a ≡ b) (eqb a b) (eqb-eq-true_iff a b).0 (λ q. absurd (h (ap lifter.World.bit q)))
+
+pub not-both : (n : ℕ) → n ≡ 0 → n ≡ 1 → ⊥
+not-both n h k = omega (h, k)
+
+pub binary-ne : (a b : ℕ) → binary 20 a b ≡ 0 → a ≡ b → ⊥
+unfolding binary
+binary-ne a b h q = not-both (binary 20 a b) h (ap lifter.World.bit ((eqb-eq-true_iff a b).1 q))
+
+-- A mask leaves the last k bits.
+pub binary-low : (k x : ℕ) → binary 22 (2 ^ k - 1) x ≡ x % 2 ^ k
+unfolding binary
+binary-low k x = bit_and_comm (2 ^ k - 1) x ∙ bit_and-two-pow-sub-one k x
+
+up-none : (k : ℕ) → binary 27 k 0 ≡ 0
+unfolding binary
+up-none k = by_case (cond (ltb k 256) (0 * 2 ^ k % W) 0 ≡ 0) (ltb k 256) (λ q. ap (λ t. cond t (0 * 2 ^ k % W) 0) q ∙ ap (λ t. t % W) {x = 0 * 2 ^ k} {y = 0} grind) (λ q. ap (λ t. cond t (0 * 2 ^ k % W) 0) q)
+
+-- And one with ones above the last k bits leaves all the others, where they were.
+binary-high : (k m x : ℕ) → k < 256 → x < W → m + 2 ^ k ≡ W → binary 22 m x ≡ binary 27 k (binary 28 k x)
+unfolding binary
+binary-high k m x l h e =
+  let p : ℕ = 2 ^ k in let r : ℕ = 2 ^ (256 - k) in
+  let p0 : 0 < p = one-le-pow k 2 omega in
+  let w : r * p ≡ W = sym (pow-add 2 (256 - k) k) ∙ ap (λ t. 2 ^ t) {x = 256 - k + k} {y = 256} (omega l) in
+  let r0 : 0 < r = one-le-pow (256 - k) 2 omega in
+  let me : m ≡ (r - 1) * p = parts r p m r0 (e ∙ sym w) in
+  let n : ℕ = bit_and m x in
+  let top : n / p ≡ x / p = bit_and-div-two-pow k m x ∙ ap (λ t. bit_and (t / p) (x / p)) me ∙ ap (λ t. bit_and t (x / p)) (mul-div_left (r - 1) p0) ∙ bit_and_comm (r - 1) (x / p)
+    ∙ bit_and-two-pow-sub-one (256 - k) (x / p) ∙ mod-eq_of_lt {n = x / p} {m = r} ((div-lt_iff_lt-mul p0).1 (subst (λ t. x < t) (sym w) h)) in
+  let low : n % p ≡ 0 = bit_and-mod-two-pow k m x ∙ ap (λ t. bit_and t (x % p)) (ap (λ t. t % p) me ∙ mul-mod_left (r - 1) p) ∙ zero-bit_and (x % p) in
+  let whole : n % p + p * (n / p) ≡ n = mod-add-div n p in
+  let back : x % p + p * (x / p) ≡ x = mod-add-div x p in
+  let turn : p * (x / p) ≡ x / p * p = grind in
+  let t : ltb k 256 ≡ true = (ltb-eq-true_iff k 256).1 l in
+  let s : p * (n / p) ≡ p * (x / p) = ap (λ t. p * t) top in
+  let all : n ≡ p * (x / p) = omega (whole, low, s) in
+  all ∙ turn ∙ sym (ap (λ t. cond t (cond t (x / p) 0 * p % W) 0) t ∙ mod-eq_of_lt {n = x / p * p} {m = W} (omega (back, turn, h)))
+  where
+    parts : (r p m : ℕ) → 0 < r → m + p ≡ r * p → m ≡ (r - 1) * p
+    parts zero p m h e = absurd (omega h)
+    parts (suc r) p m h e = let u : suc r * p ≡ r * p + p = grind in let v : m ≡ r * p = omega (e, u) in v ∙ ap (λ t. t * p) {x = r} {y = suc r - 1} omega
+
+pub bit-one : (t : Bool) → (lifter.World.bit t ≡ 0 → ⊥) → lifter.World.bit t ≡ 1
+bit-one true h = refl
+bit-one false h = absurd (h refl)
+
+-- Comparisons give one if they don't give zero.
+pub binary-test : (o a b : ℕ) → 16 ≤ o → o ≤ 19 → (binary o a b ≡ 0 → ⊥) → binary o a b ≡ 1
+unfolding binary
+binary-test o a b l u =
+  by_case (P o) (eqb o 16) (λ q. subst P (sym ((eqb-eq-true_iff o 16).0 q)) t16) (λ n16.
+  by_case (P o) (eqb o 17) (λ q. subst P (sym ((eqb-eq-true_iff o 17).0 q)) t17) (λ n17.
+  by_case (P o) (eqb o 18) (λ q. subst P (sym ((eqb-eq-true_iff o 18).0 q)) t18) (λ n18.
+    subst P {x = 19} {y = o} (omega (l, u, (eqb-eq-false_iff o 16).0 n16, (eqb-eq-false_iff o 17).0 n17, (eqb-eq-false_iff o 18).0 n18)) t19)))
+  where
+    P : ℕ → Type 0
+    P o = (binary o a b ≡ 0 → ⊥) → binary o a b ≡ 1
+    t16 : P 16
+    t16 = bit-one _
+    t17 : P 17
+    t17 = bit-one _
+    t18 : P 18
+    t18 = bit-one _
+    t19 : P 19
+    t19 = bit-one _
+
+pub unary-not : (a : ℕ) → (unary 21 a ≡ 0 → (a ≡ 0 → ⊥)) × ((unary 21 a ≡ 0 → ⊥) → a ≡ 0)
+unfolding unary
+unary-not a = ((λ h z. not-both (lifter.World.bit (eqb a 0)) h (ap (λ (t : ℕ). lifter.World.bit (eqb t 0)) z)),
+  λ h. by_case (a ≡ 0) (eqb a 0) (eqb-eq-true_iff a 0).0 (λ q. absurd (h (ap lifter.World.bit q))))
+
+pub unary-zero : (a : ℕ) → (a ≡ 0 → (unary 21 a ≡ 0 → ⊥)) × ((a ≡ 0 → ⊥) → unary 21 a ≡ 0)
+unfolding unary
+unary-zero a = ((λ z h. not-both (lifter.World.bit (eqb a 0)) h (ap (λ (t : ℕ). lifter.World.bit (eqb t 0)) z)),
+  λ h. ap lifter.World.bit ((eqb-eq-false_iff a 0).1 h))
+
+pub compared : (a b : ℕ) → let c : ℕ = binary 1 (1 % W) (binary 3 (binary 17 a b) (binary 16 a b)) in (binary 16 a b ≡ 0 → (c ≡ 0 → ⊥)) × ((binary 16 a b ≡ 0 → ⊥) → c ≡ 0)
+unfolding binary
+compared a b = by_case _ (ltb a b)
+  (λ q. let r : ltb b a ≡ false = (ltb-eq-false_iff b a).1 (omega ((ltb-eq-true_iff a b).0 q)) in rw (q, r) ((λ h. absurd (grind_qf h)), λ _. refl))
+  (λ q. by_case _ (ltb b a) (λ r. rw (q, r) ((λ _ h. grind_qf h), λ h. absurd (h refl))) (λ r. rw (q, r) ((λ _ h. grind_qf h), λ h. absurd (h refl))))
+
+mod _ {Rest : Type 0} (G : Scene Rest) (fair : Fair G) where
+  abbrev pub va : Exp → ℕ
+  va = eval G
+
+  raise-is : (k : ℕ) → (y : Exp) → va (raise k y) ≡ binary 27 (k % W) (va y)
+  raise-is k y = by_case _ (is_zero y)
+    (λ q. ap (λ t. va (cond t (num 0) (duo 27 (num k) y))) q ∙ sym (ap (λ t. binary 27 (k % W) t) (is_zero-is G y q) ∙ up-none (k % W)))
+    (λ q. ap (λ t. va (cond t (num 0) (duo 27 (num k) y))) q)
+
+  high_masked-is : (f : Facts) → Known G f → (m : ℕ) → (x : Exp) → va (high_masked f m x) ≡ va (duo 22 (num m) x)
+  high_masked-is f kn m x =
+    let k : ℕ = log2 (W - m) in
+    let t : Bool = eqb (m + 2 ^ k) W && (ltb k 256 && leb 128 k) in
+    by_case (va (cond t (raise k (shifted f k x)) (duo 22 (num m) x)) ≡ va (duo 22 (num m) x)) t
+      (λ q. let p : _ = both_true _ _ q in
+        let l : k < 256 = (ltb-eq-true_iff k 256).0 ((both_true _ _ (p.1)).0) in
+        let e : m + 2 ^ k ≡ W = (eqb-eq-true_iff _ _).0 (p.0) in
+        let s : k % W ≡ k = mod-eq_of_lt {n = k} {m = W} (omega l) in
+        ap (λ t. va (cond t (raise k (shifted f k x)) (duo 22 (num m) x))) q ∙ raise-is k (shifted f k x)
+          ∙ (λ i. binary 27 (s i) ((shifted-is G fair f kn k x ∙ ap (λ t. binary 28 t (va x)) s) i))
+          ∙ sym (binary-high k m (va x) l (eval-small G fair x) e) ∙ ap (λ t. binary 22 t (va x)) (sym (mod-eq_of_lt {n = m} {m = W} (omega (e, one-le-pow k 2 omega)))))
+      (λ q. ap (λ t. va (cond t (raise k (shifted f k x)) (duo 22 (num m) x))) q)
+
+  pub masked-is : (f : Facts) → Known G f → (m : ℕ) → (x : Exp) → va (masked f m x) ≡ va (duo 22 (num m) x)
+  masked-is f kn m x =
+    let k : ℕ = log2 (m + 1) in
+    let t : Bool = eqb (2 ^ k) (m + 1) && ltb k 256 in
+    by_case (va (cond t (unmasked f k m (lower k x)) (high_masked f m x)) ≡ va (duo 22 (num m) x)) t
+      (λ q. let p : _ = both_true _ _ q in
+        let k256 : k < 256 = (ltb-eq-true_iff k 256).0 (p.1) in
+        let e : 2 ^ k ≡ m + 1 = (eqb-eq-true_iff _ _).0 (p.0) in
+        let lt : m < W = omega (e, pow-le-pow_right {n = 2} omega {i = k} {j = 256} (omega k256)) in
+        let e' : 2 ^ k - 1 ≡ m % W = omega e ∙ sym (mod-eq_of_lt lt) in
+        let all : (y : ℕ) → binary 22 (m % W) y ≡ y % 2 ^ k = λ y. ap (λ t. binary 22 t y) (sym e') ∙ binary-low k y in
+        let y : Exp = lower k x in
+        ap (λ t. va (cond t (unmasked f k m y) (high_masked f m x))) q
+          ∙ by_case (va (unmasked f k m y) ≡ va y % 2 ^ k) (fits f k y)
+            (λ r. ap (λ t. va (cond t y (duo 22 (num m) y))) r ∙ sym (mod-eq_of_lt (fits-is G fair f kn k y r)))
+            (λ r. ap (λ t. va (cond t y (duo 22 (num m) y))) r ∙ all (va y))
+          ∙ lower-is G fair k x ∙ sym (all (va x)))
+      (λ q. ap (λ t. va (cond t (unmasked f k m (lower k x)) (high_masked f m x))) q ∙ high_masked-is f kn m x)
+
+  pub small-num : (n : ℕ) → n < W → va (num n) ≡ n
+  small-num n h = mod-eq_of_lt h
+
+  pub one-is : (f : Facts) → (o : ℕ) → (a : Exp) → va (one f o a) ≡ unary o (va a)
+  one-is f o a = go (numbered a)
+    where
+      go : (q : Option ((k : ℕ) × (a ≡ num k))) → va (elim q [ some p ↦ num (unary o (p.0 % W)) | none ↦ uno o a ]) ≡ unary o (va a)
+      go none = refl
+      go (some p) = small-num _ (unary-small o _ (mod-lt p.0 omega)) ∙ ap (λ t. unary o (va t)) (sym (p.1))
+
+  pub too_big-is : (f : Facts) → Known G f → (m : ℕ) → (a : Exp) → m < W → narrow f (log2 (m + 1)) a ≡ true → binary 17 (va a) m ≡ 0
+  unfolding binary
+  too_big-is f kn m a l h =
+    ap lifter.World.bit ((ltb-eq-false_iff m (va a)).1 (omega (narrow-is G fair f kn (log2 (m + 1)) a h, log2_self-le (m + 1) omega)))
+
+  two_words-is : (f : Facts) → Known G f → (o : ℕ) → (a b : Exp) → va (two_words f o a b) ≡ binary o (va a) (va b)
+  unfolding binary
+  two_words-is f kn o a b = go (numbered a)
+    where
+      special : (m : ℕ) → va (cond (eqb o 22) (masked f m b) (cond (eqb o 28) (shifted f m b) (cond (eqb o 1 && eqb m 0) b (duo o (num m) b)))) ≡ binary o (m % W) (va b)
+      special m = by_case _ (eqb o 22)
+        (λ q. rw q (masked-is f kn m b ∙ ap (λ t. binary t (m % W) (va b)) (sym ((eqb-eq-true_iff o 22).0 q))))
+        (λ q. by_case _ (eqb o 28) (λ z.
+            (λ i. va (cond (q i) (masked f m b) (cond (z i) (shifted f m b) (cond (eqb o 1 && eqb m 0) b (duo o (num m) b)))))
+              ∙ shifted-is G fair f kn m b ∙ ap (λ t. binary t (m % W) (va b)) (sym ((eqb-eq-true_iff o 28).0 z))) (λ z. by_case _ (eqb o 1 && eqb m 0)
+          (λ r. let p : _ = both_true _ _ r in (λ i. va (cond (q i) (masked f m b) (cond (z i) (shifted f m b) (cond (r i) b (duo o (num m) b)))))
+            ∙ (sym (mod-eq_of_lt (eval-small G fair b)) ∙ ap (λ t. t % W) {x = va b} {y = 0 + va b} omega ∙ (λ i. binary (sym ((eqb-eq-true_iff o 1).0 (p.0)) i) (ap (λ t. t % W) (sym ((eqb-eq-true_iff m 0).0 (p.1))) i) (va b))))
+          (λ r. λ i. va (cond (q i) (masked f m b) (cond (z i) (shifted f m b) (cond (r i) b (duo o (num m) b)))))))
+      go : (q : Option ((k : ℕ) × (a ≡ num k))) → va (elim q [ none ↦ elim (numbered b) [ some q ↦ cond (eqb o 17 && (ltb q.0 W && narrow f (log2 (q.0 + 1)) a)) (num 0) (duo o a b) | none ↦ duo o a b ]
+          | some p ↦ elim (numbered b) [ some q ↦ num (binary o (p.0 % W) (q.0 % W))
+            | none ↦ cond (eqb o 22) (masked f p.0 b) (cond (eqb o 28) (shifted f p.0 b) (cond (eqb o 1 && eqb p.0 0) b (duo o a b))) ] ]) ≡ binary o (va a) (va b)
+      go none = compares (numbered b)
+        where
+          compares : (q : Option ((k : ℕ) × (b ≡ num k))) → va (elim q [ some q ↦ cond (eqb o 17 && (ltb q.0 W && narrow f (log2 (q.0 + 1)) a)) (num 0) (duo o a b) | none ↦ duo o a b ]) ≡ binary o (va a) (va b)
+          compares none = refl
+          compares (some q) = by_case _ (eqb o 17 && (ltb q.0 W && narrow f (log2 (q.0 + 1)) a))
+            (λ r. let x : _ = both_true _ _ r in let y : _ = both_true _ _ (x.1) in let l : q.0 < W = (ltb-eq-true_iff q.0 W).0 (y.0) in
+              ap (λ t. va (cond t (num 0) (duo o a b))) r ∙ sym (too_big-is f kn q.0 a l (y.1))
+                ∙ (λ i. binary (sym ((eqb-eq-true_iff o 17).0 (x.0)) i) (va a) (sym (ap va (q.1) ∙ mod-eq_of_lt l) i)))
+            (λ r. ap (λ t. va (cond t (num 0) (duo o a b))) r)
+      go (some p) = deeper (numbered b)
+        where
+          deeper : (q : Option ((k : ℕ) × (b ≡ num k))) → va (elim q [ some q ↦ num (binary o (p.0 % W) (q.0 % W))
+            | none ↦ cond (eqb o 22) (masked f p.0 b) (cond (eqb o 28) (shifted f p.0 b) (cond (eqb o 1 && eqb p.0 0) b (duo o a b))) ]) ≡ binary o (va a) (va b)
+          deeper (some q) = small-num _ (binary-small o _ _ (mod-lt p.0 omega) (mod-lt q.0 omega)) ∙ (λ i. binary o (va (sym (p.1) i)) (va (sym (q.1) i)))
+          deeper none = ap (λ t. va (cond (eqb o 22) (masked f p.0 b) (cond (eqb o 28) (shifted f p.0 b) (cond (eqb o 1 && eqb p.0 0) b (duo o t b))))) (p.1) ∙ special p.0
+            ∙ ap (λ t. binary o (va t) (va b)) (sym (p.1))
+
+  one-test : (o k : ℕ) → (x y : Exp) → (r : Option Exp) → (n m : ℕ) → (eqb o k ≡ true → va y ≡ binary k n m) → (r ≡ some x → va x ≡ binary o n m) → cond (eqb o k) (some y) r ≡ some x → va x ≡ binary o n m
+  one-test o k x y r n m f g h = by_case _ (eqb o k)
+    (λ q. ap va (sym (some-is y x (subst (λ t. cond t (some y) r ≡ some x) q h))) ∙ f q ∙ ap (λ t. binary t n m) (sym ((eqb-eq-true_iff o k).0 q)))
+    (λ q. g (subst (λ t. cond t (some y) r ≡ some x) q h))
+
+  or-left : (n : ℕ) → binary 23 0 n ≡ n
+  unfolding binary
+  or-left n = bit_or_comm 0 n ∙ bit_or-zero n
+  or-right : (n : ℕ) → binary 23 n 0 ≡ n
+  unfolding binary
+  or-right n = bit_or-zero n
+  add-left : (n : ℕ) → n < W → binary 1 0 n ≡ n
+  unfolding binary
+  add-left n h = mod-eq_of_lt {n = 0 + n} {m = W} (omega h) ∙ omega
+  add-right : (n : ℕ) → n < W → binary 1 n 0 ≡ n
+  unfolding binary
+  add-right n h = mod-eq_of_lt {n = n + 0} {m = W} (omega h) ∙ omega
+  sub-right : (n : ℕ) → n < W → binary 3 n 0 ≡ n
+  unfolding binary
+  sub-right n h = omega h
+  none-less : (n : ℕ) → binary 17 0 n ≡ 0
+  unfolding binary
+  none-less n = ap lifter.World.bit ((ltb-eq-false_iff n 0).1 omega)
+
+  without-is : (o : ℕ) → (a b x : Exp) → without o a b ≡ some x → va x ≡ binary o (va a) (va b)
+  without-is o a b x h = by_case _ (is_zero a)
+    (λ q. let z : va a ≡ 0 = is_zero-is G a q in
+      subst (λ t. va x ≡ binary o t (va b)) (sym z)
+        (one-test o 1 x b _ 0 (va b) (λ _. sym (add-left (va b) (eval-small G fair b))) (one-test o 23 x b _ 0 (va b) (λ _. sym (or-left (va b)))
+          (one-test o 17 x (num 0) none 0 (va b) (λ _. sym (none-less (va b))) (λ h. absurd (none-not x h)))) (subst (λ t. cond t first second ≡ some x) q h)))
+    (λ q. let h1 : second ≡ some x = subst (λ t. cond t first second ≡ some x) q h in
+      let r : _ = passes (is_zero b) third x h1 in
+      subst (λ t. va x ≡ binary o (va a) t) (sym (is_zero-is G b (r.0)))
+        (one-test o 1 x a _ (va a) 0 (λ _. sym (add-right (va a) (eval-small G fair a))) (one-test o 23 x a _ (va a) 0 (λ _. sym (or-right (va a)))
+          (one-test o 3 x a none (va a) 0 (λ _. sym (sub-right (va a) (eval-small G fair a))) (λ h. absurd (none-not x h)))) (r.1)))
+    where
+      first : Option Exp
+      first = cond (eqb o 1) (some b) (cond (eqb o 23) (some b) (cond (eqb o 17) (some (num 0)) none))
+      third : Option Exp
+      third = cond (eqb o 1) (some a) (cond (eqb o 23) (some a) (cond (eqb o 3) (some a) none))
+      second : Option Exp
+      second = cond (is_zero b) third none
+
+  floors : (n : ℕ) → n < W → binary 22 (FLOOR % W) n ≡ binary 2 (binary 4 n (32 % W)) (32 % W)
+  unfolding binary
+  floors n h = floor-word G fair n h ∙ sym (mod-eq_of_lt {n = n / 32 * 32} {m = W} (omega h))
+  floors-too : (n : ℕ) → n < W → binary 22 (FLOOR % W) n ≡ binary 2 (32 % W) (binary 4 n (32 % W))
+  unfolding binary
+  floors-too n h = floor-word G fair n h ∙ sym (mod-eq_of_lt {n = n / 32 * 32} {m = W} (omega h)) ∙ ap (λ t. t % W) {x = n / 32 * 32} {y = 32 * (n / 32)} omega
+
+  rounded-is : (o : ℕ) → (a b x : Exp) → rounded o a b ≡ some x → va x ≡ binary o (va a) (va b)
+  rounded-is o a b x h = by_case _ (eqb o 2)
+    (λ q. front (same (duo o a b) (duo 2 (duo 4 (left a) (num 32)) (num 32))) (subst (λ t. cond t both none ≡ some x) q h))
+    (λ q. absurd (none-not x (subst (λ t. cond t both none ≡ some x) q h)))
+    where
+      back : Option Exp
+      back = elim (same (duo o a b) (duo 2 (num 32) (duo 4 (left b) (num 32)))) [ some _ ↦ some (duo 22 (num FLOOR) (left b)) | none ↦ none ]
+      both : Option Exp
+      both = elim (same (duo o a b) (duo 2 (duo 4 (left a) (num 32)) (num 32))) [ some _ ↦ some (duo 22 (num FLOOR) (left a)) | none ↦ back ]
+      behind : (q : Option (duo o a b ≡ duo 2 (num 32) (duo 4 (left b) (num 32)))) → elim q [ some _ ↦ some (duo 22 (num FLOOR) (left b)) | none ↦ none ] ≡ some x → va x ≡ binary o (va a) (va b)
+      behind none k = absurd (none-not x k)
+      behind (some q) k = ap va (sym (some-is _ x k)) ∙ floors-too (va (left b)) (eval-small G fair (left b)) ∙ sym (ap va q)
+      front : (q : Option (duo o a b ≡ duo 2 (duo 4 (left a) (num 32)) (num 32))) → elim q [ some _ ↦ some (duo 22 (num FLOOR) (left a)) | none ↦ back ] ≡ some x → va x ≡ binary o (va a) (va b)
+      front none k = behind (same (duo o a b) (duo 2 (num 32) (duo 4 (left b) (num 32)))) k
+      front (some q) k = ap va (sym (some-is _ x k)) ∙ floors (va (left a)) (eval-small G fair (left a)) ∙ sym (ap va q)
+
+  pub tidy-is : (o : ℕ) → (a b x : Exp) → tidy o a b ≡ some x → va x ≡ binary o (va a) (va b)
+  tidy-is o a b x h = go (rounded o a b) (rounded-is o a b) h
+    where
+      go : (q : Option Exp) → ((y : Exp) → q ≡ some y → va y ≡ binary o (va a) (va b)) → elim q [ some y ↦ some y | none ↦ without o a b ] ≡ some x → va x ≡ binary o (va a) (va b)
+      go none r k = without-is o a b x k
+      go (some y) r k = r x k
+
+  cleaned-is : (f : Facts) → Known G f → (o : ℕ) → (a b : Exp) → va (elim (clean masked f o a b) [ some x ↦ x | none ↦ two_words f o a b ]) ≡ binary o (va a) (va b)
+  cleaned-is f kn o a b = go (clean masked f o a b) (clean-is G fair masked masked-is f kn o a b)
+    where
+      go : (q : Option Exp) → ((x : Exp) → q ≡ some x → va x ≡ binary o (va a) (va b)) → va (elim q [ some x ↦ x | none ↦ two_words f o a b ]) ≡ binary o (va a) (va b)
+      go none h = two_words-is f kn o a b
+      go (some x) h = h x refl
+
+  pub two-is : (f : Facts) → Known G f → (o : ℕ) → (a b : Exp) → va (two f o a b) ≡ binary o (va a) (va b)
+  two-is f kn o a b = go (decided f o a b) (decided-is G fair f kn o a b)
+    where
+      tidied : (q : Option Exp) → ((x : Exp) → q ≡ some x → va x ≡ binary o (va a) (va b)) → va (elim q [ some x ↦ x | none ↦ elim (clean masked f o a b) [ some x ↦ x | none ↦ two_words f o a b ] ]) ≡ binary o (va a) (va b)
+      tidied none h = cleaned-is f kn o a b
+      tidied (some x) h = h x refl
+      go : (q : Option ℕ) → ((v : ℕ) → q ≡ some v → binary o (va a) (va b) ≡ v) → va (elim q [ some v ↦ num v | none ↦ elim (tidy o a b) [ some x ↦ x | none ↦ elim (clean masked f o a b) [ some x ↦ x | none ↦ two_words f o a b ] ] ]) ≡ binary o (va a) (va b)
+      go none h = tidied (tidy o a b) (tidy-is o a b)
+      go (some v) h = let e : binary o (va a) (va b) ≡ v = h v refl in
+        small-num v (subst (λ t. t < W) e (binary-small o _ _ (eval-small G fair a) (eval-small G fair b))) ∙ sym e
+
+  pub equals-is : (a b : Exp) → (f : Facts) → Known G f → va a ≡ va b → Known G (equals a b f)
+  unfolding binary
+  equals-is a b f kn h = go (numbered a)
+    where
+      go : (q : Option ((k : ℕ) × (a ≡ num k))) → Known G (elim q [ some p ↦ (b, p.0) ∷ f | none ↦ elim (numbered b) [ some q ↦ (a, q.0) ∷ f | none ↦ (duo 20 a b, 1) ∷ f ] ])
+      go (some p) = (sym h ∙ ap va (p.1), kn)
+      go none = deeper (numbered b)
+        where
+          deeper : (q : Option ((k : ℕ) × (b ≡ num k))) → Known G (elim q [ some q ↦ (a, q.0) ∷ f | none ↦ (duo 20 a b, 1) ∷ f ])
+          deeper (some q) = (h ∙ ap va (q.1), kn)
+          deeper none = (ap lifter.World.bit ((eqb-eq-true_iff (va a) (va b)).1 h), kn)
+
+  -- What a word says by being zero, or by not being it.
+  abbrev pub Says : Bool → Exp → Type 0
+  Says false e = va e ≡ 0
+  Says true e = va e ≡ 0 → ⊥
+
+  pub learn-is : (t : Bool) → (e : Exp) → (f : Facts) → Known G f → Says t e → Known G (learn t e f)
+  learn-is false (uno o a) f kn h =
+    by_case (Known G (cond (eqb o 21) (learn true a f) ((uno o a, 0) ∷ f))) (eqb o 21)
+      (λ q. subst (λ t. Known G (cond t (learn true a f) ((uno o a, 0) ∷ f))) (sym q)
+        (learn-is true a f kn ((unary-not (va a)).0 (ap (λ t. unary t (va a)) (sym ((eqb-eq-true_iff o 21).0 q)) ∙ h))))
+      (λ q. subst (λ t. Known G (cond t (learn true a f) ((uno o a, 0) ∷ f))) (sym q) (h, kn))
+  learn-is true (uno o a) f kn h =
+    by_case (Known G (cond (eqb o 21) (learn false a f) f)) (eqb o 21)
+      (λ q. subst (λ t. Known G (cond t (learn false a f) f)) (sym q)
+        (learn-is false a f kn ((unary-not (va a)).1 (λ z. h (ap (λ t. unary t (va a)) ((eqb-eq-true_iff o 21).0 q) ∙ z)))))
+      (λ q. subst (λ t. Known G (cond t (learn false a f) f)) (sym q) kn)
+  learn-is false (duo o a b) f kn h =
+    by_case (Known G (cond (eqb o 23) (learn false a (learn false b f)) ((duo o a b, 0) ∷ f))) (eqb o 23)
+      (λ q. subst (λ t. Known G (cond t (learn false a (learn false b f)) ((duo o a b, 0) ∷ f))) (sym q)
+        (let z : _ = binary-or (va a) (va b) (ap (λ t. binary t (va a) (va b)) (sym ((eqb-eq-true_iff o 23).0 q)) ∙ h) in
+          learn-is false a (learn false b f) (learn-is false b f kn (z.1)) (z.0)))
+      (λ q. subst (λ t. Known G (cond t (learn false a (learn false b f)) ((duo o a b, 0) ∷ f))) (sym q) (h, kn))
+  learn-is true (duo o a b) f kn h =
+    let last : Facts = (uno 21 (duo o a b), 0) ∷ f in
+    let other : Facts = cond (leb 16 o && leb o 19) ((duo o a b, 1) ∷ f) last in
+    by_case (Known G (cond (eqb o 20) (equals a b f) other)) (eqb o 20)
+      (λ q. subst (λ t. Known G (cond t (equals a b f) other)) (sym q)
+        (equals-is a b f kn (binary-eq (va a) (va b) (λ z. h (ap (λ t. binary t (va a) (va b)) ((eqb-eq-true_iff o 20).0 q) ∙ z)))))
+      (λ q. subst (λ t. Known G (cond t (equals a b f) other)) (sym q)
+        (by_case (Known G other) (leb 16 o && leb o 19)
+          (λ r. let p : _ = both_true _ _ r in subst (λ t. Known G (cond t ((duo o a b, 1) ∷ f) last)) (sym r)
+            (binary-test o (va a) (va b) ((leb-eq-true_iff 16 o).0 (p.0)) ((leb-eq-true_iff o 19).0 (p.1)) h, kn))
+          (λ r. subst (λ t. Known G (cond t ((duo o a b, 1) ∷ f) last)) (sym r) ((unary-zero (va (duo o a b))).1 h, kn))))
+  learn-is false (num a) f kn h = (h, kn)
+  learn-is true (num a) f kn h = ((unary-zero (va (num a))).1 h, kn)
+  learn-is false (atom a) f kn h = (h, kn)
+  learn-is true (atom a) f kn h = ((unary-zero (va (atom a))).1 h, kn)
+  learn-is false (input a) f kn h = (h, kn)
+  learn-is true (input a) f kn h = ((unary-zero (va (input a))).1 h, kn)
+  learn-is false (code_at a) f kn h = (h, kn)
+  learn-is false (recalled a) f kn h = (h, kn)
+  learn-is true (code_at a) f kn h = ((unary-zero (va (code_at a))).1 h, kn)
+  learn-is true (recalled a) f kn h = ((unary-zero (va (recalled a))).1 h, kn)
+  learn-is false (held k a) f kn h = (h, kn)
+  learn-is true (held k a) f kn h = ((unary-zero (va (held k a))).1 h, kn)
+  learn-is false (kept k a) f kn h = (h, kn)
+  learn-is true (kept k a) f kn h = ((unary-zero (va (kept k a))).1 h, kn)
+  learn-is false (got a) f kn h = (h, kn)
+  learn-is true (got a) f kn h = ((unary-zero (va (got a))).1 h, kn)
+  learn-is false (long a) f kn h = (h, kn)
+  learn-is true (long a) f kn h = ((unary-zero (va (long a))).1 h, kn)
+  learn-is false (reply k a) f kn h = (h, kn)
+  learn-is true (reply k a) f kn h = ((unary-zero (va (reply k a))).1 h, kn)
+  learn-is false (trio o a b m) f kn h = (h, kn)
+  learn-is true (trio o a b m) f kn h = ((unary-zero (va (trio o a b m))).1 h, kn)
+  learn-is false (hashed d) f kn h = (h, kn)
+  learn-is true (hashed d) f kn h = ((unary-zero (va (hashed d))).1 h, kn)
+  learn-is false (asked o a k i) f kn h = (h, kn)
+  learn-is true (asked o a k i) f kn h = ((unary-zero (va (asked o a k i))).1 h, kn)
+  learn-is false (named k a) f kn h = (h, kn)
+  learn-is true (named k a) f kn h = ((unary-zero (va (named k a))).1 h, kn)
+
+  abbrev pub Out : Type 0
+  Out = Result (World Rest) (Ending Rest)
+
+  pub fork_known-is : (f : Facts) → Known G f → (e : Exp) → (z n : Facts → Tree) → (r : Out) →
+    ((g : Facts) → Known G g → va e ≡ 0 → Follows G (z g) r) → ((g : Facts) → Known G g → (va e ≡ 0 → ⊥) → Follows G (n g) r) → Follows G (fork_known f e z n) r
+  fork_known-is f kn e z n r hz hn = by_bool G (is_zero (known f (uno 21 e))) (n f) (fork_on f (known f e) z n) r
+    (λ q. hn f kn ((unary-not (va e)).0 (sym (known-is G f kn (uno 21 e)) ∙ is_zero-is G (known f (uno 21 e)) q)))
+    (λ _. go (known f e) (known-is G f kn e))
+    where
+      go : (x : Exp) → va x ≡ va e → Follows G (fork_on f x z n) r
+      go x same_as = decide (numbered x)
+        where
+          decide : (o : Option ((k : ℕ) × (x ≡ num k))) → Follows G (elim o [ some p ↦ cond (eqb (p.0 % W) 0) (z f) (n f) | none ↦ split x (z (learn false x f)) (n (learn true x f)) ]) r
+          decide none = ((λ q. hz _ (learn-is false x f kn q) (sym same_as ∙ q)), (λ q. hn _ (learn-is true x f kn q) (λ t. q (same_as ∙ t))))
+          decide (some p) =
+            by_bool G (eqb (p.0 % W) 0) (z f) (n f) r
+              (λ q. hz f kn (sym same_as ∙ ap va (p.1) ∙ (eqb-eq-true_iff _ _).0 q))
+              (λ q. hn f kn (λ t. (eqb-eq-false_iff _ _).0 q (sym (ap va (p.1)) ∙ same_as ∙ t)))
+
+  -- What a way to fork has to do.
+  abbrev pub Right_fork : Facts → Forks → Type 0
+  Right_fork f k = (e : Exp) → (z n : Facts → Tree) → (r : Out) → ((g : Facts) → Known G g → va e ≡ 0 → Follows G (z g) r) → ((g : Facts) → Known G g → (va e ≡ 0 → ⊥) → Follows G (n g) r) → Follows G (k e z n) r
+
+  pub fork_less-is : (f : Facts) → Known G f → Right_fork f (fork_less f)
+  fork_less-is f kn e z n r hz hn = go (same e (comparison a b))
+    where
+      a : Exp
+      a = left (left (right e))
+      b : Exp
+      b = right (left (right e))
+      go : (o : Option (e ≡ comparison a b)) → Follows G (elim o [ some _ ↦ fork_known f (duo 16 a b) n z | none ↦ fork_known f e z n ]) r
+      go none = fork_known-is f kn e z n r hz hn
+      go (some q) = let c : _ = compared (va a) (va b) in
+        fork_known-is f kn (duo 16 a b) n z r (λ g kg h. hn g kg (λ t. c.0 h (sym (ap va q) ∙ t))) (λ g kg h. hz g kg (ap va q ∙ c.1 h))
+
+  pub fork_not-is : (f : Facts) → (k : Forks) → Right_fork f k → Right_fork f (fork_not k)
+  fork_not-is f k hk e z n r hz hn = go (same e (uno 21 (inner e)))
+    where
+      go : (o : Option (e ≡ uno 21 (inner e))) → Follows G (elim o [ some _ ↦ k (inner e) n z | none ↦ k e z n ]) r
+      go none = hk e z n r hz hn
+      go (some q) = let u : _ = unary-zero (va (inner e)) in
+        hk (inner e) n z r (λ g kg h. hn g kg (λ t. u.0 h (sym (ap va q) ∙ t))) (λ g kg h. hz g kg (ap va q ∙ u.1 h))
+
+  binary-differ : (a b : ℕ) → (a ≡ b → ⊥) → binary 20 a b ≡ 0
+  unfolding binary
+  binary-differ a b h = ap lifter.World.bit ((eqb-eq-false_iff a b).1 h)
+
+  pub fork_nil-is : (f : Facts) → (k : Forks) → Right_fork f k → Right_fork f (fork_nil k)
+  fork_nil-is f k hk e z n r hz hn = go (same e (duo 20 (left e) (num 0)))
+    where
+      other : (o : Option (e ≡ duo 20 (num 0) (right e))) → Follows G (elim o [ some _ ↦ k (right e) n z | none ↦ k e z n ]) r
+      other none = hk e z n r hz hn
+      other (some q) = hk (right e) n z r (λ g kg h. hn g kg (λ t. binary-ne 0 (va (right e)) (sym (ap va q) ∙ t) (sym h))) (λ g kg h. hz g kg (ap va q ∙ by_nil (va (right e)) h))
+        where
+          by_nil : (x : ℕ) → (x ≡ 0 → ⊥) → binary 20 0 x ≡ 0
+          by_nil x h = binary-differ 0 x (λ q. h (sym q))
+      go : (o : Option (e ≡ duo 20 (left e) (num 0))) → Follows G (elim o [ some _ ↦ k (left e) n z | none ↦ elim (same e (duo 20 (num 0) (right e))) [ some _ ↦ k (right e) n z | none ↦ k e z n ] ]) r
+      go none = other (same e (duo 20 (num 0) (right e)))
+      go (some q) = hk (left e) n z r (λ g kg h. hn g kg (λ t. binary-ne (va (left e)) 0 (sym (ap va q) ∙ t) h)) (λ g kg h. hz g kg (ap va q ∙ binary-differ (va (left e)) 0 h))
+
+  pub fork-is : (f : Facts) → Known G f → Right_fork f (fork f)
+  fork-is f kn = let last : Forks = fork_nil (fork_less f) in fork_not-is f (fork_not (fork_not (fork_not last))) (fork_not-is f (fork_not (fork_not last))
+    (fork_not-is f (fork_not last) (fork_not-is f last (fork_nil-is f (fork_less f) (fork_less-is f kn)))))
+
+  pub seek-is : (ws : List (Exp × Exp)) → (f : Facts) → Known G f → (key base : Exp) → (c : Facts → Exp → Tree) → (r : Out) → (s : ℕ → ℕ) → va base ≡ s (va key) →
+    ((g : Facts) → (x : Exp) → Known G g → va x ≡ written G s ws (va key) → Follows G (c g x) r) → Follows G (seek f ws key base c) r
+  unfolding write
+  seek-is [] f kn key base c r s hb h = h f (known f base) kn (known-is G f kn base ∙ hb)
+  seek-is (p ∷ ws) f kn key base c r s hb h =
+    go (λ g kg ne. seek-is ws g kg key base c r s hb (λ g x kx q. h g x kx (q ∙ sym (other ne)))) (same p.0 key)
+    where
+      hit : va key ≡ va p.0 → va p.1 ≡ written G s (p ∷ ws) (va key)
+      hit q = sym (ap (λ t. cond t (va p.1) (written G s ws (va key))) ((eqb-eq-true_iff _ _).1 q))
+      other : (va key ≡ va p.0 → ⊥) → written G s (p ∷ ws) (va key) ≡ written G s ws (va key)
+      other q = ap (λ t. cond t (va p.1) (written G s ws (va key))) ((eqb-eq-false_iff _ _).1 q)
+      go : ((g : Facts) → Known G g → (va key ≡ va p.0 → ⊥) → Follows G (seek g ws key base c) r) → (o : Option (p.0 ≡ key)) →
+        Follows G (elim o [ some _ ↦ c f p.1 | none ↦ fork f (two f 20 key p.0) (λ g. seek g ws key base c) (λ g. c g p.1) ]) r
+      go rest (some q) = h f p.1 kn (hit (sym (ap va q)))
+      go rest none = fork-is f kn (two f 20 key p.0) _ _ r
+        (λ g kg z. rest g kg (λ e. binary-ne (va key) (va p.0) (sym (two-is f kn 20 key p.0) ∙ z) e))
+        (λ g kg z. h g p.1 kg (hit (binary-eq (va key) (va p.0) (λ t. z (two-is f kn 20 key p.0 ∙ t)))))
+
+written-small : {Rest : Type 0} → (G : Scene Rest) → Fair G → (s : ℕ → ℕ) → ((i : ℕ) → s i < W) → (ws : List (Exp × Exp)) → (i : ℕ) → written G s ws i < W
+unfolding write
+written-small G fair s h [] i = h i
+written-small G fair s h (p ∷ ws) i = go (eqb i (eval G p.0)) (written-small G fair s h ws i)
+  where
+    go : (t : Bool) → written G s ws i < W → cond t (eval G p.1) (written G s ws i) < W
+    go true k = eval-small G fair p.1
+    go false k = k
+
+-- What a term says of the chain has words.
+pub chain-words : {Rest : Type 0} → (G : Scene Rest) → Fair G → (s : SChain) → Words (chain_of G s)
+chain-words G fair s = record { storage = written-small G fair _ (fair.storage s.epoch) s.stored; transient = written-small G fair _ (fair.transient s.epoch) s.passing }

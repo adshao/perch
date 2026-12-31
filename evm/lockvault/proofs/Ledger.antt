@@ -1,0 +1,65 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- What main.rt does to a vault, as pure functions. Contracts.antt proves that
+-- these are what the Rattle contracts promise. The proof about the EVM runtime
+-- compiles this same file and proves that storage follows them.
+mod Ledger where
+from Rattle.lockvault.specs use Address, Ask, Row, at, fee, quote
+from RattleGenerated.Prelude use [], List, ℕ, ◌+◌, ◌++◌, ◌-◌, ◌<◌, ◌∷◌, ◌≤◌
+
+pub record Ledger : Type 0 where
+  pub assets : ℕ
+  pub supply : ℕ
+  pub rows : List Row
+  pub asks : List Ask
+  pub lock : ℕ
+
+-- The accessors.
+abbrev pub shares_of : Ledger → Address → ℕ
+shares_of v who = at v.rows who
+abbrev pub with_assets : Ledger → ℕ → Ledger
+with_assets v x = record { assets = x; supply = v.supply; rows = v.rows; asks = v.asks; lock = v.lock }
+abbrev pub with_supply : Ledger → ℕ → Ledger
+with_supply v x = record { assets = v.assets; supply = x; rows = v.rows; asks = v.asks; lock = v.lock }
+abbrev pub with_held : Ledger → Address → ℕ → Ledger
+with_held v who x = record { assets = v.assets; supply = v.supply; rows = v.rows ++ (who, x) ∷ []; asks = v.asks; lock = v.lock }
+abbrev pub with_ask : Ledger → ℕ → Address → ℕ → ℕ → Ledger
+with_ask v kind who x y = record { assets = v.assets; supply = v.supply; rows = v.rows; asks = v.asks ++ (kind, (who, (x, y))) ∷ []; lock = v.lock }
+abbrev pub with_lock : Ledger → ℕ → Ledger
+with_lock v x = record { assets = v.assets; supply = v.supply; rows = v.rows; asks = v.asks; lock = x }
+
+-- When each function returns true, and the vault that it then leaves.
+abbrev pub cap : ℕ
+cap = 18446744073709551615
+
+-- A deposit reads the vault only after the token has answered.
+abbrev pub DepositFits : Ledger → Address → ℕ → Type 0
+DepositFits v who n = let m = quote n v.supply v.assets in
+  (v.assets ≤ cap) × (v.supply ≤ cap) × (shares_of v who ≤ v.supply) × (v.assets + n ≤ cap) × (0 < m) × (v.supply + m ≤ cap)
+abbrev pub collected : Ledger → Address → ℕ → Ledger
+collected v who n = with_ask (with_lock v 1) 1 who n 0
+abbrev pub credited : Ledger → Address → ℕ → Ledger
+credited v who n = let m = quote n v.supply v.assets in
+  with_lock (with_held (with_supply (with_assets v (v.assets + n)) (v.supply + m)) who (shares_of v who + m)) 0
+abbrev pub deposited : Ledger → Address → ℕ → Ledger
+deposited v who n = credited (collected v who n) who n
+
+abbrev pub RedeemFits : Ledger → Address → ℕ → Type 0
+RedeemFits v who n =
+  (v.assets ≤ cap) × (v.supply ≤ cap) × (shares_of v who ≤ v.supply) × (n ≤ shares_of v who) × (0 < quote n v.assets v.supply)
+abbrev pub burned : Ledger → Address → ℕ → Ledger
+burned v who n = let out = quote n v.assets v.supply in
+  with_ask (with_held (with_supply (with_assets (with_lock v 1) (v.assets - out)) (v.supply - n)) who (shares_of v who - n)) 0 who out 0
+abbrev pub redeemed : Ledger → Address → ℕ → Ledger
+redeemed v who n = with_lock (burned v who n) 0
+
+-- The three requests of a loan, one after another.
+abbrev pub LendFits : Ledger → ℕ → Type 0
+LendFits v n = (v.assets ≤ cap) × (n ≤ v.assets) × (v.assets + fee n ≤ cap)
+abbrev pub lending : Ledger → Address → ℕ → Ledger
+lending v who n = with_ask (with_lock v 1) 0 who n 0
+abbrev pub telling : Ledger → Address → ℕ → Ledger
+telling v who n = with_ask (lending v who n) 2 who n (fee n)
+abbrev pub returning : Ledger → Address → ℕ → Ledger
+returning v who n = with_ask (telling v who n) 1 who (n + fee n) 0
+abbrev pub lent : Ledger → Address → ℕ → Ledger
+lent v who n = with_lock (with_assets (returning v who n) (v.assets + fee n)) 0

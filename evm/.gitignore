@@ -1,0 +1,10 @@
+build/
+__pycache__/
+.DS_Store
+# What `perch build` makes.
+/token/out/
+**/proofs/antt-project.json
+/token/src/abi.rt
+/tool/test/out/
+/tool/test/src/abi.rt
+/tool/test/src/i_other.rt

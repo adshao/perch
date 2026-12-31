@@ -1,0 +1,13 @@
+name = "sample"
+interface = "interface/ISample.sol"
+contract = "ISample"
+constructor = "(string memory named, uint64 start, address[] memory friends) payable"
+calls = ["IOther"]
+kept = 2
+
+[parts]
+far = ["setLabel", "labelOf", "deep", "limits"]
+further = ["mode", "echoed", "pointed"]
+
+[texts]
+greeting = "This text is longer than the 32 bytes of a word: ä"

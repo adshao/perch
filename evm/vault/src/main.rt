@@ -1,0 +1,65 @@
+// SPDX-License-Identifier: Apache-2.0
+//! A share vault for one holder. Every guard precedes the first write.
+#![targets("x86_64-linux")]
+
+const CAP: u128 = 18446744073709551615;
+
+/// Mint shares for `amount` assets, rounding in favor of the vault.
+#[total]
+pub fn deposit(assets: &mut u128, supply: &mut u128, held: &mut u128, amount: u128) -> bool
+    ensures fair { specs.Fair assets.old supply.old assets.new supply.new }
+    ensures paid { result ≡ true → assets.new ≡ assets.old + amount }
+    ensures minted { result ≡ true → supply.new ≡ supply.old + specs.quote amount supply.old assets.old }
+    ensures credit { result ≡ true → held.new ≡ held.old + specs.quote amount supply.old assets.old }
+    ensures nonzero { result ≡ true → held.old < held.new }
+    ensures rejected { result ≡ false → (assets.new ≡ assets.old) × (supply.new ≡ supply.old) × (held.new ≡ held.old) }
+{
+    let cap = CAP;
+    if cap < *assets { return false; }
+    if cap < *supply { return false; }
+    if *supply < *held { return false; }
+    if cap - *assets < amount { return false; }
+    let minted = amount * (*supply + 1) / (*assets + 1);
+    if minted < 1 { return false; }
+    if cap - *supply < minted { return false; }
+    *assets = *assets + amount;
+    *supply = *supply + minted;
+    *held = *held + minted;
+    true
+}
+
+/// Burn `shares` for assets, again rounding in favor of the vault.
+#[total]
+pub fn redeem(assets: &mut u128, supply: &mut u128, held: &mut u128, shares: u128) -> bool
+    ensures fair { specs.Fair assets.old supply.old assets.new supply.new }
+    ensures paid { result ≡ true → assets.new + specs.quote shares assets.old supply.old ≡ assets.old }
+    ensures burned { result ≡ true → supply.new + shares ≡ supply.old }
+    ensures debit { result ≡ true → held.new + shares ≡ held.old }
+    ensures nonzero { result ≡ true → assets.new < assets.old }
+    ensures rejected { result ≡ false → (assets.new ≡ assets.old) × (supply.new ≡ supply.old) × (held.new ≡ held.old) }
+{
+    let cap = CAP;
+    if cap < *assets { return false; }
+    if cap < *supply { return false; }
+    if *supply < *held { return false; }
+    if *held < shares { return false; }
+    let paid = shares * (*assets + 1) / (*supply + 1);
+    if paid < 1 { return false; }
+    *assets = *assets - paid;
+    *supply = *supply - shares;
+    *held = *held - shares;
+    true
+}
+
+fn main() -> u8 {
+    let mut a = 0u128;
+    let mut s = 0u128;
+    let mut h = 0u128;
+    if !deposit(&mut a, &mut s, &mut h, 10) || a != 10 || s != 10 || h != 10 { return 1; }
+    a = 20;
+    if !deposit(&mut a, &mut s, &mut h, 10) || a != 30 || s != 15 || h != 15 { return 2; }
+    if deposit(&mut a, &mut s, &mut h, 1) || a != 30 { return 3; }
+    if !redeem(&mut a, &mut s, &mut h, 15) || a != 1 || s != 0 || h != 0 { return 4; }
+    if redeem(&mut a, &mut s, &mut h, 1) { return 5; }
+    0
+}

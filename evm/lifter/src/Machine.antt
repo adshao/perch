@@ -1,0 +1,156 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- How the EVM runs code: it reads instructions, moves words on the stack, and jumps.
+--
+-- What the other instructions do is given as an `Instructions`, so whatever is proved here holds
+-- for each way to model memory, storage and other contracts. Gas isn't counted: this is a run
+-- that has enough of it.
+from Prim.Native.Nat use ℕ, suc, zero, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌%◌, ◌^◌
+from native.Bool use eqb, leb, ltb
+from std.Bool use Bool, cond, false
+from std.List use List, [], ◌∷◌
+from std.Option use Option, none, some
+
+-- What an instruction takes from the stack, and whether it puts a word back, puts none or ends the run.
+pub data Shape : Type 0 where
+  unknown : Shape
+  valued : ℕ → Shape
+  silent : ℕ → Shape
+  final : ℕ → Shape
+
+-- `V` is all that isn't the stack, such as memory and storage, and `O` how a run can end.
+-- The words that an instruction takes come with the top of the stack first.
+pub record Instructions (V O : Type 0) : Type 0 where
+  pub shape : ℕ → Shape
+  -- Some instructions aren't allowed, such as one that writes to storage in a call that may only read. Then the run ends so.
+  pub allows : ℕ → List ℕ → V → Bool
+  pub breaks : O
+  pub gives : ℕ → List ℕ → V → ℕ
+  pub leaves : ℕ → List ℕ → V → V
+  pub ends : ℕ → List ℕ → V → O
+
+-- Code is its number of bytes and those bytes as one number, the first byte the highest.
+-- Behind it the EVM reads zeros.
+pub record Code : Type 0 where
+  pub size : ℕ
+  pub bytes : ℕ
+
+-- `n` bytes from `at` on.
+abbrev pub read : Code → ℕ → ℕ → ℕ
+read c at n = c.bytes * 256 ^ (at + n) / 256 ^ c.size % 256 ^ n
+
+pub data Kind : Type 0 where
+  pushes : ℕ → Kind
+  copies : ℕ → Kind
+  swaps : ℕ → Kind
+  drops jumps jumps_if marks counts : Kind
+  acts : ℕ → Kind
+
+abbrev pub kind_of : ℕ → Kind
+kind_of b =
+    cond (leb 96 b) (cond (leb b 127) (pushes (b - 95))
+      (cond (leb b 143) (copies (b - 128)) (cond (leb b 159) (swaps (b - 144)) (acts b))))
+    (cond (eqb b 95) (pushes 0) (cond (eqb b 80) drops (cond (eqb b 86) jumps
+      (cond (eqb b 87) jumps_if (cond (eqb b 88) counts (cond (eqb b 91) marks (acts b)))))))
+
+abbrev pub length_of : Kind → ℕ
+length_of (pushes n) = suc n
+length_of _ = 1
+
+-- A jump has to land on a JUMPDEST that is an instruction, and not a part of what another pushes.
+abbrev pub walk : ℕ → Code → ℕ → ℕ → Bool
+walk zero c at to = false
+walk (suc fuel) c at to =
+    cond (eqb at to) (eqb (read c at 1) 91)
+      (cond (ltb to at) false (walk fuel c (at + length_of (kind_of (read c at 1))) to))
+
+abbrev pub lands : Code → ℕ → Bool
+lands c to = cond (ltb to c.size) (walk (suc to) c 0 to) false
+
+-- The three functions on stacks are also used for stacks of unknown values.
+abbrev pub nth {ℓ} : {A : Type ℓ} → ℕ → List A → Option A
+nth i [] = none
+nth zero (x ∷ xs) = some x
+nth (suc i) (x ∷ xs) = nth i xs
+
+abbrev pub put {ℓ} : {A : Type ℓ} → ℕ → A → List A → List A
+put i v [] = []
+put zero v (x ∷ xs) = v ∷ xs
+put (suc i) v (x ∷ xs) = x ∷ put i v xs
+
+abbrev pub taken {ℓ} : {A : Type ℓ} → A → Option (List A × List A) → Option (List A × List A)
+taken x none = none
+taken x (some p) = some (x ∷ p.0, p.1)
+
+abbrev pub take {ℓ} : {A : Type ℓ} → ℕ → List A → Option (List A × List A)
+take zero xs = some ([], xs)
+take (suc n) [] = none
+take (suc n) (x ∷ xs) = taken x (take n xs)
+
+abbrev pub len {ℓ} : {A : Type ℓ} → List A → ℕ
+len [] = 0
+len (x ∷ xs) = suc (len xs)
+
+-- `failed` is for all that uses up the gas: a bad jump, too few or too many words, an unknown instruction.
+pub data State (V O : Type 0) : Type 0 where
+  at : ℕ → List ℕ → V → State V O
+  ended : O → State V O
+  failed : State V O
+
+abbrev pub fit : {V O : Type 0} → ℕ → List ℕ → V → State V O
+fit pc st v = cond (leb (len st) 1024) (at pc st v) failed
+
+abbrev pub land : {V O : Type 0} → Code → ℕ → List ℕ → V → State V O
+land c to st v = cond (lands c to) (at to st v) failed
+
+mod _ {V O : Type 0} (I : Instructions V O) (c : Code) where
+  abbrev pub act_on : Shape → ℕ → ℕ → List ℕ → V → State V O
+  act_on unknown b pc st v = failed
+  act_on (valued n) b pc st v = go (take n st)
+    where
+      go : Option (List ℕ × List ℕ) → State V O
+      go none = failed
+      go (some p) = cond (I.allows b p.0 v) (fit pc (I.gives b p.0 v ∷ p.1) (I.leaves b p.0 v)) (ended I.breaks)
+  act_on (silent n) b pc st v = go (take n st)
+    where
+      go : Option (List ℕ × List ℕ) → State V O
+      go none = failed
+      go (some p) = cond (I.allows b p.0 v) (at pc p.1 (I.leaves b p.0 v)) (ended I.breaks)
+  act_on (final n) b pc st v = go (take n st)
+    where
+      go : Option (List ℕ × List ℕ) → State V O
+      go none = failed
+      go (some p) = cond (I.allows b p.0 v) (ended (I.ends b p.0 v)) (ended I.breaks)
+
+  -- `pc` is where the instruction starts.
+  abbrev pub perform : Kind → ℕ → List ℕ → V → State V O
+  perform (pushes n) pc st v = fit (pc + suc n) (read c (suc pc) n ∷ st) v
+  perform (copies i) pc st v = go (nth i st)
+    where
+      go : Option ℕ → State V O
+      go none = failed
+      go (some x) = fit (pc + 1) (x ∷ st) v
+  perform (swaps i) pc [] v = failed
+  perform (swaps i) pc (x ∷ st) v = go (nth i st)
+    where
+      go : Option ℕ → State V O
+      go none = failed
+      go (some y) = at (pc + 1) (y ∷ put i x st) v
+  perform drops pc [] v = failed
+  perform drops pc (x ∷ st) v = at (pc + 1) st v
+  perform jumps pc [] v = failed
+  perform jumps pc (to ∷ st) v = land c to st v
+  perform jumps_if pc [] v = failed
+  perform jumps_if pc (to ∷ []) v = failed
+  perform jumps_if pc (to ∷ x ∷ st) v = cond (eqb x 0) (at (pc + 1) st v) (land c to st v)
+  perform marks pc st v = at (pc + 1) st v
+  perform counts pc st v = fit (pc + 1) (pc ∷ st) v
+  perform (acts b) pc st v = act_on (I.shape b) b (pc + 1) st v
+
+  abbrev pub step : State V O → State V O
+  step (at pc st v) = perform (kind_of (read c pc 1)) pc st v
+  step (ended o) = ended o
+  step failed = failed
+
+  abbrev pub run : ℕ → State V O → State V O
+  run zero s = s
+  run (suc n) s = run n (step s)

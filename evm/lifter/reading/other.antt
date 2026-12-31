@@ -1,0 +1,90 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- How to read a contract from any other compiler: from one place where a jump may land to the next.
+from Prim.Native.Nat use ℕ, suc, ◌-◌, ◌<◌, ◌^◌
+from contract use code, faithful, table, table-right
+from loops use cut-right, cuts, parts, parts-fit
+pub from loops use names, names-small
+from lifter.Cases use End, Step, Way, Went, ending, judge, ordered
+from lifter.Flow use every-flow, trace
+from lifter.Machine use at, ended, run
+from lifter.Places use Facts, Known
+from lifter.Program use Result, halted, nothing
+from lifter.Rule use met
+from lifter.Stretch use LONG, Stage, all_proper
+from lifter.Sound use Closed
+from lifter.Terms use Exp, Fair, Ordinary, Scene, Words, duo, num
+from lifter.Trail use every-trail, met_by, met_by-fair, never-back, no_names, trail
+from lifter.Walk use Tree, fresh
+from lifter.World use Call, Chain, Ending, Outside, World, allows_of, begun, ends_of, evm, gives_of, leaves_of, reverts
+from std.Bool use Bool, false, true
+from std.List use List, []
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use refl, ◌≡◌
+
+-- All that a call may do, if these facts hold when it comes.
+abbrev pub tree : Facts → Tree
+tree f = trace cuts parts table 1000 0 [] (fresh f)
+
+-- The same, but over some stretches that have a proof of their own.
+abbrev pub tree_over : List Stage → Facts → Tree
+tree_over qs f = trail qs table 1000 0 [] (fresh f)
+
+-- How the contract writes an address that it read from storage: Solidity takes the last 20 bytes.
+abbrev pub shown : Exp → Exp
+shown a = duo 22 (num (2 ^ 160 - 1)) a
+
+mod _ {Rest : Type 0} (O : Outside Rest) (C : Call) (o : Ordinary O C) (c : Chain Rest) (w : Words c) (f : Facts) where
+  abbrev pub scene : Scene Rest
+  scene = met O C o c w names names-small (tree f)
+
+  -- What a run did, which the check found right.
+  pub record Ran (check : List Step → End → Bool) : Type 0 where
+    pub steps : List Step
+    pub end : End
+    pub found : check steps end ≡ true
+    pub went : Went scene steps
+    pub comes : (m : ℕ) × (run (evm O C) code m (at 0 [] (begun O C c)) ≡ ended (ending scene end))
+
+  -- If a check finds every way through the tree right, then every run of the bytecode ends as one of them does.
+  pub every : (check : List Step → End → Bool) → ordered 0 (tree f) ≡ true → judge check [] (tree f) ≡ true → Known scene f → Ran check
+  every check in_order right known =
+    let r : Way O C c names check scene [] _ = every-flow O C o c w names names-small cuts parts table 1000 f check in_order right known in
+    record { steps = r.steps; end = r.end; found = r.found; went = r.went tt;
+      comes = faithful (allows_of O C) (reverts 0 0) (gives_of O C) (leaves_of O C) (ends_of O C) cuts parts names 1000 (begun O C c) (ending scene r.end) (cut-right O C o.writes) (parts-fit O C o.writes) (r.comes) }
+
+pub no-landing : Closed code
+no-landing = never-back code table table-right refl
+
+-- A run of so many instructions.
+mod _ {Rest : Type 0} (O : Outside Rest) (C : Call) (o : Ordinary O C) (c : Chain Rest) (w : Words c) (qs : List Stage) (good : all_proper table qs ≡ true) (f : Facts) (m : ℕ) (less : suc m < LONG) where
+  abbrev pub scene_over : Scene Rest
+  scene_over = met_by O C o c w code table table-right no-landing qs good m less (tree_over qs f)
+
+  pub scene_over-fair : Fair scene_over
+  scene_over-fair = met_by-fair O C o c w code table table-right no-landing qs good m less (tree_over qs f)
+
+  -- What it did, which the check found right.
+  pub record Over (check : List Step → End → Bool) (e : Ending Rest) : Type 0 where
+    pub steps : List Step
+    pub end : End
+    pub found : check steps end ≡ true
+    pub went : Went scene_over steps
+    pub comes : e ≡ ending scene_over end
+
+  -- If a check finds every way through the tree right, then a run that ends has undone all that it did, or ends as one
+  -- of them does.
+  pub every_over : (check : List Step → End → Bool) → ordered 0 (tree_over qs f) ≡ true → judge check [] (tree_over qs f) ≡ true → Known scene_over f →
+    (e : Ending Rest) → run (evm O C) code m (at 0 [] (begun O C c)) ≡ ended e → ((n : ℕ) × ((b : ℕ) × (e ≡ reverts n b))) ⊎ Over check e
+  every_over check in_order right known e h = go (every-trail O C o c w code table table-right no-landing qs good 1000 f check in_order right m less known e h)
+    where
+      End_of : Type 0
+      End_of = Result (World Rest) (Ending Rest)
+      same : {x : Ending Rest} → ◌≡◌ {A = End_of} (halted e) (halted x) → e ≡ x
+      same q = grind_qf q
+      go : ((n : ℕ) × ((b : ℕ) × (e ≡ reverts n b))) ⊎ Way O C c no_names check scene_over [] (halted e) → ((n : ℕ) × ((b : ℕ) × (e ≡ reverts n b))) ⊎ Over check e
+      go (inl q) = inl q
+      go (inr r) = inr (record { steps = r.steps; end = r.end; found = r.found; went = r.went tt; comes = ends (r.comes) })
+        where
+          ends : (◌≡◌ {A = End_of} (halted e) nothing) ⊎ (◌≡◌ {A = End_of} (halted e) (halted (ending scene_over r.end))) → e ≡ ending scene_over r.end
+          ends (inl q) = absurd (grind_qf q)
+          ends (inr q) = same q

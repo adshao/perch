@@ -1,0 +1,300 @@
+// SPDX-License-Identifier: Apache-2.0
+//! Solidity's encoding of what a call takes and gives. Values that Solidity's
+//! decoder refuses are refused here too, with no data.
+//!
+//! `perch bind` writes calls to these functions from an interface.
+
+use crate::bytes::Bytes;
+use crate::env::{Address, Env};
+use crate::int::I256;
+use crate::refuse::{no_variant, out_of_range, too_long};
+use crate::word::U256;
+
+/// What a call gives, or the data that it reverts with.
+pub type Outcome<T> = Result<T, Bytes>;
+
+/// A refusal with no data.
+pub fn silent() -> Bytes {
+    Bytes::new(0)
+}
+
+/// An error without arguments.
+pub fn plain(selector: u32) -> Bytes {
+    let mut out = Bytes::new(4);
+    out.set_start(selector);
+    out
+}
+
+/// Solidity's `Error(string)`, which `require` and `revert` give with a reason.
+pub fn because(reason: &Bytes) -> Bytes {
+    let mut out = Bytes::new(68 + padded(reason.len()));
+    out.set_start(0x08c379a0);
+    put_string(&mut out, 4, 4, 36, reason);
+    out
+}
+
+/// How much room some bytes take in whole words.
+pub fn padded(len: u32) -> u32 {
+    (len + 31) & 0xffff_ffe0
+}
+
+/// Where encoded values come from: a call's input, or what another contract answered.
+pub trait Source {
+    fn size(&self) -> u32;
+    /// The 32 bytes from here on, which are inside unless this is a call's input.
+    fn word(&self, at: u32) -> U256;
+    fn part(&self, at: u32, len: u32) -> Bytes;
+    /// Solidity has a panic for lengths that no memory has, but not in a call's input.
+    fn check_count(&self, count: U256) {}
+}
+
+impl Source for Env {
+    #[inline]
+    fn size(&self) -> u32 {
+        Env::size(self)
+    }
+
+    #[inline]
+    fn word(&self, at: u32) -> U256 {
+        Env::word(self, at)
+    }
+
+    #[inline]
+    fn part(&self, at: u32, len: u32) -> Bytes {
+        self.input(at, len)
+    }
+}
+
+impl Source for Bytes {
+    #[inline]
+    fn size(&self) -> u32 {
+        self.len()
+    }
+
+    #[inline]
+    fn word(&self, at: u32) -> U256 {
+        Bytes::word(self, at)
+    }
+
+    #[inline]
+    fn part(&self, at: u32, len: u32) -> Bytes {
+        self.slice(at, len)
+    }
+
+    #[inline]
+    fn check_count(&self, count: U256) {
+        if count >> 64 != U256::ZERO {
+            too_long();
+        }
+    }
+}
+
+/// Refuse a source with fewer words than this after its start.
+pub fn need<S: Source>(from: &S, start: u32, words: u32) -> Outcome<()> {
+    if from.size() < start + 32 * words { Err(silent()) } else { Ok(()) }
+}
+
+/// A number of this many bits, fewer than 256.
+pub fn unsigned<S: Source>(from: &S, at: u32, bits: u32) -> Outcome<U256> {
+    let word = from.word(at);
+    if word >> bits == U256::ZERO { Ok(word) } else { Err(silent()) }
+}
+
+/// A signed number of this many bits.
+pub fn signed<S: Source>(from: &S, at: u32, bits: u32) -> Outcome<I256> {
+    let word = from.word(at);
+    let number = I256::of(word << (256 - bits)).right(256 - bits);
+    if number.bits() == word { Ok(number) } else { Err(silent()) }
+}
+
+/// Bytes at the left of a word, this many bits of them.
+pub fn leading<S: Source>(from: &S, at: u32, bits: u32) -> Outcome<U256> {
+    let word = from.word(at);
+    if word << bits == U256::ZERO { Ok(word) } else { Err(silent()) }
+}
+
+pub fn address<S: Source>(from: &S, at: u32) -> Outcome<Address> {
+    Ok(Address::of(unsigned(from, at, 160)?))
+}
+
+pub fn flag<S: Source>(from: &S, at: u32) -> Outcome<bool> {
+    let word = from.word(at);
+    if word > U256::ONE { Err(silent()) } else { Ok(word == U256::ONE) }
+}
+
+/// A number as one of an enum's values, of which there are this many. Solidity has a panic for others.
+pub fn variant(x: U256, count: u32) -> u32 {
+    if x >= U256::from(count as u128) {
+        no_variant();
+    }
+    x.low() as u32
+}
+
+/// Where a struct with parts of any length starts. The word at `at` says how far after `start` that is.
+pub fn inside<S: Source>(from: &S, start: u32, at: u32, words: u32) -> Outcome<u32> {
+    let offset = from.word(at);
+    if offset >> 32 != U256::ZERO || offset + U256::from(start as u128) >= U256::from(from.size() as u128) {
+        return Err(silent());
+    }
+    let place = offset.low() as u32 + start;
+    need(from, place, words)?;
+    Ok(place)
+}
+
+/// Where the items of a list start and how many there are. The word at `at` says how far
+/// after `start` the list is.
+fn list<S: Source>(from: &S, start: u32, at: u32, size: u32) -> Outcome<(u32, u32)> {
+    let (offset, end) = (from.word(at), U256::from(from.size() as u128));
+    if offset >> 32 != U256::ZERO || offset.wrapping_add(U256::from(start as u128 + 31)) >= end {
+        return Err(silent());
+    }
+    let place = offset.low() as u32 + start;
+    let count = from.word(place);
+    from.check_count(count);
+    let bytes = count.wrapping_mul(U256::from(size as u128));
+    if count >> 32 != U256::ZERO || U256::from(place as u128 + 32).wrapping_add(bytes) > end {
+        return Err(silent());
+    }
+    Ok((place + 32, count.low() as u32))
+}
+
+/// `bytes` or `string`
+pub fn string<S: Source>(from: &S, start: u32, at: u32) -> Outcome<Bytes> {
+    let (place, len) = list(from, start, at, 1)?;
+    Ok(from.part(place, len))
+}
+
+/// A list of values with one word each. The words aren't checked.
+#[derive(Drop)]
+pub struct Words {
+    bytes: Bytes,
+}
+
+impl Words {
+    /// This many zeros.
+    pub fn new(count: u32) -> Words {
+        Words { bytes: Bytes::new(32 * count) }
+    }
+
+    #[inline]
+    pub fn len(&self) -> u32 {
+        self.bytes.len() / 32
+    }
+
+    pub fn get(&self, i: u32) -> U256 {
+        if i >= self.len() {
+            out_of_range();
+        }
+        self.bytes.word(32 * i)
+    }
+
+    pub fn set(&mut self, i: u32, word: U256) {
+        if i >= self.len() {
+            out_of_range();
+        }
+        self.bytes.set_word(32 * i, word);
+    }
+
+    /// The words, one after the other, without their number.
+    pub fn bytes(&self) -> &Bytes {
+        &self.bytes
+    }
+
+    pub fn into_bytes(self) -> Bytes {
+        self.bytes
+    }
+
+    /// Whether every word has at most this many bits.
+    pub fn fit(&self, bits: u32) -> bool {
+        let mut i = 0;
+        while i < self.len() {
+            if self.bytes.word(32 * i) >> bits != U256::ZERO {
+                return false;
+            }
+            i += 1;
+        }
+        true
+    }
+}
+
+impl Words {
+    /// Whether every word is a signed number of this many bits.
+    pub fn fit_signed(&self, bits: u32) -> bool {
+        let mut i = 0;
+        while i < self.len() {
+            let word = self.bytes.word(32 * i);
+            if I256::part(word, 0, bits).bits() != word {
+                return false;
+            }
+            i += 1;
+        }
+        true
+    }
+
+    /// The same numbers without their surplus bits, as Solidity took them before 0.8.
+    pub fn cut(mut self, bits: u32, signed: bool) -> Words {
+        let mut i = 0;
+        while i < self.len() {
+            let word = self.bytes.word(32 * i);
+            let word = if signed { I256::part(word, 0, bits).bits() } else { word.part(0, bits) };
+            self.bytes.set_word(32 * i, word);
+            i += 1;
+        }
+        self
+    }
+}
+
+/// A list of values with one word each, which are signed numbers of this many bits.
+pub fn signed_words<S: Source>(from: &S, start: u32, at: u32, bits: u32) -> Outcome<Words> {
+    let words = words(from, start, at, 256)?;
+    if bits < 256 && !words.fit_signed(bits) { Err(silent()) } else { Ok(words) }
+}
+
+/// A list of values with one word each, which have this many bits.
+pub fn words<S: Source>(from: &S, start: u32, at: u32, bits: u32) -> Outcome<Words> {
+    let (place, count) = list(from, start, at, 32)?;
+    let words = Words { bytes: from.part(place, 32 * count) };
+    if bits < 256 && !words.fit(bits) { Err(silent()) } else { Ok(words) }
+}
+
+/// Write `bytes` with its length at `tail`, and at `at` how far after `start` that is. Gives the next tail.
+pub fn put_string(out: &mut Bytes, start: u32, at: u32, tail: u32, value: &Bytes) -> u32 {
+    out.set_word(at, U256::from((tail - start) as u128));
+    out.set_word(tail, U256::from(value.len() as u128));
+    out.put(tail + 32, value);
+    tail + 32 + padded(value.len())
+}
+
+/// The same for a list.
+pub fn put_words(out: &mut Bytes, start: u32, at: u32, tail: u32, value: &Words) -> u32 {
+    out.set_word(at, U256::from((tail - start) as u128));
+    out.set_word(tail, U256::from(value.len() as u128));
+    out.put(tail + 32, value.bytes());
+    tail + 32 + value.bytes().len()
+}
+
+/// What Solidity checks after a call that gives nothing: that there is a contract.
+pub fn check_code(env: &Env, to: Address) -> Outcome<()> {
+    if env.code_size(to) == 0 { Err(silent()) } else { Ok(()) }
+}
+
+/// Have one of the contract's parts do this call. A part has the contract's state, and finds the words that the
+/// constructor left before the call's input: see `Env::attached`.
+pub fn forward<S>(env: &mut Env, state: &mut S, to: Address) -> Outcome<Bytes> {
+    let (kept, size) = (env.trailing(), env.size());
+    let mut data = Bytes::new(kept.len() + size);
+    data.put(0, &kept);
+    env.copy_input(0, size, &mut data, kept.len());
+    if env.delegate(state, to, &data) { Ok(env.answer()) } else { Err(env.answer()) }
+}
+
+/// What a part keeps after its code: its own address, where it refuses to run.
+pub fn create_part(env: &mut Env) -> Outcome<Bytes> {
+    if env.value() != U256::ZERO { Err(silent()) } else { Ok(Bytes::of(env.this().bits())) }
+}
+
+/// Where a part of this contract is. The tool leaves a mark in the code, and whoever puts the contract on the chain
+/// replaces it by the address. EVM: PUSH20
+pub fn part_address<const N: usize>() -> Address {
+    Address::of(U256::from(N as u128))
+}

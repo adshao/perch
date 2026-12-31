@@ -1,0 +1,60 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- Storage as an image of the vault that main.rt keeps in memory. `ledger` and
+-- `specs` are files of this contract, compiled here as they are.
+
+pub data One : Type 0 where
+  only : One
+
+-- An address is the pair of its low 128 and its high 32 bits.
+abbrev pub person : ℕ → specs.Address
+person n = (n % 2 ^ 128, n / 2 ^ 128)
+
+-- The word of an address, which undoes `person`.
+abbrev pub number : specs.Address → ℕ
+number a = a.0 + 2 ^ 128 * a.1
+pub number-person : (n : ℕ) → number (person n) ≡ n
+number-person n = omega
+
+abbrev pub Stored : (ℕ → ℕ → ℕ) → ledger.Ledger → Store → Type 0
+Stored hash v db =
+  (db 0 ≡ v.assets) × (db 1 ≡ v.supply) × ((who : ℕ) → who < 2 ^ 160 → db (hash who 2) ≡ ledger.shares_of v (person who))
+
+same-self : (a : specs.Address) → specs.same a a ≡ true
+same-self a = grind_qf
+same-people : (a b : ℕ) → a ≢ b → specs.same (person a) (person b) ≡ false
+same-people a b n =
+  let parts : (a % 2 ^ 128 ≢ b % 2 ^ 128) ⊎ (a / 2 ^ 128 ≢ b / 2 ^ 128) = omega in
+  elim parts [ inl p ↦ grind_qf | inr p ↦ grind_qf ]
+
+held-push : (v : ledger.Ledger) → (a b : specs.Address) → (x : ℕ) →
+  ledger.shares_of (ledger.with_held v a x) b ≡ cond (specs.same a b) x (ledger.shares_of v b)
+held-push v a b x = specs.scan-push v.rows a x b 0
+
+-- Each write of an accessor keeps the two in step.
+pub stored-assets : (hash : ℕ → ℕ → ℕ) → Separate hash → (v : ledger.Ledger) → (db : Store) → (x : ℕ) →
+  Stored hash v db → Stored hash (ledger.with_assets v x) (set db 0 x)
+stored-assets hash sep v db x st =
+  (set-same db 0 x, set-other db 0 x 1 omega ∙ st.1,
+   λ who h. set-other db 0 x (hash who 2) (let up : 3 < hash who 2 = sep.high who h in omega) ∙ st.2 who h)
+pub stored-supply : (hash : ℕ → ℕ → ℕ) → Separate hash → (v : ledger.Ledger) → (db : Store) → (x : ℕ) →
+  Stored hash v db → Stored hash (ledger.with_supply v x) (set db 1 x)
+stored-supply hash sep v db x st =
+  (set-other db 1 x 0 omega ∙ st.0, set-same db 1 x,
+   λ who h. set-other db 1 x (hash who 2) (let up : 3 < hash who 2 = sep.high who h in omega) ∙ st.2 who h)
+pub stored-held : (hash : ℕ → ℕ → ℕ) → Separate hash → (v : ledger.Ledger) → (db : Store) → (a x : ℕ) → a < 2 ^ 160 →
+  Stored hash v db → Stored hash (ledger.with_held v (person a) x) (set db (hash a 2) x)
+stored-held hash sep v db a x ha st =
+  let up : 3 < hash a 2 = sep.high a ha in
+  let others : (b : ℕ) → b < 2 ^ 160 → set db (hash a 2) x (hash b 2) ≡ ledger.shares_of (ledger.with_held v (person a) x) (person b) =
+    λ b hb.
+      let cases : (a ≡ b) ⊎ (a ≢ b) = omega in
+      elim cases [
+        inl e ↦
+          ap (λ n. set db (hash a 2) x (hash n 2)) (sym e) ∙ set-same db (hash a 2) x
+          ∙ sym (held-push v (person a) (person b) x
+            ∙ ap (λ n. cond (specs.same (person a) (person n)) x (ledger.shares_of v (person b))) (sym e)
+            ∙ ap (λ z. cond z x (ledger.shares_of v (person b))) (same-self (person a)))
+        | inr n ↦
+          set-other db (hash a 2) x (hash b 2) (λ e. n (sep.apart a b ha hb e)) ∙ st.2 b hb
+          ∙ sym (held-push v (person a) (person b) x ∙ ap (λ z. cond z x (ledger.shares_of v (person b))) (same-people a b n)) ] in
+  (set-other db (hash a 2) x 0 omega ∙ st.0, set-other db (hash a 2) x 1 omega ∙ st.1, others)

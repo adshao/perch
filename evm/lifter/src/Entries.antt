@@ -1,0 +1,954 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- Which key of storage is the entry of an address in a mapping, and which isn't. A mapping puts what an address has at the hash
+-- of that address and of the mapping's own number.
+--
+-- Nobody can prove that no two hashes are the same. So what is proved of a key is that it is no entry, or that the run gives an
+-- example of two such hashes.
+from Prim.Native.Nat use ℕ, suc, zero, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌%◌, ◌^◌, ◌<◌, ◌≤◌
+from lifter.Cases use Step, Went
+pub from lifter.Kept use None
+from lifter.Kept use Leaves, NEAR, Rare, Rare_in, hash_of, is_sum, little-is, yes, yes-is
+from lifter.Legs use Hashed_any, T0, c0, code0, d0, hashed0, q0, w0
+from lifter.Places use both_true, either_true, left, numbered, right
+from lifter.Terms use C0, Data, Exp, Fair, O0, Ordinary, ord0, quiet, Scene, duo, empty, eval, eval-small, fill, hashed, num, part, same, same_data, slice, total, width
+from lifter.Walk use Tree, asking, back, clouding, fails, gives, lost, noting, split, staging, undone, working
+from lifter.World use Call, Chain, Outside, W, binary, gives_back
+from native.Bool use eqb, eqb-eq-false_iff, eqb-eq-true_iff, leb, leb-eq-false_iff, leb-eq-true_iff, ltb, ltb-eq-false_iff, ltb-eq-true_iff
+from native.Nat use mod-eq_of_lt, mod-lt
+from std.Bool use Bool, cond, false, true, ◌&&◌
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- A hash that is almost the number of one of them.
+abbrev pub Rares : {Rest : Type 0} → Outside Rest → List ℕ → Type 0
+Rares O [] = ⊥
+Rares O (k ∷ ks) = Rare O k ⊎ Rares O ks
+
+abbrev pub among : ℕ → List ℕ → Bool
+among j [] = false
+among j (k ∷ ks) = cond (eqb j k) true (among j ks)
+
+-- Two different things with the same hash, or with almost the same.
+pub record Clash {Rest : Type 0} (O : Outside Rest) : Type 0 where
+  pub size : ℕ
+  pub bytes : ℕ
+  pub behind : ℕ
+  pub other_size : ℕ
+  pub other_bytes : ℕ
+  pub few : behind < NEAR
+  pub differ : size ≡ other_size → bytes ≡ other_bytes → ⊥
+  pub is : (behind + O.hash size bytes) % W ≡ O.hash other_size other_bytes
+
+-- Something that nobody has ever found: such hashes, or one that is almost one of these numbers.
+abbrev pub Odd : {Rest : Type 0} → Outside Rest → List ℕ → Type 0
+Odd O ns = Clash O ⊎ Rares O ns
+
+-- The same, of inputs that are tied to a run. `From` holds what the run hashes, with the entries that are asked about and those that
+-- a compiler worked out; `Any` holds inputs that the rule speaks of all at once, such as the entries of all 2^160 addresses in its
+-- own mappings, and is empty if there are none. Of two inputs that clash, one is of `From` and the other of `From` or `Any`, in
+-- either order; an input that is almost a number is of either.
+--
+-- Of any inputs there are such ones: that is counting, and why `Odd` says nothing. Of these there are few, and none has ever been
+-- found. An estimate, not proved, for a hash that behaves like a random function: with R inputs of the run and 2^160 in `Any`, about
+-- R·2^160·2^65/2^256 = R·2^-31 pairs are expected to clash so nearly, and with n numbers about n·2^160·2^65/2^256 inputs to be
+-- almost one of them. Were both inputs of `Any`, about 2^320·2^65/2^257 = 2^128 such pairs would be expected, and even 2^62 that
+-- are the same: that is why one has to be of the run.
+abbrev pub Either : (ℕ → ℕ → Type 0) → (ℕ → ℕ → Type 0) → ℕ → ℕ → Type 0
+Either From Any s b = From s b ⊎ Any s b
+abbrev pub Pair_from : (ℕ → ℕ → Type 0) → (ℕ → ℕ → Type 0) → ℕ → ℕ → ℕ → ℕ → Type 0
+Pair_from From Any s b s' b' = (From s b × Either From Any s' b') ⊎ (Any s b × From s' b')
+
+pub record Clash_in {Rest : Type 0} (O : Outside Rest) (From Any : ℕ → ℕ → Type 0) : Type 0 where
+  pub clash : Clash O
+  pub from : Pair_from From Any clash.size clash.bytes clash.other_size clash.other_bytes
+
+pub pair-first : (From Any : ℕ → ℕ → Type 0) → {s b s' b' : ℕ} → From s b → Either From Any s' b' → Pair_from From Any s b s' b'
+pair-first From Any f e = inl (f, e)
+pub pair-second : (From Any : ℕ → ℕ → Type 0) → {s b s' b' : ℕ} → Either From Any s b → From s' b' → Pair_from From Any s b s' b'
+pair-second From Any (inl f) g = inl (f, inl g)
+pair-second From Any (inr a) g = inr (a, g)
+
+-- Where `Any` is empty, both are of `From`.
+pub either-none : (From : ℕ → ℕ → Type 0) → {s b : ℕ} → From s b ⊎ None s b → From s b
+either-none From (inl f) = f
+either-none From (inr z) = absurd z
+pub pair-none : (From : ℕ → ℕ → Type 0) → {s b s' b' : ℕ} → Pair_from From None s b s' b' → From s b × From s' b'
+pair-none From (inl y) = (y.0, either-none From (y.1))
+pair-none From (inr y) = absurd (y.0)
+
+-- An input of these whose hash is almost this number: `Rare_in`, in `Kept.antt`.
+abbrev pub Rares_in : {Rest : Type 0} → Outside Rest → (ℕ → ℕ → Type 0) → (ℕ → ℕ → Type 0) → List ℕ → Type 0
+Rares_in O From Any [] = ⊥
+Rares_in O From Any (k ∷ ks) = Rare_in O From Any k ⊎ Rares_in O From Any ks
+
+abbrev pub Odd_in : {Rest : Type 0} → Outside Rest → (ℕ → ℕ → Type 0) → (ℕ → ℕ → Type 0) → List ℕ → Type 0
+Odd_in O From Any ns = Clash_in O From Any ⊎ Rares_in O From Any ns
+
+-- Of inputs that are allowed, such hashes are some of any inputs.
+pub odd-forget : {Rest : Type 0} → (O : Outside Rest) → (From Any : ℕ → ℕ → Type 0) → (ns : List ℕ) → Odd_in O From Any ns → Odd O ns
+odd-forget O From Any ns (inl x) = inl x.clash
+odd-forget O From Any [] (inr x) = absurd x
+odd-forget O From Any (k ∷ ks) (inr (inl x)) = inr (inl x.rare)
+odd-forget O From Any (k ∷ ks) (inr (inr x)) = go (odd-forget O From Any ks (inr x))
+  where
+    go : Odd O ks → Odd O (k ∷ ks)
+    go (inl c) = inl c
+    go (inr r) = inr (inr r)
+
+-- Of inputs of fewer, more is said.
+pub odd_in-less : {Rest : Type 0} → (O : Outside Rest) → (From From' Any Any' : ℕ → ℕ → Type 0) → ((s b : ℕ) → From s b → From' s b) → ((s b : ℕ) → Any s b → Any' s b) →
+  (ns : List ℕ) → Odd_in O From Any ns → Odd_in O From' Any' ns
+odd_in-less O From From' Any Any' f g ns (inl x) = inl (record { clash = x.clash; from = pair x.from })
+  where
+    either : {s b : ℕ} → Either From Any s b → Either From' Any' s b
+    either (inl y) = inl (f _ _ y)
+    either (inr y) = inr (g _ _ y)
+    pair : {s b s' b' : ℕ} → Pair_from From Any s b s' b' → Pair_from From' Any' s b s' b'
+    pair (inl y) = inl (f _ _ y.0, either y.1)
+    pair (inr y) = inr (g _ _ y.0, f _ _ y.1)
+odd_in-less O From From' Any Any' f g [] (inr x) = absurd x
+odd_in-less O From From' Any Any' f g (k ∷ ks) (inr (inl x)) = inr (inl (record { rare = x.rare; from = either x.from }))
+  where
+    either : {s b : ℕ} → From s b ⊎ Any s b → From' s b ⊎ Any' s b
+    either (inl y) = inl (f _ _ y)
+    either (inr y) = inr (g _ _ y)
+odd_in-less O From From' Any Any' f g (k ∷ ks) (inr (inr x)) = go (odd_in-less O From From' Any Any' f g ks (inr x))
+  where
+    go : Odd_in O From' Any' ks → Odd_in O From' Any' (k ∷ ks)
+    go (inl c) = inl c
+    go (inr r) = inr (inr r)
+
+-- That this isn't always so. In the world `O0` of `Terms.antt`, the inputs of `Two`, which are as many as a short run hashes, have
+-- no such hashes, and none is almost one of the numbers 1, 3, 4 and 5. Of all inputs it has such hashes, as every hash has:
+-- `Odd O0 ns` is true by counting.
+abbrev pub Two : ℕ → ℕ → ℕ → Type 0
+Two e s b = ((s ≡ 64) × (b ≡ e)) ⊎ ((s ≡ 32) × (b ≡ 0))
+
+-- What `O0` makes of them.
+two-hash : (e s b : ℕ) → Two e s b → ((s ≡ 64) × (O0.hash s b ≡ 2 ^ 200)) ⊎ ((s ≡ 32) × ((b ≡ 0) × (O0.hash s b ≡ 2 ^ 128)))
+two-hash e s b (inl x) = inl (x.0, ap (λ t. O0.hash t b) (x.0))
+two-hash e s b (inr x) = inr (x.0, (x.1, ap (λ t. O0.hash t b) (x.0) ∙ ap (λ u. O0.hash 32 u) (x.1)))
+
+near-not : (behind h k : ℕ) → behind < NEAR → h ≤ 2 ^ 200 → 2 ^ 128 ≤ h → k < 2 ^ 128 → (behind + h) % W ≡ k → ⊥
+near-not behind h k f s l m e = absurd (omega (f, s, l, m, e, mod-eq_of_lt {n = behind + h} {m = W} (omega (f, s))))
+
+pub among-more : (j k : ℕ) → (ns : List ℕ) → among j ns ≡ true → among j (k ∷ ns) ≡ true
+among-more j k ns i = go (eqb j k)
+  where
+    go : (t : Bool) → cond t true (among j ns) ≡ true
+    go true = refl
+    go false = i
+
+pub odd_in-not : (e : ℕ) → Odd_in O0 (Two e) None (1 ∷ 3 ∷ 4 ∷ 5 ∷ []) → ⊥
+odd_in-not e (inl x) = go (two-hash e _ _ (pair-none (Two e) x.from).0) (two-hash e _ _ (pair-none (Two e) x.from).1)
+  where
+    y : Clash O0
+    y = x.clash
+    sum : (y.behind + O0.hash y.size y.bytes) % W ≡ O0.hash y.other_size y.other_bytes
+    sum = y.is
+    go : ((y.size ≡ 64) × (O0.hash y.size y.bytes ≡ 2 ^ 200)) ⊎ ((y.size ≡ 32) × ((y.bytes ≡ 0) × (O0.hash y.size y.bytes ≡ 2 ^ 128))) →
+      ((y.other_size ≡ 64) × (O0.hash y.other_size y.other_bytes ≡ 2 ^ 200)) ⊎ ((y.other_size ≡ 32) × ((y.other_bytes ≡ 0) × (O0.hash y.other_size y.other_bytes ≡ 2 ^ 128))) → ⊥
+    go (inl a) (inl b) = y.differ (a.0 ∙ sym (b.0)) (some64 ((pair-none (Two e) x.from).0) ((pair-none (Two e) x.from).1) (a.0) (b.0))
+      where
+        some64 : Two e y.size y.bytes → Two e y.other_size y.other_bytes → y.size ≡ 64 → y.other_size ≡ 64 → y.bytes ≡ y.other_bytes
+        some64 (inl p) (inl q) u v = p.1 ∙ sym (q.1)
+        some64 (inr p) _ u v = absurd (omega (p.0, u))
+        some64 _ (inr q) u v = absurd (omega (q.0, v))
+    go (inr a) (inr b) = y.differ (a.0 ∙ sym (b.0)) (a.1.0 ∙ sym (b.1.0))
+    go (inl a) (inr b) = absurd (omega (y.few, a.1, b.1.1, sum, mod-eq_of_lt {n = y.behind + O0.hash y.size y.bytes} {m = W} (omega (y.few, a.1))))
+    go (inr a) (inl b) = absurd (omega (y.few, a.1.1, b.1, sum, mod-eq_of_lt {n = y.behind + O0.hash y.size y.bytes} {m = W} (omega (y.few, a.1.1))))
+odd_in-not e (inr r) = rares (1 ∷ 3 ∷ 4 ∷ 5 ∷ []) (λ k i. among_small k i) r
+  where
+    among_small : (k : ℕ) → among k (1 ∷ 3 ∷ 4 ∷ 5 ∷ []) ≡ true → k < 2 ^ 128
+    among_small k h = go (eqb k 1) (eqb k 3) (eqb k 4) (eqb k 5) refl refl refl refl h
+      where
+        go : (a b c d : Bool) → eqb k 1 ≡ a → eqb k 3 ≡ b → eqb k 4 ≡ c → eqb k 5 ≡ d → cond a true (cond b true (cond c true (cond d true false))) ≡ true → k < 2 ^ 128
+        go true b c d p _ _ _ h = omega ((eqb-eq-true_iff _ _).0 p)
+        go false true c d _ p _ _ h = omega ((eqb-eq-true_iff _ _).0 p)
+        go false false true d _ _ p _ h = omega ((eqb-eq-true_iff _ _).0 p)
+        go false false false true _ _ _ p h = omega ((eqb-eq-true_iff _ _).0 p)
+        go false false false false _ _ _ _ h = absurd (grind_qf h)
+    one : (k : ℕ) → k < 2 ^ 128 → Rare_in O0 (Two e) None k → ⊥
+    one k l x = go (two-hash e _ _ (either-none (Two e) x.from))
+      where
+        go : ((x.rare.size ≡ 64) × (O0.hash x.rare.size x.rare.bytes ≡ 2 ^ 200)) ⊎ ((x.rare.size ≡ 32) × ((x.rare.bytes ≡ 0) × (O0.hash x.rare.size x.rare.bytes ≡ 2 ^ 128))) → ⊥
+        go (inl a) = near-not x.rare.behind _ k x.rare.few (omega (a.1)) (omega (a.1)) l x.rare.is
+        go (inr a) = near-not x.rare.behind _ k x.rare.few (omega (a.1.1)) (omega (a.1.1)) l x.rare.is
+    rares : (ns : List ℕ) → ((k : ℕ) → among k ns ≡ true → k < 2 ^ 128) → Rares_in O0 (Two e) None ns → ⊥
+    rares [] f r = r
+    rares (k ∷ ns) f (inl x) = one k (f k (go (eqb k k) ((eqb-eq-true_iff k k).1 refl))) x
+      where
+        go : (t : Bool) → t ≡ true → cond t true (among k ns) ≡ true
+        go true p = refl
+        go false p = absurd (grind_qf p)
+    rares (k ∷ ns) f (inr r) = rares ns (λ j i. f j (among-more j k ns i)) r
+
+-- The same of `Leaves` in `Kept.antt`, of the run of `code0` in `Legs.antt` and a proof with a post at 3: its inputs are 32 bytes
+-- of 0, whose hash isn't almost the number of word 1. What is left is that the word is as it was.
+pub kept0 : (n b : ℕ) → (d : Chain Unit) → Leaves O0 1 (Hashed_any O0 C0 ord0 c0 w0 code0 T0 1 (d0 ∷ []) ((q0 ∷ [], []) ∷ [])) c0 (gives_back n b d) → d.storage 1 ≡ c0.storage 1
+kept0 n b d (inl r) = absurd (odd_in-not 0 (odd_in-less O0 _ _ None None (λ s b h. inr (hashed0 s b h)) (λ _ _ z. z) (1 ∷ 3 ∷ 4 ∷ 5 ∷ []) (inr (inl r))))
+kept0 n b d (inr q) = q
+
+-- That this isn't always so where `Any` is the entries of all 2^160 addresses in a mapping. In a world whose hash takes the entry of
+-- each address in it to a number of its own, all of them 2^65 apart, and other inputs far above, the entry of one address and 32
+-- bytes of 0, as a short run might hash, have no such hashes with each other or with the entry of any address, and none is almost
+-- one of the numbers 1, 3, 4 and 5.
+abbrev pub h1 : ℕ → ℕ → ℕ
+h1 n x = cond (eqb n 64) (cond (ltb (x / W) (2 ^ 160)) ((x / W + 1) * 2 ^ 65) (2 ^ 250)) (2 ^ 250)
+abbrev pub O1 : Outside Unit
+O1 = quiet h1
+
+hash1 : (n x : ℕ) → O1.hash n x < W
+hash1 n x = go (eqb n 64) (ltb (x / W) (2 ^ 160)) refl
+  where
+    go : (t u : Bool) → ltb (x / W) (2 ^ 160) ≡ u → cond t (cond u ((x / W + 1) * 2 ^ 65) (2 ^ 250)) (2 ^ 250) < W
+    go true true e = omega ((ltb-eq-true_iff _ _).0 e)
+    go true false e = omega
+    go false u e = omega
+
+pub ord1 : Ordinary O1 C0
+ord1 = record { caller = omega; value = omega; self = omega; size = omega; code_size = omega; inputs = λ i. omega; codes = λ i. omega; writes = refl;
+  hash = hash1; asks = λ o a k r. omega; results = λ r c. omega; sizes = λ r c. omega; replies = λ r c i. omega; chains = λ r c w. w; static = λ r c e. refl }
+
+-- The entries of all addresses in mapping `m`, and the inputs of the example's run.
+abbrev pub Addresses : ℕ → ℕ → ℕ → Type 0
+Addresses m s b = (a : ℕ) × ((a < 2 ^ 160) × ((s ≡ 64) × (b ≡ a * 256 ^ 32 + m % W)))
+-- The entries of all addresses in these mappings.
+abbrev pub Mapped : List ℕ → ℕ → ℕ → Type 0
+Mapped ms s b = (m : ℕ) × ((among m ms ≡ true) × Addresses m s b)
+abbrev pub Run1 : ℕ → ℕ → ℕ → ℕ → Type 0
+Run1 m a0 s b = ((a0 < 2 ^ 160) × ((s ≡ 64) × (b ≡ a0 * 256 ^ 32 + m % W))) ⊎ ((s ≡ 32) × (b ≡ 0))
+
+address1 : (m a s b : ℕ) → a < 2 ^ 160 → s ≡ 64 → b ≡ a * 256 ^ 32 + m % W → O1.hash s b ≡ (a + 1) * 2 ^ 65
+address1 m a s b l e q = ap (λ t. O1.hash t b) e ∙ go (ltb (b / W) (2 ^ 160)) refl
+  where
+    div : b / W ≡ a
+    div = omega (q, mod-lt m {m = W} omega)
+    go : (u : Bool) → ltb (b / W) (2 ^ 160) ≡ u → cond u ((b / W + 1) * 2 ^ 65) (2 ^ 250) ≡ (a + 1) * 2 ^ 65
+    go true r = ap (λ t. (t + 1) * 2 ^ 65) div
+    go false r = absurd (omega ((ltb-eq-false_iff _ _).0 r, div, l))
+
+of1 : (m a0 s b : ℕ) → Either (Run1 m a0) (Addresses m) s b → ((a : ℕ) × ((a < 2 ^ 160) × ((s ≡ 64) × ((b ≡ a * 256 ^ 32 + m % W) × (O1.hash s b ≡ (a + 1) * 2 ^ 65))))) ⊎ ((s ≡ 32) × ((b ≡ 0) × (O1.hash s b ≡ 2 ^ 250)))
+of1 m a0 s b (inl (inl x)) = inl (a0, (x.0, (x.1.0, (x.1.1, address1 m a0 s b (x.0) (x.1.0) (x.1.1)))))
+of1 m a0 s b (inl (inr x)) = inr (x.0, (x.1, ap (λ t. O1.hash t b) (x.0)))
+of1 m a0 s b (inr x) = inl (x.0, (x.1.0, (x.1.1.0, (x.1.1.1, address1 m (x.0) s b (x.1.0) (x.1.1.0) (x.1.1.1)))))
+
+pub addresses-apart : (m a0 : ℕ) → Odd_in O1 (Run1 m a0) (Addresses m) (1 ∷ 3 ∷ 4 ∷ 5 ∷ []) → ⊥
+addresses-apart m a0 (inl x) = go (of1 m a0 _ _ (sides x.from).0) (of1 m a0 _ _ (sides x.from).1)
+  where
+    y : Clash O1
+    y = x.clash
+    E : ℕ → ℕ → Type 0
+    E = Either (Run1 m a0) (Addresses m)
+    sides : Pair_from (Run1 m a0) (Addresses m) y.size y.bytes y.other_size y.other_bytes → E y.size y.bytes × E y.other_size y.other_bytes
+    sides (inl p) = (inl (p.0), p.1)
+    sides (inr p) = (inr (p.0), inl (p.1))
+    sum : (y.behind + O1.hash y.size y.bytes) % W ≡ O1.hash y.other_size y.other_bytes
+    sum = y.is
+    go : ((a : ℕ) × ((a < 2 ^ 160) × ((y.size ≡ 64) × ((y.bytes ≡ a * 256 ^ 32 + m % W) × (O1.hash y.size y.bytes ≡ (a + 1) * 2 ^ 65))))) ⊎ ((y.size ≡ 32) × ((y.bytes ≡ 0) × (O1.hash y.size y.bytes ≡ 2 ^ 250))) →
+      ((a : ℕ) × ((a < 2 ^ 160) × ((y.other_size ≡ 64) × ((y.other_bytes ≡ a * 256 ^ 32 + m % W) × (O1.hash y.other_size y.other_bytes ≡ (a + 1) * 2 ^ 65))))) ⊎ ((y.other_size ≡ 32) × ((y.other_bytes ≡ 0) × (O1.hash y.other_size y.other_bytes ≡ 2 ^ 250))) → ⊥
+    go (inl a) (inl b) = let same : a.0 ≡ b.0 = omega (y.few, a.1.0, b.1.0, a.1.1.1.1, b.1.1.1.1, sum) in
+      y.differ (a.1.1.0 ∙ sym (b.1.1.0)) (a.1.1.1.0 ∙ ap (λ t. t * 256 ^ 32 + m % W) same ∙ sym (b.1.1.1.0))
+    go (inl a) (inr b) = absurd (omega (y.few, a.1.0, a.1.1.1.1, b.1.1, sum))
+    go (inr a) (inl b) = absurd (omega (y.few, b.1.0, b.1.1.1.1, a.1.1, sum))
+    go (inr a) (inr b) = y.differ (a.0 ∙ sym (b.0)) (a.1.0 ∙ sym (b.1.0))
+addresses-apart m a0 (inr r) = rares (1 ∷ 3 ∷ 4 ∷ 5 ∷ []) (λ k i. among_small k i) r
+  where
+    among_small : (k : ℕ) → among k (1 ∷ 3 ∷ 4 ∷ 5 ∷ []) ≡ true → k < 2 ^ 64
+    among_small k h = go (eqb k 1) (eqb k 3) (eqb k 4) (eqb k 5) refl refl refl refl h
+      where
+        go : (a b c d : Bool) → eqb k 1 ≡ a → eqb k 3 ≡ b → eqb k 4 ≡ c → eqb k 5 ≡ d → cond a true (cond b true (cond c true (cond d true false))) ≡ true → k < 2 ^ 64
+        go true b c d p _ _ _ h = omega ((eqb-eq-true_iff _ _).0 p)
+        go false true c d _ p _ _ h = omega ((eqb-eq-true_iff _ _).0 p)
+        go false false true d _ _ p _ h = omega ((eqb-eq-true_iff _ _).0 p)
+        go false false false true _ _ _ p h = omega ((eqb-eq-true_iff _ _).0 p)
+        go false false false false _ _ _ _ h = absurd (grind_qf h)
+    one : (k : ℕ) → k < 2 ^ 64 → Rare_in O1 (Run1 m a0) (Addresses m) k → ⊥
+    one k l x = go (of1 m a0 _ _ x.from)
+      where
+        go : ((a : ℕ) × ((a < 2 ^ 160) × ((x.rare.size ≡ 64) × ((x.rare.bytes ≡ a * 256 ^ 32 + m % W) × (O1.hash x.rare.size x.rare.bytes ≡ (a + 1) * 2 ^ 65))))) ⊎ ((x.rare.size ≡ 32) × ((x.rare.bytes ≡ 0) × (O1.hash x.rare.size x.rare.bytes ≡ 2 ^ 250))) → ⊥
+        go (inl a) = omega (x.rare.few, a.1.0, a.1.1.1.1, x.rare.is, l)
+        go (inr a) = omega (x.rare.few, a.1.1, x.rare.is, l)
+    rares : (ns : List ℕ) → ((k : ℕ) → among k ns ≡ true → k < 2 ^ 64) → Rares_in O1 (Run1 m a0) (Addresses m) ns → ⊥
+    rares [] f r = r
+    rares (k ∷ ns) f (inl x) = one k (f k (go (eqb k k) ((eqb-eq-true_iff k k).1 refl))) x
+      where
+        go : (t : Bool) → t ≡ true → cond t true (among k ns) ≡ true
+        go true p = refl
+        go false p = absurd (grind_qf p)
+    rares (k ∷ ns) f (inr r) = rares ns (λ j i. f j (among-more j k ns i)) r
+
+-- The bytes of the entry of an address in a mapping, and those of entries that a compiler has worked out.
+abbrev pub entry_bytes : ℕ → ℕ → ℕ
+entry_bytes m a = a * 256 ^ 32 + m % W
+
+-- Where the entry of an address is, in the mapping at this word.
+abbrev pub entry : {Rest : Type 0} → Outside Rest → ℕ → ℕ → ℕ
+entry O m a = O.hash 64 (a * 256 ^ 32 + m % W)
+
+-- A mapping may hold several numbers for each address, one after the other. This is where the one behind so many others is.
+abbrev pub place : {Rest : Type 0} → Outside Rest → ℕ → ℕ → ℕ → ℕ
+place O m zero a = entry O m a
+place O m (suc j) a = (suc j + entry O m a) % W
+
+-- What the keys of storage are.
+abbrev first_of : Data → Exp
+first_of (part n x d) = x
+first_of _ = num 0
+abbrev second_of : Data → Exp
+second_of (part n x (part k y d)) = y
+second_of _ = num 0
+
+-- A compiler that knows an address, such as zero, writes where its entry is as a number. Nothing here knows what Keccak gives.
+-- So a rule may be told of such numbers: each with the address and the mapping whose entry is there.
+abbrev pub Named : Type 0
+Named = List (ℕ × (ℕ × ℕ))
+abbrev pub Names : {Rest : Type 0} → Outside Rest → Named → Type 0
+Names O [] = Unit
+Names O (t ∷ ts) = (entry O t.1.1 (t.1.0 % W) ≡ t.0) × Names O ts
+
+-- That the entries which a compiler worked out are inputs of `From`.
+abbrev pub Named_from : (ℕ → ℕ → Type 0) → Named → Type 0
+Named_from From [] = Unit
+Named_from From (t ∷ ts) = From 64 (entry_bytes t.1.1 (t.1.0 % W)) × Named_from From ts
+
+-- The entries that a compiler worked out, as inputs: a rule may take them into its `From`.
+abbrev pub Named_in : Named → ℕ → ℕ → Type 0
+Named_in [] s b = ⊥
+Named_in (t ∷ ts) s b = ((s ≡ 64) × (b ≡ entry_bytes t.1.1 (t.1.0 % W))) ⊎ Named_in ts s b
+pub named-in : (From : ℕ → ℕ → Type 0) → (ts : Named) → ((s b : ℕ) → Named_in ts s b → From s b) → Named_from From ts
+named-in From [] f = tt
+named-in From (t ∷ ts) f = (f _ _ (inl (refl, refl)), named-in From ts (λ s b x. f s b (inr x)))
+
+abbrev address_at : Named → ℕ → ℕ → Option ℕ
+address_at [] m j = none
+address_at (t ∷ ts) m j = cond (eqb t.0 j && eqb (t.1.1 % W) (m % W)) (some t.1.0) (address_at ts m j)
+-- Whether this is the entry of someone in another mapping.
+abbrev elsewhere : Named → ℕ → ℕ → Bool
+elsewhere [] m j = false
+elsewhere (t ∷ ts) m j = cond (eqb t.0 j && cond (eqb (t.1.1 % W) (m % W)) false true) true (elsewhere ts m j)
+
+abbrev pub Entry : Named → ℕ → Exp → Type 0
+Entry ts m k = (x : Exp) × ((k ≡ hashed (part 32 x (part 32 (num m) empty))) ⊎ ((j : ℕ) × ((k ≡ num j) × ((a : ℕ) × ((x ≡ num a) × (address_at ts m (j % W) ≡ some a))))))
+
+abbrev numbered_entry : (ts : Named) → (m : ℕ) → (k : Exp) → (j : ℕ) → k ≡ num j → (o : Option ℕ) → address_at ts m (j % W) ≡ o → Option (Entry ts m k)
+numbered_entry ts m k j q none e = none
+numbered_entry ts m k j q (some a) e = some (num a, inr (j, (q, (a, (refl, e)))))
+
+-- The address whose entry this is.
+abbrev pub entry_of : (ts : Named) → (m : ℕ) → (k : Exp) → Option (Entry ts m k)
+entry_of ts m k = elim (hash_of k) [
+    none ↦ elim (numbered k) [ none ↦ none | some j ↦ numbered_entry ts m k j.0 j.1 (address_at ts m (j.0 % W)) refl ]
+  | some d ↦ elim (same_data d.0 (part 32 (first_of d.0) (part 32 (num m) empty))) [ none ↦ none | some q ↦ some (first_of d.0, inl (d.1 ∙ ap hashed q)) ] ]
+
+-- The same for the number that is so many places behind.
+abbrev pub Is_place : Named → ℕ → ℕ → Exp → Exp → Type 0
+Is_place ts m zero k x = (k ≡ hashed (part 32 x (part 32 (num m) empty))) ⊎ ((j : ℕ) × ((k ≡ num j) × ((a : ℕ) × ((x ≡ num a) × (address_at ts m (j % W) ≡ some a)))))
+Is_place ts m (suc j) k x = (k ≡ duo 1 (num (suc j)) (hashed (part 32 x (part 32 (num m) empty)))) ⊎ (k ≡ duo 1 (hashed (part 32 x (part 32 (num m) empty))) (num (suc j)))
+
+abbrev place_before : (ts : Named) → (m j : ℕ) → (k h : Exp) → Option ((x : Exp) × Is_place ts m (suc j) k x)
+place_before ts m j k h = elim (hash_of h) [ none ↦ none | some d ↦
+  elim (same k (duo 1 (num (suc j)) (hashed (part 32 (first_of d.0) (part 32 (num m) empty))))) [ none ↦ none | some q ↦ some (first_of d.0, inl q) ] ]
+abbrev place_behind : (ts : Named) → (m j : ℕ) → (k h : Exp) → Option ((x : Exp) × Is_place ts m (suc j) k x)
+place_behind ts m j k h = elim (hash_of h) [ none ↦ none | some d ↦
+  elim (same k (duo 1 (hashed (part 32 (first_of d.0) (part 32 (num m) empty))) (num (suc j)))) [ none ↦ none | some q ↦ some (first_of d.0, inr q) ] ]
+
+abbrev pub place_of : (ts : Named) → (m j : ℕ) → (k : Exp) → Option ((x : Exp) × Is_place ts m j k x)
+place_of ts m zero k = entry_of ts m k
+place_of ts m (suc j) k = elim (place_before ts m j k (right k)) [ some x ↦ some x | none ↦ place_behind ts m j k (left k) ]
+
+abbrev wide : Data → Option ℕ
+wide empty = some 0
+wide (part n x d) = elim (wide d) [ none ↦ none | some k ↦ some (n + k) ]
+wide _ = none
+
+-- Whether these bytes aren't an address and the number of the mapping: there are more or fewer, or they end in something else.
+abbrev other_bytes : ℕ → List ℕ → Data → Bool
+other_bytes m ns d = elim (same_data d (part 32 (first_of d) (part 32 (second_of d) empty))) [
+    some _ ↦ elim (numbered (second_of d)) [ some j ↦ cond (eqb (j.0 % W) (m % W)) false true | none ↦ yes (hash_of (second_of d)) && among (m % W) ns ]
+  | none ↦ elim (wide d) [ none ↦ false | some n ↦ cond (eqb n 64) false true ] ]
+
+-- The same, where also each hash whose input the proof takes is one that `ok` allows.
+abbrev other_by : (Data → Bool) → ℕ → List ℕ → Data → Bool
+other_by ok m ns d = ok d && elim (same_data d (part 32 (first_of d) (part 32 (second_of d) empty))) [
+    some _ ↦ elim (numbered (second_of d)) [ some j ↦ cond (eqb (j.0 % W) (m % W)) false true | none ↦ elim (hash_of (second_of d)) [ none ↦ false | some e ↦ ok e.0 ] && among (m % W) ns ]
+  | none ↦ elim (wide d) [ none ↦ false | some n ↦ cond (eqb n 64) false true ] ]
+abbrev hash_and_by : (Data → Bool) → List Step → ℕ → List ℕ → Exp → Exp → Exp → Bool
+hash_and_by ok p m ns e x h = is_sum p e x h && elim (hash_of h) [ none ↦ false | some d ↦ other_by ok m ns d.0 ]
+abbrev pub no_entry_by : (Data → Bool) → List Step → Named → ℕ → List ℕ → Exp → Bool
+no_entry_by ok p ts m ns k = elim (numbered k) [ some j ↦ cond (among (j.0 % W) ns) true (elsewhere ts m (j.0 % W)) | none ↦
+  elim (hash_of k) [ some d ↦ other_by ok m ns d.0 | none ↦ cond (hash_and_by ok p m ns k (left k) (right k)) true (hash_and_by ok p m ns k (right k) (left k)) ] ]
+
+-- The data that `no_entry_by` may ask `ok` about, of a key: for whoever writes the list.
+abbrev other_data : Data → List Data
+other_data d = d ∷ elim (same_data d (part 32 (first_of d) (part 32 (second_of d) empty))) [ some _ ↦ elim (hash_of (second_of d)) [ none ↦ [] | some e ↦ e.0 ∷ [] ] | none ↦ [] ]
+abbrev sum_data : Exp → List Data
+sum_data h = elim (hash_of h) [ none ↦ [] | some d ↦ other_data d.0 ]
+abbrev pub key_data : Exp → List Data
+key_data k = elim (numbered k) [ some _ ↦ [] | none ↦ elim (hash_of k) [ some d ↦ other_data d.0 | none ↦ sum_data (right k) ++ sum_data (left k) ] ]
+
+-- The same of all keys that a leg writes, and of both sides of the words that it tests, on every way through it: a list for every
+-- rule that checks keys of storage with `ok`, since `far_by` and `beside_by` ask about no other data than `no_entry_by` does, and the
+-- data of an entry's hash are among them. A driver drops the ones that come twice.
+abbrev pub test_data : Exp → List Data
+test_data (duo o a b) = key_data a ++ key_data b
+test_data e = key_data e
+abbrev pub writes_data : List (Exp × Exp) → List Data
+writes_data [] = []
+writes_data (w ∷ ws) = key_data w.0 ++ writes_data ws
+abbrev pub tree_data : Tree → List Data
+tree_data lost = []
+tree_data fails = []
+tree_data (back xs s) = writes_data s.chain.stored
+tree_data (split e t u) = test_data e ++ (tree_data t ++ tree_data u)
+tree_data (asking i q c t) = writes_data c.stored ++ tree_data t
+tree_data (noting i m Z a k t) = tree_data t
+tree_data (clouding i e t) = tree_data t
+tree_data (working i k xs t) = tree_data t
+tree_data (gives d c) = writes_data c.stored
+tree_data (undone d) = []
+tree_data (staging i k xs s l h zs t) = writes_data s.chain.stored ++ tree_data t
+
+abbrev hash_and : List Step → ℕ → List ℕ → Exp → Exp → Exp → Bool
+hash_and p m ns e x h = is_sum p e x h && elim (hash_of h) [ none ↦ false | some d ↦ other_bytes m ns d.0 ]
+
+-- Whether a key is no address' entry, unless something odd is so.
+abbrev pub no_entry : List Step → Named → ℕ → List ℕ → Exp → Bool
+no_entry p ts m ns k = elim (numbered k) [ some j ↦ cond (among (j.0 % W) ns) true (elsewhere ts m (j.0 % W)) | none ↦
+  elim (hash_of k) [ some d ↦ other_bytes m ns d.0 | none ↦ cond (hash_and p m ns k (left k) (right k)) true (hash_and p m ns k (right k) (left k)) ] ]
+
+-- Whether a key is a number of someone in this mapping, but not the one behind so many others.
+abbrev whose : ℕ → Data → Bool
+whose m d = yes (same_data d (part 32 (first_of d) (part 32 (num m) empty)))
+abbrev beside_sum : ℕ → ℕ → Exp → Exp → Exp → Bool
+beside_sum m j k x h = elim (numbered x) [ none ↦ false | some i ↦ ltb i.0 NEAR && cond (eqb i.0 j) false true ]
+  && (elim (hash_of h) [ none ↦ false | some d ↦ whose m d.0 ] && yes (same k (duo 1 (left k) (right k))))
+abbrev beside : ℕ → ℕ → Exp → Bool
+beside m j k = elim (hash_of k) [ some d ↦ whose m d.0 && cond (eqb 0 j) false true | none ↦ cond (beside_sum m j k (left k) (right k)) true (beside_sum m j k (right k) (left k)) ]
+
+-- Whether a key is no address' number at this place, unless something odd is so.
+abbrev pub no_place : List Step → Named → ℕ → ℕ → List ℕ → Exp → Bool
+no_place p ts m j ns k = ltb j NEAR && cond (no_entry p ts m ns k) true (beside m j k)
+
+-- The same, where also each hash whose input the proof takes is one that `ok` allows. `key_data` lists those of a key.
+abbrev whose_by : (Data → Bool) → ℕ → Data → Bool
+whose_by ok m d = ok d && whose m d
+abbrev beside_sum_by : (Data → Bool) → ℕ → ℕ → Exp → Exp → Exp → Bool
+beside_sum_by ok m j k x h = elim (numbered x) [ none ↦ false | some i ↦ ltb i.0 NEAR && cond (eqb i.0 j) false true ]
+  && (elim (hash_of h) [ none ↦ false | some d ↦ whose_by ok m d.0 ] && yes (same k (duo 1 (left k) (right k))))
+abbrev beside_by : (Data → Bool) → ℕ → ℕ → Exp → Bool
+beside_by ok m j k = elim (hash_of k) [ some d ↦ whose_by ok m d.0 && cond (eqb 0 j) false true | none ↦ cond (beside_sum_by ok m j k (left k) (right k)) true (beside_sum_by ok m j k (right k) (left k)) ]
+abbrev pub no_place_by : (Data → Bool) → List Step → Named → ℕ → ℕ → List ℕ → Exp → Bool
+no_place_by ok p ts m j ns k = ltb j NEAR && cond (no_entry_by ok p ts m ns k) true (beside_by ok m j k)
+
+pub yes-if : {A : Type 0} → (o : Option A) → {f : A → Bool} → elim o [ none ↦ false | some x ↦ f x ] ≡ true → (x : A) × ((o ≡ some x) × (f x ≡ true))
+yes-if none h = absurd (grind_qf h)
+yes-if (some x) h = (x, (refl, h))
+
+pub some-if : {A B : Type 0} → (o : Option A) → {f : A → Option B} → {b : B} → elim o [ none ↦ none | some x ↦ f x ] ≡ some b → (x : A) × ((o ≡ some x) × (f x ≡ some b))
+some-if none h = absurd (grind_qf h)
+some-if (some x) h = (x, (refl, h))
+
+pub some-same : {A : Type 0} → {a b : A} → some a ≡ some b → a ≡ b
+some-same h = grind_qf h
+
+pub rare-in : {Rest : Type 0} → {O : Outside Rest} → (ns : List ℕ) → (j : ℕ) → among j ns ≡ true → Rare O j → Rares O ns
+rare-in [] j h r = absurd (grind_qf h)
+rare-in {O = O} (k ∷ ns) j h r = go (rare-in ns j) (eqb j k) refl h
+  where
+    go : (among j ns ≡ true → Rare O j → Rares O ns) → (t : Bool) → eqb j k ≡ t → cond t true (among j ns) ≡ true → Rare O k ⊎ Rares O ns
+    go rest true e h = inl (subst (λ i. Rare O i) ((eqb-eq-true_iff _ _).0 e) r)
+    go rest false e h = inr (rest h r)
+
+-- Two numbers of which one part is the same are different if the other parts are.
+low-parts : (a b x y : ℕ) → x < W → y < W → a * 256 ^ 32 + x ≡ b * 256 ^ 32 + y → x ≡ y
+low-parts a b x y h k q = omega (h, k, q)
+high-parts : (a b x : ℕ) → a * 256 ^ 32 + x ≡ b * 256 ^ 32 + x → a ≡ b
+high-parts a b x q = omega q
+
+pub entries-apart : {Rest : Type 0} → (O : Outside Rest) → ((n x : ℕ) → O.hash n x < W) → (m : ℕ) → (ns : List ℕ) → (a b : ℕ) → (a ≡ b → ⊥) → entry O m a ≡ entry O m b → Odd O ns
+entries-apart O small m ns a b d q = inl (record { size = 64; bytes = a * 256 ^ 32 + m % W; behind = 0; other_size = 64; other_bytes = b * 256 ^ 32 + m % W; few = omega;
+  differ = λ _ e. d (high-parts a b (m % W) e); is = mod-eq_of_lt {n = 0 + entry O m a} {m = W} (omega (small 64 (a * 256 ^ 32 + m % W))) ∙ omega ∙ q })
+
+pub place-is : {Rest : Type 0} → (O : Outside Rest) → ((n x : ℕ) → O.hash n x < W) → (m j a : ℕ) → place O m j a ≡ (j + entry O m a) % W
+place-is O small m zero a = sym (mod-eq_of_lt {n = 0 + entry O m a} {m = W} (omega (small 64 (a * 256 ^ 32 + m % W))) ∙ omega)
+place-is O small m (suc j) a = refl
+
+-- Something small behind a hash of other bytes is no number of this address, or there are two such hashes.
+pub near : {Rest : Type 0} → (O : Outside Rest) → ((n x : ℕ) → O.hash n x < W) → (m j a v n x : ℕ) → j < NEAR → v < NEAR →
+  (n ≡ 64 → x ≡ a * 256 ^ 32 + m % W → ⊥) → (v + O.hash n x) % W ≡ (j + entry O m a) % W → Clash O
+near O small m j a v n x jn vn d q = go (leb j v) refl
+  where
+    up : (h e : ℕ) → h < W → e < W → j ≤ v → (v + h) % W ≡ (j + e) % W → (v - j + h) % W ≡ e
+    up h e s t l q = omega (s, t, l, q, jn, vn)
+    down : (h e : ℕ) → h < W → e < W → v ≤ j → (v + h) % W ≡ (j + e) % W → (j - v + e) % W ≡ h
+    down h e s t l q = omega (s, t, l, q, jn, vn)
+    go : (t : Bool) → leb j v ≡ t → Clash O
+    go true l = record { size = n; bytes = x; behind = v - j; other_size = 64; other_bytes = a * 256 ^ 32 + m % W; few = omega vn; differ = d;
+      is = up (O.hash n x) (entry O m a) (small n x) (small 64 (a * 256 ^ 32 + m % W)) ((leb-eq-true_iff j v).0 l) q }
+    go false l = record { size = 64; bytes = a * 256 ^ 32 + m % W; behind = j - v; other_size = n; other_bytes = x; few = omega jn; differ = λ e f. d (sym e) (sym f);
+      is = down (O.hash n x) (entry O m a) (small n x) (small 64 (a * 256 ^ 32 + m % W)) (omega ((leb-eq-false_iff j v).0 l)) q }
+
+pub places-apart : {Rest : Type 0} → (O : Outside Rest) → ((n x : ℕ) → O.hash n x < W) → (m j : ℕ) → j < NEAR → (ns : List ℕ) → (a b : ℕ) → (a ≡ b → ⊥) → place O m j a ≡ place O m j b → Odd O ns
+places-apart O small m j jn ns a b d q = inl (near O small m j b j 64 (a * 256 ^ 32 + m % W) jn jn (λ _ e. d (high-parts a b (m % W) e)) (sym (place-is O small m j a) ∙ q ∙ place-is O small m j b))
+
+address-is : {Rest : Type 0} → (O : Outside Rest) → (ts : Named) → Names O ts → (m j a : ℕ) → address_at ts m j ≡ some a → entry O m (a % W) ≡ j
+address-is O [] tn m j a h = absurd (grind_qf h)
+address-is O (t ∷ ts) tn m j a h = go (address-is O ts (tn.1) m j a) (eqb t.0 j && eqb (t.1.1 % W) (m % W)) refl h
+  where
+    go : (address_at ts m j ≡ some a → entry O m (a % W) ≡ j) → (b : Bool) → eqb t.0 j && eqb (t.1.1 % W) (m % W) ≡ b → cond b (some t.1.0) (address_at ts m j) ≡ some a → entry O m (a % W) ≡ j
+    go rest true e h = let u : _ = both_true _ _ e in
+      (λ i. O.hash 64 (some-same (sym h) i % W * 256 ^ 32 + sym ((eqb-eq-true_iff (t.1.1 % W) (m % W)).0 (u.1)) i)) ∙ tn.0 ∙ (eqb-eq-true_iff t.0 j).0 (u.0)
+    go rest false e h = rest h
+
+elsewhere-is : {Rest : Type 0} → (O : Outside Rest) → ((n x : ℕ) → O.hash n x < W) → (ts : Named) → Names O ts → (m j : ℕ) → elsewhere ts m j ≡ true → (a : ℕ) → (ns : List ℕ) → entry O m a ≡ j → Odd O ns
+elsewhere-is O small [] tn m j h a ns q = absurd (grind_qf h)
+elsewhere-is O small (t ∷ ts) tn m j h a ns q = go (λ h. elsewhere-is O small ts (tn.1) m j h a ns q) (either_true _ _ h)
+  where
+    off : (b : Bool) → cond b false true ≡ true → b ≡ false
+    off true h = absurd (grind_qf h)
+    off false h = refl
+    go : (elsewhere ts m j ≡ true → Odd O ns) → (eqb t.0 j && cond (eqb (t.1.1 % W) (m % W)) false true ≡ true) ⊎ (elsewhere ts m j ≡ true) → Odd O ns
+    go rest (inr h) = rest h
+    go rest (inl h) = let u : _ = both_true _ _ h in let d : t.1.1 % W ≡ m % W → ⊥ = (eqb-eq-false_iff _ _).0 (off (eqb (t.1.1 % W) (m % W)) (u.1)) in
+      inl (record { size = 64; bytes = a * 256 ^ 32 + m % W; behind = 0; other_size = 64; other_bytes = (t.1.0 % W) * 256 ^ 32 + t.1.1 % W; few = omega;
+        differ = λ _ e. d (sym (low-parts a (t.1.0 % W) (m % W) (t.1.1 % W) (mod-lt m omega) (mod-lt t.1.1 omega) e));
+        is = mod-eq_of_lt {n = 0 + entry O m a} {m = W} (omega (small 64 (a * 256 ^ 32 + m % W))) ∙ omega ∙ q ∙ sym ((eqb-eq-true_iff t.0 j).0 (u.0)) ∙ sym (tn.0) })
+
+-- The same if it is the number at a place that is there.
+elsewhere-near : {Rest : Type 0} → (O : Outside Rest) → ((n x : ℕ) → O.hash n x < W) → (ts : Named) → Names O ts → (m i : ℕ) → elsewhere ts m i ≡ true → (j a : ℕ) → j < NEAR → (j + entry O m a) % W ≡ i → Clash O
+elsewhere-near O small [] tn m i h j a jn q = absurd (grind_qf h)
+elsewhere-near O small (t ∷ ts) tn m i h j a jn q = go (λ h. elsewhere-near O small ts (tn.1) m i h j a jn q) (either_true _ _ h)
+  where
+    off : (b : Bool) → cond b false true ≡ true → b ≡ false
+    off true h = absurd (grind_qf h)
+    off false h = refl
+    go : (elsewhere ts m i ≡ true → Clash O) → (eqb t.0 i && cond (eqb (t.1.1 % W) (m % W)) false true ≡ true) ⊎ (elsewhere ts m i ≡ true) → Clash O
+    go rest (inr h) = rest h
+    go rest (inl h) = let u : _ = both_true _ _ h in let d : t.1.1 % W ≡ m % W → ⊥ = (eqb-eq-false_iff _ _).0 (off (eqb (t.1.1 % W) (m % W)) (u.1)) in
+      near O small m j a 0 64 ((t.1.0 % W) * 256 ^ 32 + t.1.1 % W) jn omega (λ _ e. d (low-parts (t.1.0 % W) a (t.1.1 % W) (m % W) (mod-lt t.1.1 omega) (mod-lt m omega) e))
+        (sym (place-is O small t.1.1 0 (t.1.0 % W)) ∙ tn.0 ∙ (eqb-eq-true_iff t.0 i).0 (u.0) ∙ sym q)
+
+-- The same, of inputs of `From`: what `From` holds of the bytes that are hashed, it holds of what comes out.
+pub rares_in-of : {Rest : Type 0} → {O : Outside Rest} → {From Any : ℕ → ℕ → Type 0} → (ns : List ℕ) → (j : ℕ) → among j ns ≡ true → Rare_in O From Any j → Rares_in O From Any ns
+rares_in-of [] j h r = absurd (grind_qf h)
+rares_in-of {O = O} {From = From} {Any = Any} (k ∷ ns) j h r = go (rares_in-of ns j) (eqb j k) refl h
+  where
+    go : (among j ns ≡ true → Rare_in O From Any j → Rares_in O From Any ns) → (t : Bool) → eqb j k ≡ t → cond t true (among j ns) ≡ true → Rare_in O From Any k ⊎ Rares_in O From Any ns
+    go rest true e h = inl (subst (λ i. Rare_in O From Any i) ((eqb-eq-true_iff _ _).0 e) r)
+    go rest false e h = inr (rest h r)
+
+pub entries-apart_in : {Rest : Type 0} → (O : Outside Rest) → ((n x : ℕ) → O.hash n x < W) → (From Any : ℕ → ℕ → Type 0) → (m : ℕ) → (ns : List ℕ) → (a b : ℕ) → (a ≡ b → ⊥) →
+  From 64 (entry_bytes m a) → Either From Any 64 (entry_bytes m b) → entry O m a ≡ entry O m b → Odd_in O From Any ns
+entries-apart_in O small From Any m ns a b d fa fb q = inl (record { clash = record { size = 64; bytes = a * 256 ^ 32 + m % W; behind = 0; other_size = 64; other_bytes = b * 256 ^ 32 + m % W; few = omega;
+  differ = λ _ e. d (high-parts a b (m % W) e); is = mod-eq_of_lt {n = 0 + entry O m a} {m = W} (omega (small 64 (a * 256 ^ 32 + m % W))) ∙ omega ∙ q }; from = pair-first From Any fa fb })
+
+pub near_in : {Rest : Type 0} → (O : Outside Rest) → ((n x : ℕ) → O.hash n x < W) → (From Any : ℕ → ℕ → Type 0) → (m j a v n x : ℕ) → j < NEAR → v < NEAR →
+  (n ≡ 64 → x ≡ a * 256 ^ 32 + m % W → ⊥) → From n x → Either From Any 64 (entry_bytes m a) → (v + O.hash n x) % W ≡ (j + entry O m a) % W → Clash_in O From Any
+near_in O small From Any m j a v n x jn vn d fx fa q = go (leb j v) refl
+  where
+    up : (h e : ℕ) → h < W → e < W → j ≤ v → (v + h) % W ≡ (j + e) % W → (v - j + h) % W ≡ e
+    up h e s t l q = omega (s, t, l, q, jn, vn)
+    down : (h e : ℕ) → h < W → e < W → v ≤ j → (v + h) % W ≡ (j + e) % W → (j - v + e) % W ≡ h
+    down h e s t l q = omega (s, t, l, q, jn, vn)
+    go : (t : Bool) → leb j v ≡ t → Clash_in O From Any
+    go true l = record { clash = record { size = n; bytes = x; behind = v - j; other_size = 64; other_bytes = a * 256 ^ 32 + m % W; few = omega vn; differ = d;
+      is = up (O.hash n x) (entry O m a) (small n x) (small 64 (a * 256 ^ 32 + m % W)) ((leb-eq-true_iff j v).0 l) q }; from = pair-first From Any fx fa }
+    go false l = record { clash = record { size = 64; bytes = a * 256 ^ 32 + m % W; behind = j - v; other_size = n; other_bytes = x; few = omega jn; differ = λ e f. d (sym e) (sym f);
+      is = down (O.hash n x) (entry O m a) (small n x) (small 64 (a * 256 ^ 32 + m % W)) (omega ((leb-eq-false_iff j v).0 l)) q }; from = pair-second From Any fa fx }
+
+pub places-apart_in : {Rest : Type 0} → (O : Outside Rest) → ((n x : ℕ) → O.hash n x < W) → (From Any : ℕ → ℕ → Type 0) → (m j : ℕ) → j < NEAR → (ns : List ℕ) → (a b : ℕ) → (a ≡ b → ⊥) →
+  From 64 (entry_bytes m a) → Either From Any 64 (entry_bytes m b) → place O m j a ≡ place O m j b → Odd_in O From Any ns
+places-apart_in O small From Any m j jn ns a b d fa fb q =
+  inl (near_in O small From Any m j b j 64 (a * 256 ^ 32 + m % W) jn jn (λ _ e. d (high-parts a b (m % W) e)) fa fb (sym (place-is O small m j a) ∙ q ∙ place-is O small m j b))
+
+pub elsewhere-near_in : {Rest : Type 0} → (O : Outside Rest) → ((n x : ℕ) → O.hash n x < W) → (From Any : ℕ → ℕ → Type 0) → (ts : Named) → Names O ts → Named_from From ts →
+  (m i : ℕ) → elsewhere ts m i ≡ true → (j a : ℕ) → j < NEAR → Either From Any 64 (entry_bytes m a) → (j + entry O m a) % W ≡ i → Clash_in O From Any
+elsewhere-near_in O small From Any [] tn nf m i h j a jn fa q = absurd (grind_qf h)
+elsewhere-near_in O small From Any (t ∷ ts) tn nf m i h j a jn fa q = go (λ h. elsewhere-near_in O small From Any ts (tn.1) (nf.1) m i h j a jn fa q) (either_true _ _ h)
+  where
+    off : (b : Bool) → cond b false true ≡ true → b ≡ false
+    off true h = absurd (grind_qf h)
+    off false h = refl
+    go : (elsewhere ts m i ≡ true → Clash_in O From Any) → (eqb t.0 i && cond (eqb (t.1.1 % W) (m % W)) false true ≡ true) ⊎ (elsewhere ts m i ≡ true) → Clash_in O From Any
+    go rest (inr h) = rest h
+    go rest (inl h) = let u : _ = both_true _ _ h in let d : t.1.1 % W ≡ m % W → ⊥ = (eqb-eq-false_iff _ _).0 (off (eqb (t.1.1 % W) (m % W)) (u.1)) in
+      near_in O small From Any m j a 0 64 ((t.1.0 % W) * 256 ^ 32 + t.1.1 % W) jn omega (λ _ e. d (low-parts (t.1.0 % W) a (t.1.1 % W) (m % W) (mod-lt t.1.1 omega) (mod-lt m omega) e)) (nf.0) fa
+        (sym (place-is O small t.1.1 0 (t.1.0 % W)) ∙ tn.0 ∙ (eqb-eq-true_iff t.0 i).0 (u.0) ∙ sym q)
+
+mod _ {Rest : Type 0} (G : Scene Rest) (fair : Fair G) (p : List Step) (z : Went G p) (ts : Named) (tn : Names G.outside ts) where
+  wide-is : (d : Data) → (n : ℕ) → wide d ≡ some n → width G d ≡ n
+  wide-is empty n h = some-same h
+  wide-is (part k x d) n h = let u : _ = some-if (wide d) h in ap (λ t. k + t) (wide-is d (u.0) (u.1.0)) ∙ some-same (u.1.1)
+  wide-is (slice _ _ _ _) n h = absurd (grind_qf h)
+  wide-is (fill _ _) n h = absurd (grind_qf h)
+
+  -- Bytes that aren't an entry's have another hash, or it is odd.
+  other-is : (m : ℕ) → (ns : List ℕ) → (d : Data) → other_bytes m ns d ≡ true → (a : ℕ) → Rares G.outside ns ⊎ (width G d ≡ 64 → total G d 0 ≡ a * 256 ^ 32 + m % W → ⊥)
+  other-is m ns d h a = go (same_data d (part 32 (first_of d) (part 32 (second_of d) empty))) h
+    where
+      y : Exp
+      y = second_of d
+      Goal : Type 0
+      Goal = Rares G.outside ns ⊎ (width G d ≡ 64 → total G d 0 ≡ a * 256 ^ 32 + m % W → ⊥)
+      two : d ≡ part 32 (first_of d) (part 32 y empty) → total G d 0 ≡ a * 256 ^ 32 + m % W → eval G y ≡ m % W
+      two q e = low-parts (0 * 256 ^ 32 + eval G (first_of d)) a (eval G y) (m % W) (eval-small G fair y) (mod-lt m omega) (sym (ap (λ d. total G d 0) q) ∙ e)
+      hashes : d ≡ part 32 (first_of d) (part 32 y empty) → (e : Data) × (y ≡ hashed e) → among (m % W) ns ≡ true → (t : Bool) → eqb (eval G y) (m % W) ≡ t → Goal
+      hashes q e i true r = inl (rare-in ns (m % W) i (record { size = width G (e.0); bytes = total G (e.0) 0; behind = 0; few = omega;
+        is = mod-eq_of_lt {n = 0 + eval G (hashed (e.0))} {m = W} (omega (eval-small G fair (hashed (e.0)))) ∙ omega ∙ sym (ap (eval G) (e.1)) ∙ (eqb-eq-true_iff _ _).0 r }))
+      hashes q e i false r = inr (λ _ s. (eqb-eq-false_iff _ _).0 r (two q s))
+      low : d ≡ part 32 (first_of d) (part 32 y empty) → (o : Option ((j : ℕ) × (y ≡ num j))) →
+        elim o [ some j ↦ cond (eqb (j.0 % W) (m % W)) false true | none ↦ yes (hash_of y) && among (m % W) ns ] ≡ true → Goal
+      low q none h = let u : _ = both_true _ _ h in hashes q (yes-is G fair 0 (hash_of y) (u.0)) (u.1) (eqb (eval G y) (m % W)) refl
+      low q (some j) h = inr (λ _ s. no (eqb (j.0 % W) (m % W)) h ((eqb-eq-true_iff _ _).1 (sym (ap (eval G) (j.1)) ∙ two q s)))
+        where
+          no : (t : Bool) → cond t false true ≡ true → t ≡ true → ⊥
+          no true h e = grind_qf h
+          no false h e = grind_qf e
+      go : (o : Option (d ≡ part 32 (first_of d) (part 32 y empty))) → elim o [
+          some _ ↦ elim (numbered y) [ some j ↦ cond (eqb (j.0 % W) (m % W)) false true | none ↦ yes (hash_of y) && among (m % W) ns ]
+        | none ↦ elim (wide d) [ none ↦ false | some n ↦ cond (eqb n 64) false true ] ] ≡ true → Goal
+      go (some q) h = low q (numbered y) h
+      go none h = let u : _ = yes-if (wide d) h in inr (λ e _. no (eqb (u.0) 64) (u.1.1) ((eqb-eq-true_iff _ _).1 (sym (wide-is d (u.0) (u.1.0)) ∙ e)))
+        where
+          no : (t : Bool) → cond t false true ≡ true → t ≡ true → ⊥
+          no true h e = grind_qf h
+          no false h e = grind_qf e
+
+  -- A hash of such bytes, with something small behind it, is no entry.
+  no-hash : (m : ℕ) → (ns : List ℕ) → (d : Data) → other_bytes m ns d ≡ true → (b : ℕ) → b < NEAR → (a : ℕ) → (b + eval G (hashed d)) % W ≡ entry G.outside m a → Odd G.outside ns
+  no-hash m ns d h b l a q = go (other-is m ns d h a)
+    where
+      go : Rares G.outside ns ⊎ (width G d ≡ 64 → total G d 0 ≡ a * 256 ^ 32 + m % W → ⊥) → Odd G.outside ns
+      go (inl r) = inr r
+      go (inr f) = inl (record { size = width G d; bytes = total G d 0; behind = b; other_size = 64; other_bytes = a * 256 ^ 32 + m % W; few = l; differ = f; is = q })
+
+  pub no_entry-is : (m : ℕ) → (ns : List ℕ) → (k : Exp) → no_entry p ts m ns k ≡ true → (a : ℕ) → entry G.outside m a ≡ eval G k → Odd G.outside ns
+  unfolding binary
+  no_entry-is m ns k h a q = start (numbered k) h
+    where
+      Goal : Type 0
+      Goal = Odd G.outside ns
+      number : (j : ℕ) → (among j ns ≡ true) ⊎ (elsewhere ts m j ≡ true) → entry G.outside m a ≡ j → Goal
+      number j (inl h) q = inr (rare-in ns j h (record { size = 64; bytes = a * 256 ^ 32 + m % W; behind = 0; few = omega;
+        is = mod-eq_of_lt {n = 0 + entry G.outside m a} {m = W} (omega (fair.hash 64 (a * 256 ^ 32 + m % W))) ∙ omega ∙ q }))
+      number j (inr h) q = elsewhere-is G.outside fair.hash ts tn m j h a ns q
+      summed : (x y : Exp) → (eval G k ≡ (eval G x + eval G y) % W) → hash_and p m ns k x y ≡ true → Goal
+      summed x y e h = let u : _ = both_true _ _ h in let v : _ = both_true _ _ (u.0) in let l : _ = both_true _ _ (v.1) in let d : _ = yes-if (hash_of y) (u.1) in
+        no-hash m ns (d.0.0) (d.1.1) (eval G x) (little-is G fair 0 p z x (l.0)) a (ap (λ t. (eval G x + t) % W) (sym (ap (eval G) (d.0.1))) ∙ sym e ∙ sym q)
+      parts : (x y : Exp) → is_sum p k x y ≡ true → eval G k ≡ eval G (duo 1 (left k) (right k))
+      parts x y h = let u : _ = both_true _ _ h in let v : _ = both_true _ _ (u.1) in ap (eval G) (yes-is G fair 0 (same k (duo 1 (left k) (right k))) (v.1))
+      turned : (a b : ℕ) → (a + b) % W ≡ (b + a) % W
+      turned a b = ap (λ t. t % W) {x = a + b} {y = b + a} omega
+      some_sum : (hash_and p m ns k (left k) (right k) ≡ true) ⊎ (hash_and p m ns k (right k) (left k) ≡ true) → Goal
+      some_sum (inl h) = summed (left k) (right k) (parts (left k) (right k) ((both_true _ _ h).0)) h
+      some_sum (inr h) = summed (right k) (left k) (parts (right k) (left k) ((both_true _ _ h).0) ∙ turned (eval G (left k)) (eval G (right k))) h
+      hash_or : (o : Option ((d : Data) × (k ≡ hashed d))) →
+        elim o [ some d ↦ other_bytes m ns d.0 | none ↦ cond (hash_and p m ns k (left k) (right k)) true (hash_and p m ns k (right k) (left k)) ] ≡ true → Goal
+      hash_or (some d) h = no-hash m ns (d.0) h 0 omega a (mod-eq_of_lt {n = 0 + eval G (hashed (d.0))} {m = W} (omega (eval-small G fair (hashed (d.0)))) ∙ omega ∙ sym (ap (eval G) (d.1)) ∙ sym q)
+      hash_or none h = some_sum (either_true _ _ h)
+      start : (o : Option ((j : ℕ) × (k ≡ num j))) → elim o [ some j ↦ cond (among (j.0 % W) ns) true (elsewhere ts m (j.0 % W)) | none ↦
+        elim (hash_of k) [ some d ↦ other_bytes m ns d.0 | none ↦ cond (hash_and p m ns k (left k) (right k)) true (hash_and p m ns k (right k) (left k)) ] ] ≡ true → Goal
+      start none h = hash_or (hash_of k) h
+      start (some j) h = number (j.0 % W) (either_true _ _ h) (q ∙ ap (eval G) (j.1))
+
+  pub entry-is : (m : ℕ) → (k : Exp) → (x : Entry ts m k) → eval G k ≡ entry G.outside m (eval G (x.0))
+  entry-is m k (x, inl q) = ap (eval G) q ∙ ap (λ t. G.outside.hash 64 (t * 256 ^ 32 + m % W)) {x = 0 * 256 ^ 32 + eval G x} {y = eval G x} omega
+  entry-is m k (x, inr (j, (q, (a, (y, e))))) = ap (eval G) q ∙ sym (address-is G.outside ts tn m (j % W) a e) ∙ ap (λ x. entry G.outside m (eval G x)) (sym y)
+
+  -- The same for the number at a place, which is something small behind the entry.
+  no-hash-near : (m j : ℕ) → j < NEAR → (ns : List ℕ) → (d : Data) → other_bytes m ns d ≡ true → (b : ℕ) → b < NEAR → (a : ℕ) → (b + eval G (hashed d)) % W ≡ (j + entry G.outside m a) % W → Odd G.outside ns
+  no-hash-near m j jn ns d h b l a q = go (other-is m ns d h a)
+    where
+      go : Rares G.outside ns ⊎ (width G d ≡ 64 → total G d 0 ≡ a * 256 ^ 32 + m % W → ⊥) → Odd G.outside ns
+      go (inl r) = inr r
+      go (inr f) = inl (near G.outside fair.hash m j a b (width G d) (total G d 0) jn l f q)
+
+  hash-plain : (d : Data) → (0 + eval G (hashed d)) % W ≡ eval G (hashed d)
+  hash-plain d = mod-eq_of_lt {n = 0 + eval G (hashed d)} {m = W} (omega (eval-small G fair (hashed d))) ∙ omega
+
+  no_entry-near : (m j : ℕ) → j < NEAR → (ns : List ℕ) → (k : Exp) → no_entry p ts m ns k ≡ true → (a : ℕ) → (j + entry G.outside m a) % W ≡ eval G k → Odd G.outside ns
+  unfolding binary
+  no_entry-near m j jn ns k h a q = start (numbered k) h
+    where
+      Goal : Type 0
+      Goal = Odd G.outside ns
+      number : (i : ℕ) → (among i ns ≡ true) ⊎ (elsewhere ts m i ≡ true) → (j + entry G.outside m a) % W ≡ i → Goal
+      number i (inl h) q = inr (rare-in ns i h (record { size = 64; bytes = a * 256 ^ 32 + m % W; behind = j; few = jn; is = q }))
+      number i (inr h) q = inl (elsewhere-near G.outside fair.hash ts tn m i h j a jn q)
+      summed : (x y : Exp) → (eval G k ≡ (eval G x + eval G y) % W) → hash_and p m ns k x y ≡ true → Goal
+      summed x y e h = let u : _ = both_true _ _ h in let v : _ = both_true _ _ (u.0) in let l : _ = both_true _ _ (v.1) in let d : _ = yes-if (hash_of y) (u.1) in
+        no-hash-near m j jn ns (d.0.0) (d.1.1) (eval G x) (little-is G fair 0 p z x (l.0)) a (ap (λ t. (eval G x + t) % W) (sym (ap (eval G) (d.0.1))) ∙ sym e ∙ sym q)
+      parts : (x y : Exp) → is_sum p k x y ≡ true → eval G k ≡ eval G (duo 1 (left k) (right k))
+      parts x y h = let u : _ = both_true _ _ h in let v : _ = both_true _ _ (u.1) in ap (eval G) (yes-is G fair 0 (same k (duo 1 (left k) (right k))) (v.1))
+      turned : (a b : ℕ) → (a + b) % W ≡ (b + a) % W
+      turned a b = ap (λ t. t % W) {x = a + b} {y = b + a} omega
+      some_sum : (hash_and p m ns k (left k) (right k) ≡ true) ⊎ (hash_and p m ns k (right k) (left k) ≡ true) → Goal
+      some_sum (inl h) = summed (left k) (right k) (parts (left k) (right k) ((both_true _ _ h).0)) h
+      some_sum (inr h) = summed (right k) (left k) (parts (right k) (left k) ((both_true _ _ h).0) ∙ turned (eval G (left k)) (eval G (right k))) h
+      hash_or : (o : Option ((d : Data) × (k ≡ hashed d))) →
+        elim o [ some d ↦ other_bytes m ns d.0 | none ↦ cond (hash_and p m ns k (left k) (right k)) true (hash_and p m ns k (right k) (left k)) ] ≡ true → Goal
+      hash_or (some d) h = no-hash-near m j jn ns (d.0) h 0 omega a (hash-plain (d.0) ∙ sym (ap (eval G) (d.1)) ∙ sym q)
+      hash_or none h = some_sum (either_true _ _ h)
+      start : (o : Option ((i : ℕ) × (k ≡ num i))) → elim o [ some i ↦ cond (among (i.0 % W) ns) true (elsewhere ts m (i.0 % W)) | none ↦
+        elim (hash_of k) [ some d ↦ other_bytes m ns d.0 | none ↦ cond (hash_and p m ns k (left k) (right k)) true (hash_and p m ns k (right k) (left k)) ] ] ≡ true → Goal
+      start none h = hash_or (hash_of k) h
+      start (some i) h = number (i.0 % W) (either_true _ _ h) (q ∙ ap (eval G) (i.1))
+
+  -- One place of an address isn't another one of the same mapping.
+  other-place : (m j i a b : ℕ) → j < NEAR → i < NEAR → (i ≡ j → ⊥) → (ns : List ℕ) → (i + entry G.outside m b) % W ≡ (j + entry G.outside m a) % W → Odd G.outside ns
+  other-place m j i a b jn ln d ns q = go (eqb b a) refl
+    where
+      alone : (e : ℕ) → e < W → (i + e) % W ≡ (j + e) % W → i ≡ j
+      alone e s q = omega (s, q, jn, ln)
+      go : (t : Bool) → eqb b a ≡ t → Odd G.outside ns
+      go true e = absurd (d (alone (entry G.outside m a) (fair.hash 64 (a * 256 ^ 32 + m % W)) (ap (λ b. (i + entry G.outside m b) % W) (sym ((eqb-eq-true_iff b a).0 e)) ∙ q)))
+      go false e = inl (near G.outside fair.hash m j a i 64 (b * 256 ^ 32 + m % W) jn ln (λ _ r. (eqb-eq-false_iff b a).0 e (high-parts b a (m % W) r)) q)
+
+  whose-is : (m : ℕ) → (d : Data) → whose m d ≡ true → eval G (hashed d) ≡ entry G.outside m (eval G (first_of d))
+  whose-is m d h = ap (λ d. eval G (hashed d)) (yes-is G fair 0 (same_data d (part 32 (first_of d) (part 32 (num m) empty))) h)
+    ∙ ap (λ t. G.outside.hash 64 (t * 256 ^ 32 + m % W)) {x = 0 * 256 ^ 32 + eval G (first_of d)} {y = eval G (first_of d)} omega
+
+  unlike : (i j : ℕ) → cond (eqb i j) false true ≡ true → i ≡ j → ⊥
+  unlike i j h e = no (eqb i j) h ((eqb-eq-true_iff i j).1 e)
+    where
+      no : (t : Bool) → cond t false true ≡ true → t ≡ true → ⊥
+      no true h e = grind_qf h
+      no false h e = grind_qf e
+
+  beside-is : (m j : ℕ) → j < NEAR → (ns : List ℕ) → (k : Exp) → beside m j k ≡ true → (a : ℕ) → (j + entry G.outside m a) % W ≡ eval G k → Odd G.outside ns
+  unfolding binary
+  beside-is m j jn ns k h a q = go (hash_of k) h
+    where
+      turned : (a b : ℕ) → (a + b) % W ≡ (b + a) % W
+      turned a b = ap (λ t. t % W) {x = a + b} {y = b + a} omega
+      small_one : (i : ℕ) → i < NEAR → i % W ≡ i
+      small_one i l = omega l
+      sum : (x y : Exp) → beside_sum m j k x y ≡ true → ((k ≡ duo 1 (left k) (right k)) → eval G k ≡ (eval G x + eval G y) % W) → Odd G.outside ns
+      sum x y h e = let u : _ = both_true _ _ h in let v : _ = both_true _ _ (u.1) in let i : _ = yes-if (numbered x) (u.0) in let l : _ = both_true _ _ (i.1.1) in
+        let d : _ = yes-if (hash_of y) (v.0) in let n : i.0.0 < NEAR = (ltb-eq-true_iff _ _).0 (l.0) in
+        other-place m j (i.0.0) a (eval G (first_of (d.0.0))) jn n (unlike (i.0.0) j (l.1)) ns
+          ((λ t. (sym (ap (eval G) (i.0.1) ∙ small_one (i.0.0) n) t + sym (ap (eval G) (d.0.1) ∙ whose-is m (d.0.0) (d.1.1)) t) % W)
+            ∙ sym (e (yes-is G fair 0 (same k (duo 1 (left k) (right k))) (v.1))) ∙ sym q)
+      go : (o : Option ((d : Data) × (k ≡ hashed d))) → elim o [ some d ↦ whose m d.0 && cond (eqb 0 j) false true | none ↦ cond (beside_sum m j k (left k) (right k)) true (beside_sum m j k (right k) (left k)) ] ≡ true → Odd G.outside ns
+      go (some d) h = let u : _ = both_true _ _ h in other-place m j 0 a (eval G (first_of (d.0))) jn omega (unlike 0 j (u.1)) ns
+        (ap (λ t. (0 + t) % W) (sym (whose-is m (d.0) (u.0))) ∙ hash-plain (d.0) ∙ sym (ap (eval G) (d.1)) ∙ sym q)
+      go none h = both_sums (either_true _ _ h)
+        where
+          both_sums : (beside_sum m j k (left k) (right k) ≡ true) ⊎ (beside_sum m j k (right k) (left k) ≡ true) → Odd G.outside ns
+          both_sums (inl h) = sum (left k) (right k) h (λ e. ap (eval G) e)
+          both_sums (inr h) = sum (right k) (left k) h (λ e. ap (eval G) e ∙ turned (eval G (left k)) (eval G (right k)))
+
+  pub no_place-is : (m j : ℕ) → (ns : List ℕ) → (k : Exp) → no_place p ts m j ns k ≡ true → (a : ℕ) → place G.outside m j a ≡ eval G k → Odd G.outside ns
+  no_place-is m j ns k h a q = let u : _ = both_true _ _ h in let l : j < NEAR = (ltb-eq-true_iff j NEAR).0 (u.0) in go l (sym (place-is G.outside fair.hash m j a) ∙ q) (either_true _ _ (u.1))
+    where
+      go : j < NEAR → (j + entry G.outside m a) % W ≡ eval G k → (no_entry p ts m ns k ≡ true) ⊎ (beside m j k ≡ true) → Odd G.outside ns
+      go l q (inl h) = no_entry-near m j l ns k h a q
+      go l q (inr h) = beside-is m j l ns k h a q
+
+  pub place_of-is : (m j : ℕ) → j < NEAR → (k x : Exp) → Is_place ts m j k x → eval G k ≡ place G.outside m j (eval G x)
+  unfolding binary
+  place_of-is m zero l k x q = entry-is m k (x, q)
+  place_of-is m (suc j) l k x q = go q
+    where
+      number : (suc j) % W ≡ suc j
+      number = omega l
+      E : ℕ
+      E = eval G (hashed (part 32 x (part 32 (num m) empty)))
+      e : E ≡ entry G.outside m (eval G x)
+      e = ap (λ t. G.outside.hash 64 (t * 256 ^ 32 + m % W)) {x = 0 * 256 ^ 32 + eval G x} {y = eval G x} omega
+      go : (k ≡ duo 1 (num (suc j)) (hashed (part 32 x (part 32 (num m) empty)))) ⊎ (k ≡ duo 1 (hashed (part 32 x (part 32 (num m) empty))) (num (suc j))) → eval G k ≡ (suc j + entry G.outside m (eval G x)) % W
+      go (inl q) = ap (eval G) q ∙ (λ t. (number t + e t) % W)
+      go (inr q) = ap (eval G) q ∙ (λ t. (e t + number t) % W) ∙ ap (λ t. t % W) {x = entry G.outside m (eval G x) + suc j} {y = suc j + entry G.outside m (eval G x)} omega
+
+  -- The same, but that the inputs of hashes which come out are of `From`: those the proof takes from terms of the run, which `ok`
+  -- allows, the entry of the address that is asked about, and those that a compiler worked out.
+  mod _ (From Any : ℕ → ℕ → Type 0) (ok : Data → Bool) (seen : (d : Data) → ok d ≡ true → From (width G d) (total G d 0)) (named : Named_from From ts) where
+    pub rare-by : (ns : List ℕ) → (j : ℕ) → among j ns ≡ true → Rare_in G.outside From Any j → Rares_in G.outside From Any ns
+    rare-by [] j h r = absurd (grind_qf h)
+    rare-by (k ∷ ns) j h r = go (rare-by ns j) (eqb j k) refl h
+      where
+        go : (among j ns ≡ true → Rare_in G.outside From Any j → Rares_in G.outside From Any ns) → (t : Bool) → eqb j k ≡ t → cond t true (among j ns) ≡ true → Rare_in G.outside From Any k ⊎ Rares_in G.outside From Any ns
+        go rest true e h = inl (subst (λ i. Rare_in G.outside From Any i) ((eqb-eq-true_iff _ _).0 e) r)
+        go rest false e h = inr (rest h r)
+
+    elsewhere-by : (us : Named) → Names G.outside us → Named_from From us → (m j : ℕ) → elsewhere us m j ≡ true → (a : ℕ) → Either From Any 64 (entry_bytes m a) → (ns : List ℕ) → entry G.outside m a ≡ j → Odd_in G.outside From Any ns
+    elsewhere-by [] un nf m j h a fa ns q = absurd (grind_qf h)
+    elsewhere-by (t ∷ us) un nf m j h a fa ns q = go (λ h. elsewhere-by us (un.1) (nf.1) m j h a fa ns q) (either_true _ _ h)
+      where
+        off : (b : Bool) → cond b false true ≡ true → b ≡ false
+        off true h = absurd (grind_qf h)
+        off false h = refl
+        go : (elsewhere us m j ≡ true → Odd_in G.outside From Any ns) → (eqb t.0 j && cond (eqb (t.1.1 % W) (m % W)) false true ≡ true) ⊎ (elsewhere us m j ≡ true) → Odd_in G.outside From Any ns
+        go rest (inr h) = rest h
+        go rest (inl h) = let u : _ = both_true _ _ h in let d : t.1.1 % W ≡ m % W → ⊥ = (eqb-eq-false_iff _ _).0 (off (eqb (t.1.1 % W) (m % W)) (u.1)) in
+          inl (record { clash = record { size = 64; bytes = a * 256 ^ 32 + m % W; behind = 0; other_size = 64; other_bytes = (t.1.0 % W) * 256 ^ 32 + t.1.1 % W; few = omega;
+              differ = λ _ e. d (sym (low-parts a (t.1.0 % W) (m % W) (t.1.1 % W) (mod-lt m omega) (mod-lt t.1.1 omega) e));
+              is = mod-eq_of_lt {n = 0 + entry G.outside m a} {m = W} (omega (fair.hash 64 (a * 256 ^ 32 + m % W))) ∙ omega ∙ q ∙ sym ((eqb-eq-true_iff t.0 j).0 (u.0)) ∙ sym (un.0) };
+            from = pair-second From Any fa (nf.0) })
+
+    -- Bytes that aren't an entry's have another hash, or one of them is almost a number of the contract's own.
+    other-by-is : (m : ℕ) → (ns : List ℕ) → (d : Data) → other_by ok m ns d ≡ true → (a : ℕ) → Rares_in G.outside From Any ns ⊎ (width G d ≡ 64 → total G d 0 ≡ a * 256 ^ 32 + m % W → ⊥)
+    other-by-is m ns d h0 a = go (same_data d (part 32 (first_of d) (part 32 (second_of d) empty))) ((both_true _ _ h0).1)
+      where
+        y : Exp
+        y = second_of d
+        Goal : Type 0
+        Goal = Rares_in G.outside From Any ns ⊎ (width G d ≡ 64 → total G d 0 ≡ a * 256 ^ 32 + m % W → ⊥)
+        two : d ≡ part 32 (first_of d) (part 32 y empty) → total G d 0 ≡ a * 256 ^ 32 + m % W → eval G y ≡ m % W
+        two q e = low-parts (0 * 256 ^ 32 + eval G (first_of d)) a (eval G y) (m % W) (eval-small G fair y) (mod-lt m omega) (sym (ap (λ d. total G d 0) q) ∙ e)
+        hashes : d ≡ part 32 (first_of d) (part 32 y empty) → (e : (x : Data) × (y ≡ hashed x)) → ok e.0 ≡ true → among (m % W) ns ≡ true → (t : Bool) → eqb (eval G y) (m % W) ≡ t → Goal
+        hashes q e o i true r = inl (rare-by ns (m % W) i (record { rare = record { size = width G (e.0); bytes = total G (e.0) 0; behind = 0; few = omega;
+          is = mod-eq_of_lt {n = 0 + eval G (hashed (e.0))} {m = W} (omega (eval-small G fair (hashed (e.0)))) ∙ omega ∙ sym (ap (eval G) (e.1)) ∙ (eqb-eq-true_iff _ _).0 r }; from = inl (seen (e.0) o) }))
+        hashes q e o i false r = inr (λ _ s. (eqb-eq-false_iff _ _).0 r (two q s))
+        low : d ≡ part 32 (first_of d) (part 32 y empty) → (o : Option ((j : ℕ) × (y ≡ num j))) →
+          elim o [ some j ↦ cond (eqb (j.0 % W) (m % W)) false true | none ↦ elim (hash_of y) [ none ↦ false | some e ↦ ok e.0 ] && among (m % W) ns ] ≡ true → Goal
+        low q none h = let u : _ = both_true _ _ h in let x : _ = yes-if (hash_of y) (u.0) in hashes q (x.0) (x.1.1) (u.1) (eqb (eval G y) (m % W)) refl
+        low q (some j) h = inr (λ _ s. no (eqb (j.0 % W) (m % W)) h ((eqb-eq-true_iff _ _).1 (sym (ap (eval G) (j.1)) ∙ two q s)))
+          where
+            no : (t : Bool) → cond t false true ≡ true → t ≡ true → ⊥
+            no true h e = grind_qf h
+            no false h e = grind_qf e
+        go : (o : Option (d ≡ part 32 (first_of d) (part 32 y empty))) → elim o [
+            some _ ↦ elim (numbered y) [ some j ↦ cond (eqb (j.0 % W) (m % W)) false true | none ↦ elim (hash_of y) [ none ↦ false | some e ↦ ok e.0 ] && among (m % W) ns ]
+          | none ↦ elim (wide d) [ none ↦ false | some n ↦ cond (eqb n 64) false true ] ] ≡ true → Goal
+        go (some q) h = low q (numbered y) h
+        go none h = let u : _ = yes-if (wide d) h in inr (λ e _. no (eqb (u.0) 64) (u.1.1) ((eqb-eq-true_iff _ _).1 (sym (wide-is d (u.0) (u.1.0)) ∙ e)))
+          where
+            no : (t : Bool) → cond t false true ≡ true → t ≡ true → ⊥
+            no true h e = grind_qf h
+            no false h e = grind_qf e
+
+    -- A hash of such bytes, with something small behind it, is no entry.
+    no-hash-by : (m : ℕ) → (ns : List ℕ) → (d : Data) → other_by ok m ns d ≡ true → (b : ℕ) → b < NEAR → (a : ℕ) → Either From Any 64 (entry_bytes m a) → (b + eval G (hashed d)) % W ≡ entry G.outside m a → Odd_in G.outside From Any ns
+    no-hash-by m ns d h b l a fa q = go (other-by-is m ns d h a)
+      where
+        go : Rares_in G.outside From Any ns ⊎ (width G d ≡ 64 → total G d 0 ≡ a * 256 ^ 32 + m % W → ⊥) → Odd_in G.outside From Any ns
+        go (inl r) = inr r
+        go (inr f) = inl (record { clash = record { size = width G d; bytes = total G d 0; behind = b; other_size = 64; other_bytes = a * 256 ^ 32 + m % W; few = l; differ = f; is = q };
+          from = pair-first From Any (seen d ((both_true _ _ h).0)) fa })
+
+    -- A key that the check finds to be no entry isn't that of this address, or there are such hashes of the run, or of the address.
+    pub no_entry_by-is : (m : ℕ) → (ns : List ℕ) → (k : Exp) → no_entry_by ok p ts m ns k ≡ true → (a : ℕ) → Either From Any 64 (entry_bytes m a) → entry G.outside m a ≡ eval G k → Odd_in G.outside From Any ns
+    unfolding binary
+    no_entry_by-is m ns k h a fa q = start (numbered k) h
+      where
+        Goal : Type 0
+        Goal = Odd_in G.outside From Any ns
+        number : (j : ℕ) → (among j ns ≡ true) ⊎ (elsewhere ts m j ≡ true) → entry G.outside m a ≡ j → Goal
+        number j (inl h) q = inr (rare-by ns j h (record { rare = record { size = 64; bytes = a * 256 ^ 32 + m % W; behind = 0; few = omega;
+          is = mod-eq_of_lt {n = 0 + entry G.outside m a} {m = W} (omega (fair.hash 64 (a * 256 ^ 32 + m % W))) ∙ omega ∙ q }; from = fa }))
+        number j (inr h) q = elsewhere-by ts tn named m j h a fa ns q
+        summed : (x y : Exp) → (eval G k ≡ (eval G x + eval G y) % W) → hash_and_by ok p m ns k x y ≡ true → Goal
+        summed x y e h = let u : _ = both_true _ _ h in let v : _ = both_true _ _ (u.0) in let l : _ = both_true _ _ (v.1) in let d : _ = yes-if (hash_of y) (u.1) in
+          no-hash-by m ns (d.0.0) (d.1.1) (eval G x) (little-is G fair 0 p z x (l.0)) a fa (ap (λ t. (eval G x + t) % W) (sym (ap (eval G) (d.0.1))) ∙ sym e ∙ sym q)
+        parts : (x y : Exp) → is_sum p k x y ≡ true → eval G k ≡ eval G (duo 1 (left k) (right k))
+        parts x y h = let u : _ = both_true _ _ h in let v : _ = both_true _ _ (u.1) in ap (eval G) (yes-is G fair 0 (same k (duo 1 (left k) (right k))) (v.1))
+        turned : (a b : ℕ) → (a + b) % W ≡ (b + a) % W
+        turned a b = ap (λ t. t % W) {x = a + b} {y = b + a} omega
+        some_sum : (hash_and_by ok p m ns k (left k) (right k) ≡ true) ⊎ (hash_and_by ok p m ns k (right k) (left k) ≡ true) → Goal
+        some_sum (inl h) = summed (left k) (right k) (parts (left k) (right k) ((both_true _ _ h).0)) h
+        some_sum (inr h) = summed (right k) (left k) (parts (right k) (left k) ((both_true _ _ h).0) ∙ turned (eval G (left k)) (eval G (right k))) h
+        hash_or : (o : Option ((d : Data) × (k ≡ hashed d))) →
+          elim o [ some d ↦ other_by ok m ns d.0 | none ↦ cond (hash_and_by ok p m ns k (left k) (right k)) true (hash_and_by ok p m ns k (right k) (left k)) ] ≡ true → Goal
+        hash_or (some d) h = no-hash-by m ns (d.0) h 0 omega a fa (mod-eq_of_lt {n = 0 + eval G (hashed (d.0))} {m = W} (omega (eval-small G fair (hashed (d.0)))) ∙ omega ∙ sym (ap (eval G) (d.1)) ∙ sym q)
+        hash_or none h = some_sum (either_true _ _ h)
+        start : (o : Option ((j : ℕ) × (k ≡ num j))) → elim o [ some j ↦ cond (among (j.0 % W) ns) true (elsewhere ts m (j.0 % W)) | none ↦
+          elim (hash_of k) [ some d ↦ other_by ok m ns d.0 | none ↦ cond (hash_and_by ok p m ns k (left k) (right k)) true (hash_and_by ok p m ns k (right k) (left k)) ] ] ≡ true → Goal
+        start none h = hash_or (hash_of k) h
+        start (some j) h = number (j.0 % W) (either_true _ _ h) (q ∙ ap (eval G) (j.1))
+
+    -- The same for the number at a place, which is something small behind the entry.
+    no-hash-near_by : (m j : ℕ) → j < NEAR → (ns : List ℕ) → (d : Data) → other_by ok m ns d ≡ true → (b : ℕ) → b < NEAR → (a : ℕ) → Either From Any 64 (entry_bytes m a) →
+      (b + eval G (hashed d)) % W ≡ (j + entry G.outside m a) % W → Odd_in G.outside From Any ns
+    no-hash-near_by m j jn ns d h b l a fa q = go (other-by-is m ns d h a)
+      where
+        go : Rares_in G.outside From Any ns ⊎ (width G d ≡ 64 → total G d 0 ≡ a * 256 ^ 32 + m % W → ⊥) → Odd_in G.outside From Any ns
+        go (inl r) = inr r
+        go (inr f) = inl (near_in G.outside fair.hash From Any m j a b (width G d) (total G d 0) jn l f (seen d ((both_true _ _ h).0)) fa q)
+
+    pub no_entry_near_by-is : (m j : ℕ) → j < NEAR → (ns : List ℕ) → (k : Exp) → no_entry_by ok p ts m ns k ≡ true → (a : ℕ) → Either From Any 64 (entry_bytes m a) →
+      (j + entry G.outside m a) % W ≡ eval G k → Odd_in G.outside From Any ns
+    unfolding binary
+    no_entry_near_by-is m j jn ns k h a fa q = start (numbered k) h
+      where
+        Goal : Type 0
+        Goal = Odd_in G.outside From Any ns
+        number : (i : ℕ) → (among i ns ≡ true) ⊎ (elsewhere ts m i ≡ true) → (j + entry G.outside m a) % W ≡ i → Goal
+        number i (inl h) q = inr (rare-by ns i h (record { rare = record { size = 64; bytes = a * 256 ^ 32 + m % W; behind = j; few = jn; is = q }; from = fa }))
+        number i (inr h) q = inl (elsewhere-near_in G.outside fair.hash From Any ts tn named m i h j a jn fa q)
+        hash-plain : (d : Data) → (0 + eval G (hashed d)) % W ≡ eval G (hashed d)
+        hash-plain d = mod-eq_of_lt {n = 0 + eval G (hashed d)} {m = W} (omega (eval-small G fair (hashed d))) ∙ omega
+        summed : (x y : Exp) → (eval G k ≡ (eval G x + eval G y) % W) → hash_and_by ok p m ns k x y ≡ true → Goal
+        summed x y e h = let u : _ = both_true _ _ h in let v : _ = both_true _ _ (u.0) in let l : _ = both_true _ _ (v.1) in let d : _ = yes-if (hash_of y) (u.1) in
+          no-hash-near_by m j jn ns (d.0.0) (d.1.1) (eval G x) (little-is G fair 0 p z x (l.0)) a fa (ap (λ t. (eval G x + t) % W) (sym (ap (eval G) (d.0.1))) ∙ sym e ∙ sym q)
+        parts : (x y : Exp) → is_sum p k x y ≡ true → eval G k ≡ eval G (duo 1 (left k) (right k))
+        parts x y h = let u : _ = both_true _ _ h in let v : _ = both_true _ _ (u.1) in ap (eval G) (yes-is G fair 0 (same k (duo 1 (left k) (right k))) (v.1))
+        turned : (a b : ℕ) → (a + b) % W ≡ (b + a) % W
+        turned a b = ap (λ t. t % W) {x = a + b} {y = b + a} omega
+        some_sum : (hash_and_by ok p m ns k (left k) (right k) ≡ true) ⊎ (hash_and_by ok p m ns k (right k) (left k) ≡ true) → Goal
+        some_sum (inl h) = summed (left k) (right k) (parts (left k) (right k) ((both_true _ _ h).0)) h
+        some_sum (inr h) = summed (right k) (left k) (parts (right k) (left k) ((both_true _ _ h).0) ∙ turned (eval G (left k)) (eval G (right k))) h
+        hash_or : (o : Option ((d : Data) × (k ≡ hashed d))) →
+          elim o [ some d ↦ other_by ok m ns d.0 | none ↦ cond (hash_and_by ok p m ns k (left k) (right k)) true (hash_and_by ok p m ns k (right k) (left k)) ] ≡ true → Goal
+        hash_or (some d) h = no-hash-near_by m j jn ns (d.0) h 0 omega a fa (hash-plain (d.0) ∙ sym (ap (eval G) (d.1)) ∙ sym q)
+        hash_or none h = some_sum (either_true _ _ h)
+        start : (o : Option ((i : ℕ) × (k ≡ num i))) → elim o [ some i ↦ cond (among (i.0 % W) ns) true (elsewhere ts m (i.0 % W)) | none ↦
+          elim (hash_of k) [ some d ↦ other_by ok m ns d.0 | none ↦ cond (hash_and_by ok p m ns k (left k) (right k)) true (hash_and_by ok p m ns k (right k) (left k)) ] ] ≡ true → Goal
+        start none h = hash_or (hash_of k) h
+        start (some i) h = number (i.0 % W) (either_true _ _ h) (q ∙ ap (eval G) (i.1))
+
+    -- The entry of an address in this mapping, if `ok` allows the data of its hash.
+    pub mine-from : (m : ℕ) → (x : Exp) → ok (part 32 x (part 32 (num m) empty)) ≡ true → From 64 (entry_bytes m (eval G x))
+    mine-from m x h = subst (λ t. From 64 t) {x = (0 * 256 ^ 32 + eval G x) * 256 ^ 32 + m % W} {y = eval G x * 256 ^ 32 + m % W} omega (seen _ h)
+
+    -- The entry of the address in a hash of this mapping, if `ok` allows its data.
+    whose-from : (m : ℕ) → (d : Data) → whose_by ok m d ≡ true → From 64 (entry_bytes m (eval G (first_of d)))
+    whose-from m d h = let u : _ = both_true _ _ h in
+      let q : d ≡ part 32 (first_of d) (part 32 (num m) empty) = yes-is G fair 0 (same_data d (part 32 (first_of d) (part 32 (num m) empty))) (u.1) in
+      subst (λ t. From 64 t) {x = (0 * 256 ^ 32 + eval G (first_of d)) * 256 ^ 32 + m % W} {y = eval G (first_of d) * 256 ^ 32 + m % W} omega
+        (subst (λ e. From (width G e) (total G e 0)) q (seen d (u.0)))
+
+    other-place_by : (m j i a b : ℕ) → j < NEAR → i < NEAR → (i ≡ j → ⊥) → (ns : List ℕ) → Either From Any 64 (entry_bytes m a) → From 64 (entry_bytes m b) →
+      (i + entry G.outside m b) % W ≡ (j + entry G.outside m a) % W → Odd_in G.outside From Any ns
+    other-place_by m j i a b jn ln d ns fa fb q = go (eqb b a) refl
+      where
+        alone : (e : ℕ) → e < W → (i + e) % W ≡ (j + e) % W → i ≡ j
+        alone e s q = omega (s, q, jn, ln)
+        go : (t : Bool) → eqb b a ≡ t → Odd_in G.outside From Any ns
+        go true e = absurd (d (alone (entry G.outside m a) (fair.hash 64 (a * 256 ^ 32 + m % W)) (ap (λ b. (i + entry G.outside m b) % W) (sym ((eqb-eq-true_iff b a).0 e)) ∙ q)))
+        go false e = inl (near_in G.outside fair.hash From Any m j a i 64 (b * 256 ^ 32 + m % W) jn ln (λ _ r. (eqb-eq-false_iff b a).0 e (high-parts b a (m % W) r)) fb fa q)
+
+    beside_by-is : (m j : ℕ) → j < NEAR → (ns : List ℕ) → (k : Exp) → beside_by ok m j k ≡ true → (a : ℕ) → Either From Any 64 (entry_bytes m a) → (j + entry G.outside m a) % W ≡ eval G k → Odd_in G.outside From Any ns
+    unfolding binary
+    beside_by-is m j jn ns k h a fa q = go (hash_of k) h
+      where
+        turned : (a b : ℕ) → (a + b) % W ≡ (b + a) % W
+        turned a b = ap (λ t. t % W) {x = a + b} {y = b + a} omega
+        small_one : (i : ℕ) → i < NEAR → i % W ≡ i
+        small_one i l = omega l
+        hash-plain : (d : Data) → (0 + eval G (hashed d)) % W ≡ eval G (hashed d)
+        hash-plain d = mod-eq_of_lt {n = 0 + eval G (hashed d)} {m = W} (omega (eval-small G fair (hashed d))) ∙ omega
+        sum : (x y : Exp) → beside_sum_by ok m j k x y ≡ true → ((k ≡ duo 1 (left k) (right k)) → eval G k ≡ (eval G x + eval G y) % W) → Odd_in G.outside From Any ns
+        sum x y h e = let u : _ = both_true _ _ h in let v : _ = both_true _ _ (u.1) in let i : _ = yes-if (numbered x) (u.0) in let l : _ = both_true _ _ (i.1.1) in
+          let d : _ = yes-if (hash_of y) (v.0) in let n : i.0.0 < NEAR = (ltb-eq-true_iff _ _).0 (l.0) in
+          other-place_by m j (i.0.0) a (eval G (first_of (d.0.0))) jn n (unlike (i.0.0) j (l.1)) ns fa (whose-from m (d.0.0) (d.1.1))
+            ((λ t. (sym (ap (eval G) (i.0.1) ∙ small_one (i.0.0) n) t + sym (ap (eval G) (d.0.1) ∙ whose-is m (d.0.0) ((both_true _ _ (d.1.1)).1)) t) % W)
+              ∙ sym (e (yes-is G fair 0 (same k (duo 1 (left k) (right k))) (v.1))) ∙ sym q)
+        go : (o : Option ((d : Data) × (k ≡ hashed d))) → elim o [ some d ↦ whose_by ok m d.0 && cond (eqb 0 j) false true | none ↦ cond (beside_sum_by ok m j k (left k) (right k)) true (beside_sum_by ok m j k (right k) (left k)) ] ≡ true → Odd_in G.outside From Any ns
+        go (some d) h = let u : _ = both_true _ _ h in other-place_by m j 0 a (eval G (first_of (d.0))) jn omega (unlike 0 j (u.1)) ns fa (whose-from m (d.0) (u.0))
+          (ap (λ t. (0 + t) % W) (sym (whose-is m (d.0) ((both_true _ _ (u.0)).1))) ∙ hash-plain (d.0) ∙ sym (ap (eval G) (d.1)) ∙ sym q)
+        go none h = both_sums (either_true _ _ h)
+          where
+            both_sums : (beside_sum_by ok m j k (left k) (right k) ≡ true) ⊎ (beside_sum_by ok m j k (right k) (left k) ≡ true) → Odd_in G.outside From Any ns
+            both_sums (inl h) = sum (left k) (right k) h (λ e. ap (eval G) e)
+            both_sums (inr h) = sum (right k) (left k) h (λ e. ap (eval G) e ∙ turned (eval G (left k)) (eval G (right k)))
+
+    pub no_place_by-is : (m j : ℕ) → (ns : List ℕ) → (k : Exp) → no_place_by ok p ts m j ns k ≡ true → (a : ℕ) → Either From Any 64 (entry_bytes m a) → place G.outside m j a ≡ eval G k → Odd_in G.outside From Any ns
+    no_place_by-is m j ns k h a fa q = let u : _ = both_true _ _ h in let l : j < NEAR = (ltb-eq-true_iff j NEAR).0 (u.0) in go l (sym (place-is G.outside fair.hash m j a) ∙ q) (either_true _ _ (u.1))
+      where
+        go : j < NEAR → (j + entry G.outside m a) % W ≡ eval G k → (no_entry_by ok p ts m ns k ≡ true) ⊎ (beside_by ok m j k ≡ true) → Odd_in G.outside From Any ns
+        go l q (inl h) = no_entry_near_by-is m j l ns k h a fa q
+        go l q (inr h) = beside_by-is m j l ns k h a fa q

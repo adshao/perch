@@ -1,0 +1,617 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- Each run of a contract goes one way through its tree, however many other contracts it calls. So what
+-- a check finds of every way is true of every run.
+from Prim.Native.Nat use ℕ, suc, zero, ◌*◌, ◌+◌, ◌%◌, ◌^◌, ◌<◌, ◌≤◌
+from lifter.Facts use Comes, chain-words, Follows, Stage_did, Vain, all_words, bytes_of_last, chain_of, evals, log_all, request_of, size_of_last, world, written, did
+from lifter.Machine use len
+from lifter.Memory use Writes, memory, none_yet, put_at, spill, whole
+from lifter.Places use Known, both_true, sums
+from lifter.Program use Result, halted, nothing, returned
+from lifter.Terms use Data, Exp, Fair, Ordinary, Scene, Source, Words, answered, asked, atom, bytes_from, chain_at, code_at, recalled, coded, duo, empty, eval, eval-small, fill, gap, got, hashed, held, input, kept, long, named, num, part, reply, sent, slice, total, trio, uno, width, theirs
+from lifter.Walk use SChain, SLog, SRequest, Tree, asking, back, fails, gives, lost, noting, split, staging, Sym, news, undone, working, Deed, still, wrote, copied, moved, clouding
+from lifter.World use Answer, Call, Chain, Ending, Log, Outside, Request, W, World, binary, copy, fetch, gives_back, over, reverts, store, unary, write, packed, code_of
+from native.Bool use eqb, eqb-eq-false_iff, eqb-eq-true_iff, leb, leb-eq-true_iff, ltb, ltb-eq-true_iff
+from native.Nat use mod-lt
+from std.Bool use Bool, cond, false, true, ◌&&◌
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- Whether a term only needs answers before this one.
+abbrev mutual
+  pub source_before : ℕ → Source → Bool
+  source_before n sent = true
+  source_before n coded = true
+  source_before n (answered i) = ltb i n
+  source_before n (theirs a k i) = leb i n && before n a
+  pub before : ℕ → Exp → Bool
+  before n (num k) = true
+  before n (atom i) = true
+  before n (input a) = before n a
+  before n (code_at a) = before n a
+  before n (recalled a) = ltb 0 n && before n a
+  before n (held k a) = leb k n && before n a
+  before n (kept k a) = leb k n && before n a
+  before n (got i) = ltb i n
+  before n (long i) = ltb i n
+  before n (reply i a) = ltb i n
+  before n (uno o a) = before n a
+  before n (duo o a b) = before n a && before n b
+  before n (trio o a b m) = before n a && (before n b && before n m)
+  before n (hashed d) = data_before n d
+  before n (asked o a k i) = leb i n && before n a
+  before n (named k a) = before n a
+  pub data_before : ℕ → Data → Bool
+  data_before n empty = true
+  data_before n (part k a d) = before n a && data_before n d
+  data_before n (slice r a k d) = source_before n r && (before n a && (before n k && data_before n d))
+  data_before n (fill k d) = before n k && data_before n d
+
+abbrev pub all_before : ℕ → List Exp → Bool
+all_before n [] = true
+all_before n (x ∷ xs) = before n x && all_before n xs
+
+abbrev pub writes_before : ℕ → List (Exp × Exp) → Bool
+writes_before n [] = true
+writes_before n (p ∷ ws) = (before n p.0 && before n p.1) && writes_before n ws
+
+abbrev pub memory_before : ℕ → Writes → Bool
+memory_before n none_yet = true
+memory_before n (whole r) = source_before n r
+memory_before n (put_at k T b x m) = (all_before n T && before n x) && memory_before n m
+memory_before n (spill r c l T b m) = (source_before n r && all_before n T) && ((before n c && before n l) && memory_before n m)
+
+abbrev pub deed_before : ℕ → Deed → Bool
+deed_before n (still m) = memory_before n m
+deed_before n (wrote k a x m) = (before n a && before n x) && memory_before n m
+deed_before n (copied r a b k m) = (source_before n r && before n a) && ((before n b && before n k) && memory_before n m)
+deed_before n (moved a b k m) = (before n a && before n b) && (before n k && memory_before n m)
+
+abbrev pub logs_before : ℕ → List SLog → Bool
+logs_before n [] = true
+logs_before n (l ∷ ls) = (all_before n l.topics && data_before n l.bytes) && logs_before n ls
+
+abbrev pub chain_before : ℕ → SChain → Bool
+chain_before n c = leb c.epoch n && (writes_before n c.stored && (writes_before n c.passing && logs_before n c.logs))
+
+abbrev pub last_before : ℕ → Option ℕ → Bool
+last_before n none = true
+last_before n (some i) = ltb i n
+
+abbrev pub state_before : ℕ → Sym → Bool
+state_before n s = memory_before n s.mem && (last_before n s.last && chain_before n s.chain)
+
+abbrev pub request_before : ℕ → SRequest → Bool
+request_before n r = ((before n r.gas && before n r.salt) && before n r.target) && (before n r.value && data_before n r.input)
+
+-- Whether the answers come in order, and each is only used after it came.
+abbrev pub ordered : ℕ → Tree → Bool
+ordered n (split e a b) = before n e && (ordered n a && ordered n b)
+ordered n (asking i q c t) = eqb i n && ((request_before n q && chain_before n c) && ordered (suc n) t)
+ordered n (noting i m S a k t) = eqb i n && ((memory_before n m && all_before n S) && ordered (suc n) t)
+ordered n (clouding i d t) = eqb i n && (deed_before n d && ordered (suc n) t)
+ordered n (working i k xs t) = eqb i n && (all_before n xs && ordered (suc n) t)
+ordered n (staging i k xs s l g zs t) = eqb i n && ((all_before n xs && (state_before n s && all_before n zs)) && ordered (suc n + g) t)
+ordered n (gives d c) = data_before n d && chain_before n c
+ordered n (undone d) = data_before n d
+ordered n _ = true
+
+-- What was asked on the way to an end, the latest first: a word, and whether it wasn't zero.
+pub data Step : Type 0 where
+  test : Exp → Bool → Step
+  call : ℕ → SRequest → SChain → Step
+  -- The answer with this number came from the function with this name, for these words.
+  worked : ℕ → ℕ → List Exp → Step
+  -- The stretch with the second number did its part, as `staging` says.
+  staged : ℕ → ℕ → List Exp → Sym → ℕ → ℕ → List Exp → Step
+
+pub data End : Type 0 where
+  gave : Data → SChain → End
+  refused : Data → End
+
+-- Whether these checks find every way through the tree right: the first one those that end the call, and the second one
+-- those that are left at a place, with these words and this state. `d` says whether a way may use up all the gas: then there
+-- is no end of which anything has to be true.
+abbrev pub judge_all : Bool → (List Step → End → Bool) → (List Step → List Exp → Sym → Bool) → List Step → Tree → Bool
+judge_all d f h p (split e a b) = judge_all d f h (test e false ∷ p) a && judge_all d f h (test e true ∷ p) b
+judge_all d f h p (asking i q c t) = judge_all d f h (call i q c ∷ p) t
+judge_all d f h p (noting i m S a k t) = judge_all d f h p t
+judge_all d f h p (clouding i e t) = judge_all d f h p t
+judge_all d f h p (working i k xs t) = judge_all d f h (worked i k xs ∷ p) t
+judge_all d f h p (staging i k xs s l g zs t) = judge_all d f h (staged i k xs s l g zs ∷ p) t
+judge_all d f h p (gives x c) = f p (gave x c)
+judge_all d f h p (undone x) = f p (refused x)
+judge_all d f h p (back xs s) = h p xs s
+judge_all d f h p fails = d
+judge_all d f h p _ = false
+
+abbrev pub nowhere : List Step → List Exp → Sym → Bool
+nowhere _ _ _ = false
+
+abbrev pub judge : (List Step → End → Bool) → List Step → Tree → Bool
+judge f = judge_all false f nowhere
+
+mod _ {Rest : Type 0} (G : Scene Rest) where
+  abbrev pub Took : Step → Type 0
+  Took (test e true) = eval G e ≡ 0 → ⊥
+  Took (test e false) = eval G e ≡ 0
+  Took (call i q c) = G.answers i ≡ G.outside.calls (request_of G q) (chain_of G c)
+  Took (worked i k xs) = (G.answers i).result ≡ G.names k (packed (evals G xs))
+  Took (staged i k xs s l g zs) = Stage_did G i k xs s l g zs
+
+  abbrev pub Went : List Step → Type 0
+  Went [] = Unit
+  Went (s ∷ p) = Took s × Went p
+
+  abbrev pub ending : End → Ending Rest
+  ending (gave d c) = gives_back (width G d) (total G d 0) (chain_of G c)
+  ending (refused d) = reverts (width G d) (total G d 0)
+
+-- What becomes of stretches.
+abbrev pub Fates : Type 0 → Type 0
+Fates Rest = ℕ → List ℕ → World Rest → Result (World Rest) (Ending Rest)
+
+abbrev pub no_fates : {Rest : Type 0} → Fates Rest
+no_fates _ _ _ = Result.nothing
+
+-- One way through a tree that a check found right, and that this run goes.
+pub record Way {Rest : Type 0} (O : Outside Rest) (C : Call) (c : Chain Rest) (names : ℕ → ℕ → ℕ) (check : List Step → End → Bool) (G : Scene Rest) (p : List Step) (r : Result (World Rest) (Ending Rest)) : Type 0 where
+  pub steps : List Step
+  pub end : End
+  pub found : check steps end ≡ true
+  pub went : Went G p → Went G steps
+  pub comes : Comes G r (halted (ending G end))
+
+-- One that is left at a place.
+pub record Met {Rest : Type 0} (check : List Step → List Exp → Sym → Bool) (G : Scene Rest) (p : List Step) (r : Result (World Rest) (Ending Rest)) : Type 0 where
+  pub steps : List Step
+  pub words : List Exp
+  pub state : Sym
+  pub found : check steps words state ≡ true
+  pub went : Went G p → Went G steps
+  pub is : r ≡ returned (evals G words) (world G state)
+  pub facts : Known G state.facts
+
+mod _ {Rest : Type 0} (O : Outside Rest) (C : Call) (c : Chain Rest) (names : ℕ → ℕ → ℕ) (loose : Bool) (fates : Fates Rest) (since : ℕ) where
+  abbrev pub Answers : Type 0
+  Answers = ℕ → Answer Rest
+
+  abbrev pub scene_in : Answers → Scene Rest
+  scene_in f = record { outside = O; call = C; first = c; since = since; answers = f; names = names; loose = loose; fates = fates }
+
+  abbrev pub Same : ℕ → Answers → Answers → Type 0
+  Same n f g = (i : ℕ) → i < n → f i ≡ g i
+
+  chain_at-same : (n : ℕ) → (f g : Answers) → Same n f g → (k : ℕ) → leb k n ≡ true → chain_at (scene_in f) k ≡ chain_at (scene_in g) k
+  chain_at-same n f g h zero l = refl
+  chain_at-same n f g h (suc k) l = ap (λ t. t.chain) (h k (omega ((leb-eq-true_iff (suc k) n).0 l)))
+
+  mutual
+    bytes-same : (n : ℕ) → (f g : Answers) → Same n f g → (r : Source) → source_before n r ≡ true → bytes_from (scene_in f) r ≡ bytes_from (scene_in g) r
+    bytes-same n f g h sent l = refl
+    bytes-same n f g h coded l = refl
+    bytes-same n f g h (answered i) l = ap (λ t. t.bytes) (h i ((ltb-eq-true_iff i n).0 l))
+    bytes-same n f g h (theirs a k j) l = let p : _ = both_true _ _ l in λ i. code_of O (eval-same n f g h a (p.1) i) (k + since) (chain_at-same n f g h j (p.0) i).rest
+    pub eval-same : (n : ℕ) → (f g : Answers) → Same n f g → (e : Exp) → before n e ≡ true → eval (scene_in f) e ≡ eval (scene_in g) e
+    eval-same n f g h (num k) l = refl
+    eval-same n f g h (atom zero) l = refl
+    eval-same n f g h (atom (suc zero)) l = refl
+    eval-same n f g h (atom (suc (suc zero))) l = refl
+    eval-same n f g h (atom (suc (suc (suc zero)))) l = refl
+    eval-same n f g h (atom (suc (suc (suc (suc i))))) l = refl
+    eval-same n f g h (input a) l = ap (fetch 32 C.input) (eval-same n f g h a l)
+    eval-same n f g h (code_at a) l = ap (fetch 32 C.code) (eval-same n f g h a l)
+    eval-same n f g h (recalled a) l = let k : _ = both_true _ _ l in λ i. fetch 32 (h 0 ((ltb-eq-true_iff 0 n).0 (k.0)) i).bytes (eval-same n f g h a (k.1) i)
+    eval-same n f g h (held k a) l = let p : _ = both_true _ _ l in λ i. (chain_at-same n f g h k (p.0) i).storage (eval-same n f g h a (p.1) i)
+    eval-same n f g h (kept k a) l = let p : _ = both_true _ _ l in λ i. (chain_at-same n f g h k (p.0) i).transient (eval-same n f g h a (p.1) i)
+    eval-same n f g h (got i) l = ap (λ t. t.result) (h i ((ltb-eq-true_iff i n).0 l))
+    eval-same n f g h (long i) l = ap (λ t. t.size) (h i ((ltb-eq-true_iff i n).0 l))
+    eval-same n f g h (reply i a) l = ap (λ t. fetch 32 t.bytes a) (h i ((ltb-eq-true_iff i n).0 l))
+    eval-same n f g h (uno o a) l = ap (unary o) (eval-same n f g h a l)
+    eval-same n f g h (duo o a b) l = let p : _ = both_true _ _ l in λ i. binary o (eval-same n f g h a (p.0) i) (eval-same n f g h b (p.1) i)
+    eval-same n f g h (trio o a b m) l = let p : _ = both_true _ _ l in let q : _ = both_true _ _ (p.1) in
+      λ i. over (eval-same n f g h m (q.1) i) (cond (eqb o 8) (eval-same n f g h a (p.0) i + eval-same n f g h b (q.0) i) (eval-same n f g h a (p.0) i * eval-same n f g h b (q.0) i))
+    eval-same n f g h (hashed d) l = λ i. O.hash (width-same n f g h d l i) (total-same n f g h d l 0 0 refl i)
+    eval-same n f g h (asked o a k j) l = let p : _ = both_true _ _ l in λ i. O.asks o (eval-same n f g h a (p.1) i) (k + since) (chain_at-same n f g h j (p.0) i).rest
+    eval-same n f g h (named k a) l = ap (names k) (eval-same n f g h a l)
+    pub total-same : (n : ℕ) → (f g : Answers) → Same n f g → (d : Data) → data_before n d ≡ true → (x y : ℕ) → x ≡ y → total (scene_in f) d x ≡ total (scene_in g) d y
+    total-same n f g h empty l x y e = e
+    total-same n f g h (part k a d) l x y e = let p : _ = both_true _ _ l in
+      total-same n f g h d (p.1) _ _ (λ i. e i * 256 ^ k + eval-same n f g h a (p.0) i)
+    total-same n f g h (slice r a k d) l x y e = let p : _ = both_true _ _ l in let q : _ = both_true _ _ (p.1) in let s : _ = both_true _ _ (q.1) in
+      let u : _ = eval-same n f g h k (s.0) in
+      total-same n f g h d (s.1) _ _ (λ i. e i * 256 ^ u i + fetch (u i) (bytes-same n f g h r (p.0) i) (eval-same n f g h a (q.0) i))
+    total-same n f g h (fill k d) l x y e = let p : _ = both_true _ _ l in
+      total-same n f g h d (p.1) _ _ (λ i. e i * 256 ^ gap (eval-same n f g h k (p.0) i))
+    pub width-same : (n : ℕ) → (f g : Answers) → Same n f g → (d : Data) → data_before n d ≡ true → width (scene_in f) d ≡ width (scene_in g) d
+    width-same n f g h empty l = refl
+    width-same n f g h (part k a d) l = let p : _ = both_true _ _ l in ap (λ t. k + t) (width-same n f g h d (p.1))
+    width-same n f g h (slice r a k d) l = let p : _ = both_true _ _ l in let q : _ = both_true _ _ (p.1) in let s : _ = both_true _ _ (q.1) in
+      λ i. eval-same n f g h k (s.0) i + width-same n f g h d (s.1) i
+    width-same n f g h (fill k d) l = let p : _ = both_true _ _ l in λ i. gap (eval-same n f g h k (p.0) i) + width-same n f g h d (p.1) i
+
+  evals-same : (n : ℕ) → (f g : Answers) → Same n f g → (xs : List Exp) → all_before n xs ≡ true → evals (scene_in f) xs ≡ evals (scene_in g) xs
+  evals-same n f g h [] l = refl
+  evals-same n f g h (x ∷ xs) l = let p : _ = both_true _ _ l in λ i. eval-same n f g h x (p.0) i ∷ evals-same n f g h xs (p.1) i
+
+  written-same : (n : ℕ) → (f g : Answers) → Same n f g → (s t : ℕ → ℕ) → s ≡ t → (ws : List (Exp × Exp)) → writes_before n ws ≡ true → written (scene_in f) s ws ≡ written (scene_in g) t ws
+  written-same n f g h s t e [] l = e
+  written-same n f g h s t e (w ∷ ws) l = let p : _ = both_true _ _ l in let q : _ = both_true _ _ (p.0) in
+    λ i. write (written-same n f g h s t e ws (p.1) i) (eval-same n f g h w.0 (q.0) i) (eval-same n f g h w.1 (q.1) i)
+
+  logs-same : (n : ℕ) → (f g : Answers) → Same n f g → (s t : List Log) → s ≡ t → (ls : List SLog) → logs_before n ls ≡ true → log_all (scene_in f) ls s ≡ log_all (scene_in g) ls t
+  logs-same n f g h s t e [] l = e
+  logs-same n f g h s t e (m ∷ ls) l = let p : _ = both_true _ _ l in let q : _ = both_true _ _ (p.0) in
+    λ i. record { topics = evals-same n f g h m.topics (q.0) i; size = width-same n f g h m.bytes (q.1) i; bytes = total-same n f g h m.bytes (q.1) 0 0 refl i } ∷ logs-same n f g h s t e ls (p.1) i
+
+  pub chain-same : (n : ℕ) → (f g : Answers) → Same n f g → (s : SChain) → chain_before n s ≡ true → chain_of (scene_in f) s ≡ chain_of (scene_in g) s
+  chain-same n f g h s l = let p : _ = both_true _ _ l in let q : _ = both_true _ _ (p.1) in let r : _ = both_true _ _ (q.1) in
+    let b : chain_at (scene_in f) s.epoch ≡ chain_at (scene_in g) s.epoch = chain_at-same n f g h s.epoch (p.0) in
+    λ i. record { storage = written-same n f g h _ _ (λ j. (b j).storage) s.stored (q.0) i; transient = written-same n f g h _ _ (λ j. (b j).transient) s.passing (r.0) i;
+      logs = logs-same n f g h _ _ (λ j. (b j).logs) s.logs (r.1) i; rest = (b i).rest }
+
+  sums-same : (n : ℕ) → (f g : Answers) → Same n f g → (S : List Exp) → all_before n S ≡ true → sums (scene_in f) S ≡ sums (scene_in g) S
+  sums-same n f g h [] l = refl
+  sums-same n f g h (x ∷ xs) l = let p : _ = both_true _ _ l in λ i. eval-same n f g h x (p.0) i + sums-same n f g h xs (p.1) i
+
+  memory-same : (n : ℕ) → (f g : Answers) → Same n f g → (m : Writes) → memory_before n m ≡ true → memory (scene_in f) m ≡ memory (scene_in g) m
+  memory-same n f g h none_yet l = refl
+  memory-same n f g h (whole r) l = bytes-same n f g h r l
+  memory-same n f g h (put_at k T b x m) l = let p : _ = both_true _ _ l in let q : _ = both_true _ _ (p.0) in
+    λ i. store k (memory-same n f g h m (p.1) i) (b + sums-same n f g h T (q.0) i) (eval-same n f g h x (q.1) i)
+  memory-same n f g h (spill r c k T b m) l = let p : _ = both_true _ _ l in let q : _ = both_true _ _ (p.0) in let u : _ = both_true _ _ (p.1) in let v : _ = both_true _ _ (u.0) in
+    λ i. copy (eval-same n f g h k (v.1) i) (memory-same n f g h m (u.1) i) (b + sums-same n f g h T (q.1) i) (bytes-same n f g h r (q.0) i) (eval-same n f g h c (v.0) i)
+
+  deed-same : (n : ℕ) → (f g : Answers) → Same n f g → (d : Deed) → deed_before n d ≡ true → did (scene_in f) d ≡ did (scene_in g) d
+  deed-same n f g h (still m) l = memory-same n f g h m l
+  deed-same n f g h (wrote k a x m) l = let p : _ = both_true _ _ l in let q : _ = both_true _ _ (p.0) in
+    λ i. store k (memory-same n f g h m (p.1) i) (eval-same n f g h a (q.0) i) (eval-same n f g h x (q.1) i)
+  deed-same n f g h (copied r a b k m) l = let p : _ = both_true _ _ l in let q : _ = both_true _ _ (p.0) in let u : _ = both_true _ _ (p.1) in let v : _ = both_true _ _ (u.0) in
+    λ i. copy (eval-same n f g h k (v.1) i) (memory-same n f g h m (u.1) i) (eval-same n f g h a (q.1) i) (bytes-same n f g h r (q.0) i) (eval-same n f g h b (v.0) i)
+  deed-same n f g h (moved a b k m) l = let p : _ = both_true _ _ l in let q : _ = both_true _ _ (p.0) in let u : _ = both_true _ _ (p.1) in
+    λ i. copy (eval-same n f g h k (u.0) i) (memory-same n f g h m (u.1) i) (eval-same n f g h a (q.0) i) (memory-same n f g h m (u.1) i) (eval-same n f g h b (q.1) i)
+
+  request-same : (n : ℕ) → (f g : Answers) → Same n f g → (r : SRequest) → request_before n r ≡ true → request_of (scene_in f) r ≡ request_of (scene_in g) r
+  request-same n f g h r l = let p : _ = both_true _ _ l in let q : _ = both_true _ _ (p.0) in let s : _ = both_true _ _ (p.1) in
+    λ i. record { kind = r.kind; gas = eval-same n f g h r.gas ((both_true _ _ (q.0)).0) i; target = eval-same n f g h r.target (q.1) i % 2 ^ 160; value = eval-same n f g h r.value (s.0) i;
+      size = width-same n f g h r.input (s.1) i; input = total-same n f g h r.input (s.1) 0 0 refl i; salt = eval-same n f g h r.salt ((both_true _ _ (q.0)).1) i }
+
+  -- The answers that this run gets, where `f` has those before.
+  abbrev put_answer : Answers → ℕ → Answer Rest → Answers
+  put_answer f i a j = cond (eqb j i) a (f j)
+
+  -- A word that was found in memory.
+  abbrev found : Answers → Writes → List Exp → ℕ → ℕ → ℕ
+  found f m S a n = fetch n (memory (scene_in f) m) (a + sums (scene_in f) S) % W
+  abbrev note : Answers → Writes → List Exp → ℕ → ℕ → Answer Rest
+  note f m S a n = record { result = found f m S a n; size = 0; bytes = λ _. 0; chain = c }
+
+  -- All of memory.
+  abbrev cloud : Answers → Deed → Answer Rest
+  cloud f d = record { result = 0; size = 0; bytes = did (scene_in f) d; chain = c }
+
+  -- What a function gave.
+  abbrev given : Answers → ℕ → List Exp → Answer Rest
+  given f k xs = record { result = names k (packed (evals (scene_in f) xs)); size = 0; bytes = λ _. 0; chain = c }
+
+  -- What a stretch left: its memory and chain, and then the words.
+  abbrev left_by : World Rest → Answer Rest
+  left_by w = record { result = 0; size = 0; bytes = w.memory; chain = w.chain }
+  abbrev one_word : ℕ → Answer Rest
+  one_word x = record { result = x; size = 0; bytes = λ _. 0; chain = c }
+  abbrev put_words : Answers → ℕ → ℕ → List ℕ → Answers
+  put_words f i zero ws = f
+  put_words f i (suc g) [] = f
+  put_words f i (suc g) (x ∷ ws) = put_words (put_answer f i (one_word x)) (suc i) g ws
+  abbrev put_left : Answers → ℕ → ℕ → Result (World Rest) (Ending Rest) → Answers
+  put_left f i g (returned (l ∷ st) w) = put_words (put_answer f i (left_by w)) (suc i) g st
+  put_left f i g _ = f
+
+  abbrev pub settle : Tree → Answers → Answers
+  settle (split e a b) f = cond (eqb (eval (scene_in f) e) 0) (settle a f) (settle b f)
+  settle (asking i q s t) f = settle t (put_answer f i (O.calls (request_of (scene_in f) q) (chain_of (scene_in f) s)))
+  settle (noting i m S a n t) f = settle t (put_answer f i (note f m S a n))
+  settle (clouding i d t) f = settle t (put_answer f i (cloud f d))
+  settle (working i k xs t) f = settle t (put_answer f i (given f k xs))
+  settle (staging i k xs s l g zs t) f = settle t (put_left f i g (fates k (evals (scene_in f) xs) (world (scene_in f) s)))
+  settle _ f = f
+
+  later : (f : Answers) → (n : ℕ) → (a : Answer Rest) → Same n f (put_answer f n a)
+  later f n a i l = sym (ap (λ t. cond t a (f i)) ((eqb-eq-false_iff i n).1 (λ e. native-lt i n l e)))
+    where
+      native-lt : (i n : ℕ) → i < n → i ≡ n → ⊥
+      native-lt i n l e = omega (l, e)
+
+  words-same : (g : ℕ) → (ws : List ℕ) → (f : Answers) → (n m : ℕ) → n ≤ m → Same n f (put_words f m g ws)
+  words-same zero ws f n m k i l = refl
+  words-same (suc g) [] f n m k i l = refl
+  words-same (suc g) (x ∷ ws) f n m k i l = later f m (one_word x) i (omega (k, l)) ∙ words-same g ws (put_answer f m (one_word x)) n (suc m) (omega k) i l
+
+  left-same : (r : Result (World Rest) (Ending Rest)) → (g : ℕ) → (f : Answers) → (n : ℕ) → Same n f (put_left f n g r)
+  left-same (returned (l ∷ st) w) g f n i k = later f n (left_by w) i k ∙ words-same g st (put_answer f n (left_by w)) n (suc n) omega i k
+  left-same (returned [] w) g f n i k = refl
+  left-same (halted e) g f n i k = refl
+  left-same nothing g f n i k = refl
+
+  pub settle-same : (t : Tree) → (n : ℕ) → ordered n t ≡ true → (f : Answers) → Same n f (settle t f)
+  settle-same (split e a b) n o f i l = let p : _ = both_true _ _ o in let q : _ = both_true _ _ (p.1) in
+    go (eqb (eval (scene_in f) e) 0) (settle-same a n (q.0) f i l) (settle-same b n (q.1) f i l)
+    where
+      go : (t : Bool) → f i ≡ settle a f i → f i ≡ settle b f i → f i ≡ cond t (settle a f) (settle b f) i
+      go true h k = h
+      go false h k = k
+  settle-same (asking j q s t) n o f i l = let p : _ = both_true _ _ o in let r : _ = both_true _ _ (p.1) in
+    let a : Answer Rest = O.calls (request_of (scene_in f) q) (chain_of (scene_in f) s) in
+    subst (λ k. f i ≡ settle t (put_answer f k a) i) (sym ((eqb-eq-true_iff j n).0 (p.0)))
+      (later f n a i l ∙ settle-same t (suc n) (r.1) (put_answer f n a) i (omega l))
+  settle-same (noting j m S a k t) n o f i l = let p : _ = both_true _ _ o in let r : _ = both_true _ _ (p.1) in
+    subst (λ z. f i ≡ settle t (put_answer f z (note f m S a k)) i) (sym ((eqb-eq-true_iff j n).0 (p.0)))
+      (later f n (note f m S a k) i l ∙ settle-same t (suc n) (r.1) (put_answer f n (note f m S a k)) i (omega l))
+  settle-same (clouding j d t) n o f i l = let p : _ = both_true _ _ o in let r : _ = both_true _ _ (p.1) in
+    subst (λ z. f i ≡ settle t (put_answer f z (cloud f d)) i) (sym ((eqb-eq-true_iff j n).0 (p.0)))
+      (later f n (cloud f d) i l ∙ settle-same t (suc n) (r.1) (put_answer f n (cloud f d)) i (omega l))
+  settle-same (working j k xs t) n o f i l = let p : _ = both_true _ _ o in let r : _ = both_true _ _ (p.1) in
+    subst (λ z. f i ≡ settle t (put_answer f z (given f k xs)) i) (sym ((eqb-eq-true_iff j n).0 (p.0)))
+      (later f n (given f k xs) i l ∙ settle-same t (suc n) (r.1) (put_answer f n (given f k xs)) i (omega l))
+  settle-same (staging j k xs s l g zs t) n o f i u = let p : _ = both_true _ _ o in let r : _ = both_true _ _ (p.1) in
+    let z : Result (World Rest) (Ending Rest) = fates k (evals (scene_in f) xs) (world (scene_in f) s) in
+    subst (λ y. f i ≡ settle t (put_left f y g z) i) (sym ((eqb-eq-true_iff j n).0 (p.0)))
+      (left-same z g f n i u ∙ settle-same t (suc n + g) (r.1) (put_left f n g z) i (omega u))
+  settle-same lost n o f i l = refl
+  settle-same fails n o f i l = refl
+  settle-same (back xs s) n o f i l = refl
+  settle-same (gives d s) n o f i l = refl
+  settle-same (undone d) n o f i l = refl
+
+  state-same : (n : ℕ) → (f g : Answers) → Same n f g → (s : Sym) → state_before n s ≡ true → world (scene_in f) s ≡ world (scene_in g) s
+  state-same n f g h s o = let p : _ = both_true _ _ o in let q : _ = both_true _ _ (p.1) in
+    λ i. record { memory = memory-same n f g h s.mem (p.0) i; reply_size = sizes s.last (q.0) i; reply = replies s.last (q.0) i; clock = s.clock + since; chain = chain-same n f g h s.chain (q.1) i }
+    where
+      sizes : (l : Option ℕ) → last_before n l ≡ true → size_of_last (scene_in f) l ≡ size_of_last (scene_in g) l
+      sizes none q = refl
+      sizes (some i) q = ap (λ a. a.size) (h i ((ltb-eq-true_iff i n).0 q))
+      replies : (l : Option ℕ) → last_before n l ≡ true → bytes_of_last (scene_in f) l ≡ bytes_of_last (scene_in g) l
+      replies none q = refl
+      replies (some i) q = ap (λ a. a.bytes) (h i ((ltb-eq-true_iff i n).0 q))
+
+  put-there : (f : Answers) → (n : ℕ) → (a : Answer Rest) → put_answer f n a n ≡ a
+  put-there f n a = ap (λ t. cond t a (f n)) ((eqb-eq-true_iff n n).1 refl)
+
+  -- The new words are what the stretch left.
+  news-are : (g : ℕ) → (ws : List ℕ) → len ws ≡ g → (rest : List ℕ) → (f H : Answers) → (n : ℕ) → Same (n + g) (put_words f n g (ws ++ rest)) H → (zs : List Exp) →
+    evals (scene_in H) (news n g zs) ≡ ws ++ evals (scene_in H) zs
+  news-are zero [] e rest f H n h zs = refl
+  news-are zero (x ∷ ws) e rest f H n h zs = absurd (omega e)
+  news-are (suc g) [] e rest f H n h zs = absurd (omega e)
+  news-are (suc g) (x ∷ ws) e rest f H n h zs =
+    let f' : Answers = put_answer f n (one_word x) in
+    let there : H n ≡ one_word x = sym (h n omega) ∙ sym (words-same g (ws ++ rest) f' (suc n) (suc n) omega n omega) ∙ put-there f n (one_word x) in
+    λ i. (there i).result ∷ news-are g ws (omega e) rest f' H (suc n) (λ j l. h j (omega l)) zs i
+
+  abbrev pub Goes : Bool → (List Step → End → Bool) → (List Step → List Exp → Sym → Bool) → Scene Rest → List Step → Result (World Rest) (Ending Rest) → Type 0
+  Goes b check at G p r = (Vain G r ⊎ (((G.loose ≡ true) ⊎ (b ≡ true)) × (r ≡ nothing))) ⊎ (Way O C c names check G p r ⊎ Met at G p r)
+
+  one_more : {b : Bool} → {check : List Step → End → Bool} → {at : List Step → List Exp → Sym → Bool} → (G : Scene Rest) → (s : Step) → Took G s → {p : List Step} → {r : Result (World Rest) (Ending Rest)} → Goes b check at G (s ∷ p) r → Goes b check at G p r
+  one_more G s k (inl h) = inl h
+  one_more G s k (inr (inl x)) = inr (inl (record { steps = x.steps; end = x.end; found = x.found; went = λ y. x.went (k, y); comes = x.comes }))
+  one_more G s k (inr (inr x)) = inr (inr (record { steps = x.steps; words = x.words; state = x.state; found = x.found; went = λ y. x.went (k, y); is = x.is; facts = x.facts }))
+
+  -- One way, or nothing that has to be said.
+  pub way_all-of : (b : Bool) → (check : List Step → End → Bool) → (at : List Step → List Exp → Sym → Bool) → (t : Tree) → (n : ℕ) → ordered n t ≡ true → (p : List Step) → judge_all b check at p t ≡ true → (f : Answers) →
+    (r : Result (World Rest) (Ending Rest)) → Follows (scene_in (settle t f)) t r → Goes b check at (scene_in (settle t f)) p r
+  way_all-of b check at (split e a c) n o p j f r h =
+    let u : _ = both_true _ _ o in let v : _ = both_true _ _ (u.1) in let w : _ = both_true _ _ j in
+    go (eqb (eval (scene_in f) e) 0) refl (way_all-of b check at a n (v.0) _ (w.0) f r) (way_all-of b check at c n (v.1) _ (w.1) f r) h (eval-same n f (settle a f) (settle-same a n (v.0) f) e (u.0)) (eval-same n f (settle c f) (settle-same c n (v.1) f) e (u.0))
+    where
+      step : (t : Bool) → (H : Answers) → Took (scene_in H) (test e t) → Goes b check at (scene_in H) (test e t ∷ p) r → Goes b check at (scene_in H) p r
+      step t H k w = one_more (scene_in H) (test e t) k w
+      go : (t : Bool) → eqb (eval (scene_in f) e) 0 ≡ t → (Follows (scene_in (settle a f)) a r → Goes b check at (scene_in (settle a f)) (test e false ∷ p) r) →
+        (Follows (scene_in (settle c f)) c r → Goes b check at (scene_in (settle c f)) (test e true ∷ p) r) →
+        Follows (scene_in (cond t (settle a f) (settle c f))) (split e a c) r → eval (scene_in f) e ≡ eval (scene_in (settle a f)) e → eval (scene_in f) e ≡ eval (scene_in (settle c f)) e →
+        Goes b check at (scene_in (cond t (settle a f) (settle c f))) p r
+      go true q ha hb h ea eb = let z : eval (scene_in (settle a f)) e ≡ 0 = sym ea ∙ (eqb-eq-true_iff _ 0).0 q in step false (settle a f) z (ha (h.0 z))
+      go false q ha hb h ea eb = let z : eval (scene_in (settle c f)) e ≡ 0 → ⊥ = λ t. (eqb-eq-false_iff _ 0).0 q (eb ∙ t) in step true (settle c f) z (hb (h.1 z))
+  way_all-of b check at (asking i q s t) n o p j f r h =
+    let u : _ = both_true _ _ o in let v : _ = both_true _ _ (u.1) in let w : _ = both_true _ _ (v.0) in
+    let a : Answer Rest = O.calls (request_of (scene_in f) q) (chain_of (scene_in f) s) in
+    let g : Answers = put_answer f i a in let H : Answers = settle t g in
+    let e : i ≡ n = (eqb-eq-true_iff i n).0 (u.0) in
+    let there_is : H i ≡ a = sym (settle-same t (suc n) (v.1) g i (omega e)) ∙ ap (λ t. cond t a (f i)) ((eqb-eq-true_iff i i).1 refl) in
+    let same_f : Same n f H = settle-same (asking i q s t) n o f in
+    let k : H i ≡ O.calls (request_of (scene_in H) q) (chain_of (scene_in H) s) = there_is ∙ (λ j. O.calls (request-same n f H same_f q (w.0) j) (chain-same n f H same_f s (w.1) j)) in
+    one_more (scene_in H) (call i q s) k (way_all-of b check at t (suc n) (v.1) _ j g r (h k))
+  way_all-of b check at (noting i m S a k t) n o p j f r h =
+    let u : _ = both_true _ _ o in let v : _ = both_true _ _ (u.1) in let w : _ = both_true _ _ (v.0) in
+    let g : Answers = put_answer f i (note f m S a k) in let H : Answers = settle t g in
+    let e : i ≡ n = (eqb-eq-true_iff i n).0 (u.0) in
+    let there_is : H i ≡ note f m S a k = sym (settle-same t (suc n) (v.1) g i (omega e)) ∙ ap (λ t. cond t (note f m S a k) (f i)) ((eqb-eq-true_iff i i).1 refl) in
+    let same_f : Same n f H = settle-same (noting i m S a k t) n o f in
+    way_all-of b check at t (suc n) (v.1) p j g r (h (ap (λ t. t.result) there_is ∙ (λ j. fetch k (memory-same n f H same_f m (w.0) j) (a + sums-same n f H same_f S (w.1) j) % W)))
+  way_all-of b check at (clouding i d t) n o p j f r h =
+    let u : _ = both_true _ _ o in let v : _ = both_true _ _ (u.1) in
+    let g : Answers = put_answer f i (cloud f d) in let H : Answers = settle t g in
+    let e : i ≡ n = (eqb-eq-true_iff i n).0 (u.0) in
+    let there_is : H i ≡ cloud f d = sym (settle-same t (suc n) (v.1) g i (omega e)) ∙ ap (λ t. cond t (cloud f d) (f i)) ((eqb-eq-true_iff i i).1 refl) in
+    let same_f : Same n f H = settle-same (clouding i d t) n o f in
+    way_all-of b check at t (suc n) (v.1) p j g r (h (ap (λ t. t.bytes) there_is ∙ deed-same n f H same_f d (v.0)))
+  way_all-of b check at (working i k xs t) n o p j f r h =
+    let u : _ = both_true _ _ o in let v : _ = both_true _ _ (u.1) in
+    let g : Answers = put_answer f i (given f k xs) in let H : Answers = settle t g in
+    let e : i ≡ n = (eqb-eq-true_iff i n).0 (u.0) in
+    let there_is : H i ≡ given f k xs = sym (settle-same t (suc n) (v.1) g i (omega e)) ∙ ap (λ t. cond t (given f k xs) (f i)) ((eqb-eq-true_iff i i).1 refl) in
+    let same_f : Same n f H = settle-same (working i k xs t) n o f in
+    let q : (H i).result ≡ names k (packed (evals (scene_in H) xs)) = ap (λ t. t.result) there_is ∙ (λ j. names k (packed (evals-same n f H same_f xs (v.0) j))) in
+    one_more (scene_in H) (worked i k xs) q (way_all-of b check at t (suc n) (v.1) _ j g r (h q))
+  way_all-of b check at (staging i k xs s l g zs t) n o p j f r (inl h) = inl (inl h)
+  way_all-of b check at (staging i k xs s l g zs t) n o p j f r (inr (left, h)) =
+    let u : _ = both_true _ _ o in let v : _ = both_true _ _ (u.1) in let w : _ = both_true _ _ (v.0) in let y : _ = both_true _ _ (w.1) in
+    let z : Result (World Rest) (Ending Rest) = fates k (evals (scene_in f) xs) (world (scene_in f) s) in
+    let g' : Answers = put_left f i g z in let H : Answers = settle t g' in
+    let e : i ≡ n = (eqb-eq-true_iff i n).0 (u.0) in
+    let same_f : Same n f H = settle-same (staging i k xs s l g zs t) n o f in
+    let same_z : z ≡ fates k (evals (scene_in H) xs) (world (scene_in H) s) = λ j. fates k (evals-same n f H same_f xs (w.0) j) (state-same n f H same_f s (y.0) j) in
+    let all : List ℕ = left.words ++ evals (scene_in H) zs in
+    let f' : Answers = put_answer f i (left_by left.after) in
+    let put_is : g' ≡ put_words f' (suc i) g all = ap (put_left f i g) (same_z ∙ left.is) in
+    let same_g : Same (suc i + g) (put_words f' (suc i) g all) H = λ j a. sym (ap (λ q. q j) put_is) ∙ settle-same t (suc n + g) (v.1) g' j (omega (a, e)) in
+    let there : H i ≡ left_by left.after = sym (same_g i omega) ∙ sym (words-same g all f' (suc i) (suc i) omega i omega) ∙ put-there f i (left_by left.after) in
+    let words_are : evals (scene_in H) (news (suc i) g zs) ≡ all = news-are g left.words left.many (evals (scene_in H) zs) f' H (suc i) same_g zs in
+    let did : Stage_did (scene_in H) i k xs s l g zs = (left.is ∙ (λ a. returned (l ∷ (sym words_are) a) (record { memory = (sym there a).bytes; reply_size = (left.same_reply.0) a; reply = (left.same_reply.1) a; clock = left.same_clock a; chain = (sym there a).chain })),
+      ap (λ a. a.chain.rest) there ∙ left.same_rest) in
+    one_more (scene_in H) (staged i k xs s l g zs) did (way_all-of b check at t (suc n + g) (v.1) _ j g' r (h did))
+  way_all-of b check at (gives d s) n o p j f r h = inr (inl (record { steps = p; end = gave d s; found = j; went = λ q. q; comes = h }))
+  way_all-of b check at (undone d) n o p j f r h = inr (inl (record { steps = p; end = refused d; found = j; went = λ q. q; comes = h }))
+  way_all-of b check at lost n o p j f r h = absurd (grind_qf j)
+  way_all-of b check at fails n o p j f r h = inl (inr (inr j, h))
+  way_all-of b check at (back xs s) n o p j f r (inl h) = inl (inr (inl (h.0), h.1))
+  way_all-of b check at (back xs s) n o p j f r (inr h) = inr (inr (record { steps = p; words = xs; state = s; found = j; went = λ q. q; is = h.0; facts = h.1 }))
+
+  -- The same where it is left nowhere.
+  pub way_in-of : (check : List Step → End → Bool) → (t : Tree) → (n : ℕ) → ordered n t ≡ true → (p : List Step) → judge check p t ≡ true → (f : Answers) →
+    (r : Result (World Rest) (Ending Rest)) → Follows (scene_in (settle t f)) t r → Vain (scene_in (settle t f)) r ⊎ Way O C c names check (scene_in (settle t f)) p r
+  way_in-of check t n o p j f r h = go (way_all-of false check nowhere t n o p j f r h)
+    where
+      go : Goes false check nowhere (scene_in (settle t f)) p r → Vain (scene_in (settle t f)) r ⊎ Way O C c names check (scene_in (settle t f)) p r
+      go (inl (inl v)) = inl v
+      go (inl (inr (inl l, v))) = inl (l, inl v)
+      go (inl (inr (inr l, v))) = absurd (grind_qf l)
+      go (inr (inl w)) = inr w
+      go (inr (inr m)) = absurd (grind_qf (m.found))
+
+  -- That stretches keep bytes bytes and words words.
+  abbrev pub Tame : Type 0
+  Tame = (k : ℕ) → (st : List ℕ) → (v : World Rest) → all_words st ≡ true → ((i : ℕ) → v.memory i < 256) → ((i : ℕ) → v.reply i < 256) → v.reply_size < 2 ^ 32 → Words v.chain →
+    (st' : List ℕ) → (v' : World Rest) → fates k st v ≡ returned st' v' → (all_words st' ≡ true) × (((i : ℕ) → v'.memory i < 256) × Words v'.chain)
+
+  mod _ (o : Ordinary O C) (w : Words c) (small : (k x : ℕ) → names k x < W) (tame : Tame) where
+    abbrev pub Plain : Answer Rest → Type 0
+    Plain a = ((a.result < W) × (a.size < 2 ^ 32)) × (((j : ℕ) → a.bytes j < 256) × Words a.chain)
+
+    abbrev pub All_plain : Answers → Type 0
+    All_plain f = (i : ℕ) → Plain (f i)
+
+    pub fair-of : (f : Answers) → All_plain f → Fair (scene_in f)
+    fair-of f h = record {
+      caller = o.caller; value = o.value; self = o.self; size = o.size; code_size = o.code_size; inputs = o.inputs; codes = o.codes;
+      storage = stored; transient = passing; hash = o.hash; asks = λ op a k i. o.asks op a k _; named = small;
+      results = λ i. (h i).0.0; sizes = λ i. (h i).0.1; replies = λ i. (h i).1.0; writes = o.writes; static = o.static }
+      where
+        stored : (k i : ℕ) → (chain_at (scene_in f) k).storage i < W
+        stored zero i = w.storage i
+        stored (suc k) i = ((h k).1.1).storage i
+        passing : (k i : ℕ) → (chain_at (scene_in f) k).transient i < W
+        passing zero i = w.transient i
+        passing (suc k) i = ((h k).1.1).transient i
+
+    plain-call : (r : Request) → (d : Chain Rest) → Words d → Plain (O.calls r d)
+    plain-call r d x = ((o.results r d, o.sizes r d), (o.replies r d, o.chains r d x))
+
+    pub settle-plain : (t : Tree) → (f : Answers) → All_plain f → All_plain (settle t f)
+    settle-plain (split e a b) f h = go (eqb (eval (scene_in f) e) 0) (settle-plain a f h) (settle-plain b f h)
+      where
+        go : (t : Bool) → All_plain (settle a f) → All_plain (settle b f) → All_plain (cond t (settle a f) (settle b f))
+        go true x y = x
+        go false x y = y
+    settle-plain (asking i q s t) f h = settle-plain t _ added
+      where
+        a : Answer Rest
+        a = O.calls (request_of (scene_in f) q) (chain_of (scene_in f) s)
+        go : (j : ℕ) → (t : Bool) → Plain (cond t a (f j))
+        go j true = plain-call _ _ (chain-words (scene_in f) (fair-of f h) s)
+        go j false = h j
+        added : All_plain (put_answer f i a)
+        added j = go j (eqb j i)
+    settle-plain (noting i m S a k t) f h = settle-plain t _ added
+      where
+        go : (j : ℕ) → (t : Bool) → Plain (cond t (note f m S a k) (f j))
+        go j true = ((mod-lt (fetch k (memory (scene_in f) m) (a + sums (scene_in f) S)) {m = W} omega, omega), ((λ _. omega), w))
+        go j false = h j
+        added : All_plain (put_answer f i (note f m S a k))
+        added j = go j (eqb j i)
+    settle-plain (clouding i d t) f h = settle-plain t _ added
+      where
+        go : (j : ℕ) → (t : Bool) → Plain (cond t (cloud f d) (f j))
+        go j true = ((omega, omega), (lifter.Copies.did-bytes (scene_in f) (fair-of f h) d, w))
+        go j false = h j
+        added : All_plain (put_answer f i (cloud f d))
+        added j = go j (eqb j i)
+    settle-plain (working i k xs t) f h = settle-plain t _ added
+      where
+        go : (j : ℕ) → (t : Bool) → Plain (cond t (given f k xs) (f j))
+        go j true = ((small k (packed (evals (scene_in f) xs)), omega), ((λ _. omega), w))
+        go j false = h j
+        added : All_plain (put_answer f i (given f k xs))
+        added j = go j (eqb j i)
+    settle-plain (staging i k xs s l g zs t) f h = settle-plain t _ (go (fates k (evals (scene_in f) xs) (world (scene_in f) s))
+        (tame k _ _ (evals-small xs) (lifter.Copies.memory-bytes G fair s.mem) (reply_bytes s.last) (reply_small s.last) (chain-words G fair s.chain)))
+      where
+        G : Scene Rest
+        G = scene_in f
+        fair : Fair G
+        fair = fair-of f h
+        evals-small : (xs : List Exp) → all_words (evals G xs) ≡ true
+        evals-small [] = refl
+        evals-small (x ∷ xs) = rw ((ltb-eq-true_iff _ _).1 (eval-small G fair x)) (evals-small xs)
+        reply_bytes : (l : Option ℕ) → (i : ℕ) → bytes_of_last G l i < 256
+        reply_bytes none i = omega
+        reply_bytes (some j) i = fair.replies j i
+        reply_small : (l : Option ℕ) → size_of_last G l < 2 ^ 32
+        reply_small none = omega
+        reply_small (some j) = fair.sizes j
+        put-plain : (f : Answers) → All_plain f → (i : ℕ) → (a : Answer Rest) → Plain a → All_plain (put_answer f i a)
+        put-plain f h i a k j = pick (eqb j i)
+          where
+            pick : (t : Bool) → Plain (cond t a (f j))
+            pick true = k
+            pick false = h j
+        put_all : (g : ℕ) → (ws : List ℕ) → all_words ws ≡ true → (f : Answers) → All_plain f → (i : ℕ) → All_plain (put_words f i g ws)
+        put_all zero ws a f h i = h
+        put_all (suc g) [] a f h i = h
+        put_all (suc g) (x ∷ ws) a f h i = let u : _ = both_true _ _ a in
+          put_all g ws (u.1) _ (put-plain f h i (one_word x) (((ltb-eq-true_iff x W).0 (u.0), omega), ((λ _. omega), w))) (suc i)
+        go : (z : Result (World Rest) (Ending Rest)) → ((st' : List ℕ) → (v' : World Rest) → z ≡ returned st' v' → (all_words st' ≡ true) × (((i : ℕ) → v'.memory i < 256) × Words v'.chain)) → All_plain (put_left f i g z)
+        go (returned (l ∷ st) v) q = let u : _ = q _ _ refl in
+          put_all g st ((both_true _ _ (u.0)).1) _ (put-plain f h i (left_by v) ((omega, omega), ((u.1.0), (u.1.1)))) (suc i)
+        go (returned [] v) q = h
+        go (halted e) q = h
+        go nothing q = h
+    settle-plain lost f h = h
+    settle-plain fails f h = h
+    settle-plain (back xs s) f h = h
+    settle-plain (gives d s) f h = h
+    settle-plain (undone d) f h = h
+
+    -- Any answers, to start with.
+    abbrev at_first : Answers
+    at_first i = O.calls (record { kind = 0; gas = 0; target = 0; value = 0; size = 0; input = 0; salt = 0 }) c
+
+    -- The answers that a run through this tree gets.
+    abbrev pub meets_in : Tree → Answers
+    meets_in t = settle t at_first
+
+    pub meets_in-fair : (t : Tree) → Fair (scene_in (meets_in t))
+    meets_in-fair t = fair-of (meets_in t) (settle-plain t at_first (λ i. plain-call _ c w))
+
+-- The same where no stretch has a proof of its own. Then every run goes one way.
+mod _ {Rest : Type 0} (O : Outside Rest) (C : Call) (c : Chain Rest) (names : ℕ → ℕ → ℕ) where
+  abbrev pub scene : (ℕ → Answer Rest) → Scene Rest
+  scene = scene_in O C c names false no_fates 0
+
+  mod _ (o : Ordinary O C) (w : Words c) (small : (k x : ℕ) → names k x < W) where
+    pub no-tame : Tame O C c names false no_fates 0
+    no-tame k st v _ _ _ _ _ st' v' h = absurd (grind_qf h)
+
+    abbrev pub meets : Tree → ℕ → Answer Rest
+    meets = meets_in O C c names false no_fates 0 o w small no-tame
+
+    pub meets-fair : (t : Tree) → Fair (scene (meets t))
+    meets-fair = meets_in-fair O C c names false no_fates 0 o w small no-tame
+
+    pub way-of : (check : List Step → End → Bool) → (t : Tree) → ordered 0 t ≡ true → judge check [] t ≡ true →
+      (r : Result (World Rest) (Ending Rest)) → Follows (scene (meets t)) t r → Way O C c names check (scene (meets t)) [] r
+    way-of check t in_order right r h = go (way_in-of O C c names false no_fates 0 check t 0 in_order [] right _ r h)
+      where
+        go : Vain (scene (meets t)) r ⊎ Way O C c names check (scene (meets t)) [] r → Way O C c names check (scene (meets t)) [] r
+        go (inl v) = absurd (grind_qf (v.0))
+        go (inr x) = x

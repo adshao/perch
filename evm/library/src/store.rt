@@ -1,0 +1,325 @@
+// SPDX-License-Identifier: Apache-2.0
+//! What a contract keeps between calls, laid out as Solidity does it: the fields
+//! of a struct are in slots that follow each other, and the values of a map are
+//! at the hash of their key and the map's slot.
+//!
+//! A contract's state is a struct of these and of other such structs. On the EVM,
+//! a reference to one of them is the number of its slot.
+
+use crate::bytes::Bytes;
+use crate::refuse::{nothing_left, out_of_range};
+use crate::word::U256;
+
+/// One word.
+#[derive(Drop)]
+pub struct Slot {
+    word: U256,
+}
+
+impl Slot {
+    /// EVM: SLOAD
+    pub fn get(&self) -> U256 {
+        self.word
+    }
+
+    /// EVM: SSTORE
+    pub fn set(&mut self, word: U256) {
+        self.word = word;
+    }
+}
+
+/// What a contract may keep, and how it is before anything is written.
+pub trait Stored {
+    fn empty() -> Self;
+}
+
+impl Stored for Slot {
+    fn empty() -> Slot {
+        Slot { word: U256::ZERO }
+    }
+}
+
+/// Two numbers of 128 bits in one slot, the way Solidity packs neighbours of that size.
+#[derive(Drop)]
+pub struct Halves {
+    word: Slot,
+}
+
+impl Stored for Halves {
+    fn empty() -> Halves {
+        Halves { word: Slot::empty() }
+    }
+}
+
+impl Halves {
+    /// The one that Solidity's source names first.
+    #[inline]
+    pub fn first(&self) -> u128 {
+        self.word.get().low()
+    }
+
+    #[inline]
+    pub fn second(&self) -> u128 {
+        self.word.get().high()
+    }
+
+    #[inline]
+    pub fn set(&mut self, first: u128, second: u128) {
+        self.word.set(U256::new(second, first));
+    }
+
+    #[inline]
+    pub fn set_first(&mut self, first: u128) {
+        let second = self.second();
+        self.set(first, second);
+    }
+
+    #[inline]
+    pub fn set_second(&mut self, second: u128) {
+        let first = self.first();
+        self.set(first, second);
+    }
+}
+
+/// A value for every word.
+#[derive(Drop)]
+pub struct Map<V> {
+    entries: Vec<(U256, V)>,
+    rest: V,
+}
+
+impl<V: Stored> Stored for Map<V> {
+    fn empty() -> Map<V> {
+        Map { entries: Vec::new(), rest: V::empty() }
+    }
+}
+
+impl<V: Stored> Map<V> {
+    fn find(&self, key: U256) -> usize {
+        let mut i = 0;
+        while i < self.entries.len() && !self.entries[i].0.is(key) {
+            i += 1;
+        }
+        i
+    }
+
+    /// EVM: KECCAK256 of the key and this map's slot
+    pub fn at(&self, key: U256) -> &V {
+        let i = self.find(key);
+        if i < self.entries.len() { &self.entries[i].1 } else { &self.rest }
+    }
+
+    /// EVM: KECCAK256 of the key and this map's slot
+    pub fn at_mut(&mut self, key: U256) -> &mut V {
+        let i = self.find(key);
+        if i == self.entries.len() {
+            self.entries.push((key, V::empty()));
+        }
+        &mut self.entries[i].1
+    }
+}
+
+/// This many values, numbered from 0, laid out like Solidity's array `V[N]` of structs or whole words: the first is
+/// in the row's own slot, and the others follow.
+#[derive(Drop)]
+pub struct Row<V, const N: usize> {
+    items: Map<V>,
+}
+
+impl<V: Stored, const N: usize> Stored for Row<V, N> {
+    fn empty() -> Row<V, N> {
+        Row { items: Map::empty() }
+    }
+}
+
+impl<V: Stored, const N: usize> Row<V, N> {
+    /// EVM: ADD. It has to be inside.
+    fn item(&self, i: U256) -> &V {
+        self.items.at(i)
+    }
+
+    /// EVM: ADD. It has to be inside.
+    fn item_mut(&mut self, i: U256) -> &mut V {
+        self.items.at_mut(i)
+    }
+
+    #[inline]
+    pub fn at(&self, i: U256) -> &V {
+        if i >= U256::from(N as u128) {
+            out_of_range();
+        }
+        self.item(i)
+    }
+
+    #[inline]
+    pub fn at_mut(&mut self, i: U256) -> &mut V {
+        if i >= U256::from(N as u128) {
+            out_of_range();
+        }
+        self.item_mut(i)
+    }
+}
+
+/// Values that are numbered from 0, laid out like a Solidity array of structs or whole words.
+#[derive(Drop)]
+pub struct List<V> {
+    len: U256,
+    // At least that many. An item that was taken away keeps its value, as in the EVM's storage.
+    items: Vec<V>,
+}
+
+impl<V: Stored> Stored for List<V> {
+    fn empty() -> List<V> {
+        List { len: U256::ZERO, items: Vec::new() }
+    }
+}
+
+impl<V: Stored> List<V> {
+    /// EVM: SLOAD
+    pub fn len(&self) -> U256 {
+        self.len
+    }
+
+    /// EVM: KECCAK256 of this list's slot, and further by whole items. It has to be inside.
+    fn item(&self, i: U256) -> &V {
+        &self.items[i.low() as usize]
+    }
+
+    /// EVM: KECCAK256 of this list's slot, and further by whole items. It has to be inside.
+    fn item_mut(&mut self, i: U256) -> &mut V {
+        &mut self.items[i.low() as usize]
+    }
+
+    /// EVM: SSTORE. Whatever was in new items before is still there.
+    fn resize(&mut self, len: U256) {
+        self.len = len;
+        while (self.items.len() as u128) < len.low() {
+            self.items.push(V::empty());
+        }
+    }
+
+    pub fn at(&self, i: U256) -> &V {
+        if i >= self.len() {
+            out_of_range();
+        }
+        self.item(i)
+    }
+
+    pub fn at_mut(&mut self, i: U256) -> &mut V {
+        if i >= self.len() {
+            out_of_range();
+        }
+        self.item_mut(i)
+    }
+
+    /// A new last item.
+    pub fn push(&mut self) -> &mut V {
+        let len = self.len();
+        self.resize(len + U256::ONE);
+        self.item_mut(len)
+    }
+}
+
+impl List<Slot> {
+    /// Take the last word away.
+    pub fn pop(&mut self) -> U256 {
+        let len = self.len();
+        if len == U256::ZERO {
+            nothing_left();
+        }
+        let last = len - U256::ONE;
+        let word = self.item(last).get();
+        self.item_mut(last).set(U256::ZERO);
+        self.resize(last);
+        word
+    }
+}
+
+/// A string, laid out like Solidity's: up to 31 bytes are in the slot itself, and more in the slots from its hash on.
+#[derive(Drop)]
+pub struct Text {
+    head: U256,
+    items: Map<Slot>,
+}
+
+impl Stored for Text {
+    fn empty() -> Text {
+        Text { head: U256::ZERO, items: Map::empty() }
+    }
+}
+
+impl Text {
+    /// EVM: SLOAD. Twice the length, and one more if the bytes are elsewhere. Otherwise they come first.
+    fn head(&self) -> U256 {
+        self.head
+    }
+
+    /// EVM: SSTORE
+    fn set_head(&mut self, word: U256) {
+        self.head = word;
+    }
+
+    /// EVM: KECCAK256 of this string's slot, and further by words.
+    fn item(&self, i: U256) -> &Slot {
+        self.items.at(i)
+    }
+
+    /// EVM: KECCAK256 of this string's slot, and further by words.
+    fn item_mut(&mut self, i: U256) -> &mut Slot {
+        self.items.at_mut(i)
+    }
+
+    pub fn len(&self) -> u32 {
+        let head = self.head();
+        if head.low() & 1 == 1 { (head >> 1).low() as u32 } else { ((head.low() & 255) / 2) as u32 }
+    }
+
+    pub fn get(&self) -> Bytes {
+        let len = self.len();
+        let mut out = Bytes::new(len);
+        if len == 0 {
+            return out;
+        }
+        if len < 32 {
+            out.set_last(0, (self.head() >> 8) << 8);
+            return out;
+        }
+        let mut i = 0;
+        while 32 * i < len {
+            out.set_last(32 * i, self.item(U256::from(i as u128)).get());
+            i += 1;
+        }
+        out
+    }
+
+    /// Slots that aren't needed any more are cleared.
+    pub fn set(&mut self, value: &Bytes) {
+        let (old, len) = (self.len(), value.len());
+        let mut i = 0;
+        if len < 32 {
+            let word = if len == 0 { U256::ZERO } else { first(value, 0, len) };
+            self.set_head(word | U256::from(2 * len as u128));
+        } else {
+            self.set_head(U256::from(2 * len as u128 + 1));
+            while 32 * i < len {
+                let rest = len - 32 * i;
+                let word = if rest < 32 { first(value, 32 * i, rest) } else { value.word(32 * i) };
+                self.item_mut(U256::from(i as u128)).set(word);
+                i += 1;
+            }
+        }
+        if old >= 32 {
+            while 32 * i < old {
+                self.item_mut(U256::from(i as u128)).set(U256::ZERO);
+                i += 1;
+            }
+        }
+    }
+}
+
+/// Up to 31 bytes from here on, with zeros after them.
+fn first(value: &Bytes, at: u32, len: u32) -> U256 {
+    let mut word = Bytes::new(32);
+    word.put(0, &value.slice(at, len));
+    word.word(0)
+}

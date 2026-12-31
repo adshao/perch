@@ -1,0 +1,251 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- What a leg of `Legs.antt` does, for the program that looks for rules of `Guard.antt`: whom the contract compares with the
+-- caller, and for each way whether the rules hold. No proof uses this.
+from Prim.Native.Nat use ℕ, zero, ◌%◌
+from lifter.Cases use Step, call, test
+from lifter.Entries use among
+from lifter.Guard use Key, Rule, aims, alike_here, answers_on, brought, slot_of, those_at, calm, caller_is, key_shown, not_zero, odd_way, plain
+from lifter.Kept use far
+from lifter.Ledger use Books, books_right
+from lifter.Legs use Post, find_post
+from lifter.Places use numbered
+from lifter.World use W
+from lifter.Terms use Data, Exp, atom, duo, empty, hashed, held, part, uno, input, kept, num, reply
+from lifter.Walk use SChain, Tree, asking, back, clouding, fails, gives, noting, split, staging, undone, working
+from native.Bool use eqb
+from std.Bool use Bool, cond, false, true, ◌&&◌
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Option use Option, none, some
+
+abbrev mutual
+  about_caller : Exp → Bool
+  about_caller (atom zero) = true
+  about_caller (held k x) = about_caller x
+  about_caller (uno o x) = about_caller x
+  about_caller (duo o x y) = cond (about_caller x) true (about_caller y)
+  about_caller (hashed d) = data_about d
+  about_caller _ = false
+  data_about : Data → Bool
+  data_about (part n x d) = cond (about_caller x) true (data_about d)
+  data_about _ = false
+
+-- The word as it was at the start of the call, if nobody changed it since.
+abbrev first_word : Exp → Exp
+first_word (held k x) = held 0 x
+first_word (uno o x) = uno o (first_word x)
+first_word (duo o x y) = duo o (first_word x) (first_word y)
+first_word x = x
+
+abbrev if_plain : (Exp → Key) → Exp → List Key
+if_plain f x = cond (plain (first_word x)) (f (first_word x) ∷ []) []
+
+abbrev entries : Exp → List Key
+entries (held k x) = cond (about_caller x) (if_plain not_zero (held k x)) []
+entries (uno o x) = entries x
+entries (duo o x y) = entries x ++ entries y
+entries _ = []
+
+-- Whom a test may be about. `gate` is a test of nothing but who calls. The other tests ask something of an entry of the
+-- caller's, such as whether they have enough, which is seldom about whom the contract lets.
+pub data Asked : Type 0 where
+  gate : Key → Asked
+  hint : Key → Asked
+
+abbrev each_of : (Key → Asked) → List Key → List Asked
+each_of f [] = []
+each_of f (k ∷ ks) = f k ∷ each_of f ks
+
+abbrev fixed : Exp → Bool
+fixed x = elim (numbered x) [ none ↦ false | some _ ↦ true ]
+
+-- Whether nothing but an entry of the caller's is looked at, or some bits of it, or whether it is some number. Of the binary
+-- ones 4 is DIV, 16 is LT, 17 is GT, 20 is EQ, 22 is AND and 28 is SHR.
+abbrev only_entry : Exp → Bool
+only_entry (held k x) = about_caller x
+only_entry (uno o x) = only_entry x
+only_entry (duo o x y) = among o (4 ∷ 16 ∷ 17 ∷ 20 ∷ 22 ∷ 28 ∷ []) && cond (fixed x) (only_entry y) (fixed y && only_entry x)
+only_entry _ = false
+
+abbrev of_entries : Exp → List Asked
+of_entries x = each_of (cond (only_entry x) gate hint) (entries x)
+
+abbrev of_test : Exp → List Asked
+of_test (uno o x) = of_test x
+of_test (duo o x y) = cond (cond (eqb o 20) true (eqb o 3))
+  (cond (alike_here x (atom 0)) (each_of gate (if_plain caller_is y)) (cond (alike_here y (atom 0)) (each_of gate (if_plain caller_is x)) (of_entries (duo o x y)))) (of_entries (duo o x y))
+of_test x = of_entries x
+
+-- Whom a leg's tests are about.
+abbrev pub keys_of : Tree → List Asked → List Asked
+keys_of (split e a b) ks = of_test e ++ keys_of a (keys_of b ks)
+keys_of (asking i q c t) ks = keys_of t ks
+keys_of (noting i m S a n t) ks = keys_of t ks
+keys_of (clouding i d t) ks = keys_of t ks
+keys_of (working i k xs t) ks = keys_of t ks
+keys_of (staging i k xs s l g zs t) ks = keys_of t ks
+keys_of _ ks = ks
+
+-- Where an address comes from: it is made of nothing but numbers, fixed words of storage and who calls, or it is a word on the
+-- stack that the leg starts with. Else the input gives it, or a place in storage that depends on more, or an answer of another
+-- contract, or it is worked out.
+pub data Aim : Type 0 where
+  known : Exp → Aim
+  slot : ℕ → Aim
+  given stored answered made : Aim
+
+-- Whom a leg calls for more than to look, whether it says anything to them, and what it leaves on the stack at which post.
+pub data Flow : Type 0 where
+  to_call : Aim → Bool → Flow
+  to_post : ℕ → List Aim → Flow
+
+abbrev from_words : Exp → Bool
+from_words (num n) = true
+from_words (atom i) = true
+from_words (held k (num j)) = true
+from_words (uno o x) = from_words x
+from_words (duo o x y) = from_words x && from_words y
+from_words _ = false
+
+abbrev by_kind : Exp → Aim
+by_kind (input a) = given
+by_kind (held k a) = stored
+by_kind (kept k a) = stored
+by_kind (reply i a) = answered
+by_kind (duo o (num m) x) = cond (cond (eqb o 22) true (eqb o 28)) (by_kind x) made
+by_kind _ = made
+
+abbrev source_of : Exp → Aim
+source_of x = cond (from_words x) (known (first_word x)) (elim (slot_of x) [ some k ↦ slot k | none ↦ by_kind x ])
+
+abbrev all_sources : List Exp → List Aim
+all_sources [] = []
+all_sources (x ∷ xs) = source_of x ∷ all_sources xs
+
+abbrev says : Data → Bool
+says empty = false
+says _ = true
+
+-- Whether a test can only come out as one if a hash is almost some number.
+abbrev never : Exp → Bool
+never (duo o x y) = eqb o 20 && cond (elim (numbered x) [ none ↦ false | some j ↦ far (j.0 % W) [] y ]) true (elim (numbered y) [ none ↦ false | some j ↦ far (j.0 % W) [] x ])
+never _ = false
+
+abbrev pub flows_of : List Post → Tree → List Flow → List Flow
+flows_of ps (split e a b) fs = flows_of ps a (cond (never e) fs (flows_of ps b fs))
+flows_of ps (asking i q c t) fs = cond (aims q.kind) (to_call (source_of q.target) (says q.input) ∷ flows_of ps t fs) (flows_of ps t fs)
+flows_of ps (noting i m S a n t) fs = flows_of ps t fs
+flows_of ps (clouding i d t) fs = flows_of ps t fs
+flows_of ps (working i k xs t) fs = flows_of ps t fs
+flows_of ps (staging i k xs s l g zs t) fs = flows_of ps t fs
+flows_of ps (back (x ∷ xs) s) fs = elim (numbered x) [ none ↦ fs | some l ↦ elim (find_post ps 0 l.0 xs s) [ none ↦ fs | some k ↦ to_post k (all_sources xs) ∷ fs ] ]
+flows_of ps _ fs = fs
+
+-- Where a way comes to, if the call doesn't end, for each list of kept words who is shown to be let, and for each rule whether
+-- nothing was done against it. `blind` is a way that nothing is known of.
+pub data Seen : Type 0 where
+  way : Option ℕ → List (List Bool) → List Bool → Seen
+  blind : Seen
+
+abbrev each_key : List ℕ → ℕ → List Step → List Key → List Bool
+each_key ws b p [] = []
+each_key ws b p (k ∷ ks) = key_shown ws b k p ∷ each_key ws b p ks
+abbrev each_words : ℕ → List Step → List Key → List (List ℕ) → List (List Bool)
+each_words b p ks [] = []
+each_words b p ks (w ∷ ws) = each_key w b p ks ∷ each_words b p ks ws
+-- `gs` are the words that the leg starts with, and `ks` those that it leaves, of which it is known that the rule lets the
+-- contract call them.
+abbrev each_rule : List ℕ → List ℕ → ℕ → List Step → List Exp → SChain → List Rule → List Bool
+each_rule gs ks b p xs s [] = []
+each_rule gs ks b p xs s (r ∷ rs) = cond (odd_way (λ _. true) r.words p p) true (calm (λ _. true) r gs p b p s && brought r gs (0 ∷ answers_on b p s) xs ks) ∷ each_rule gs ks b p xs s rs
+
+mod _ (ps : List Post) (keys : List Key) (words : List (List ℕ)) (rules : List Rule) (kss : List (List ℕ)) (gs : List ℕ) (b : ℕ) where
+  abbrev seen_at : List Step → Option ℕ → List ℕ → List Exp → SChain → Seen
+  seen_at p to ks xs c = way to (each_words b p keys words) (each_rule gs ks b p xs c rules)
+
+  abbrev pub sight : List Step → Tree → List Seen → List Seen
+  sight p (split e x y) ss = sight (test e false ∷ p) x (sight (test e true ∷ p) y ss)
+  sight p (asking i q c t) ss = sight (call i q c ∷ p) t ss
+  sight p (noting i m S a n t) ss = sight p t ss
+  sight p (clouding i d t) ss = sight p t ss
+  sight p (working i k xs t) ss = sight p t ss
+  sight p (gives d c) ss = seen_at p none [] [] c ∷ ss
+  sight p (undone d) ss = ss
+  sight p fails ss = ss
+  sight p (back (x ∷ xs) s) ss = elim (numbered x) [ none ↦ blind | some l ↦ elim (find_post ps 0 l.0 xs s) [ none ↦ blind | some k ↦ seen_at p (some k) (those_at kss k) xs s.chain ] ] ∷ ss
+  sight p _ ss = blind ∷ ss
+
+-- Which words of storage are written, by their numbers, those of them that are set to what the call says, those that something is
+-- added to or taken from, and which numbers of an address in which mapping, by how many places they are behind the entry.
+pub data Spot : Type 0 where
+  word_at : ℕ → Spot
+  set_at : ℕ → Spot
+  moved_at : ℕ → Spot
+  entry_in : ℕ → ℕ → Spot
+
+-- Whether a word has something in it as the call says it: the whole of it, some bits, or whether it is zero. Of the binary ones
+-- 2 is MUL, 4 is DIV, 22 is AND, 23 is OR, 27 is SHL and 28 is SHR.
+abbrev chosen : Exp → Bool
+chosen (input a) = true
+chosen (uno o x) = chosen x
+chosen (duo o x y) = cond (among o (22 ∷ 23 ∷ 27 ∷ 28 ∷ [])) (cond (chosen x) true (chosen y))
+  (among o (2 ∷ 4 ∷ []) && cond (fixed x) (chosen y) (fixed y && chosen x))
+chosen _ = false
+
+-- Whether a word is made of what it was, with something added or taken. The bits of a word that holds several are kept by OR.
+abbrev reads : ℕ → Exp → Bool
+reads j (held k x) = elim (numbered x) [ none ↦ false | some i ↦ eqb (i.0 % W) j ]
+reads j (uno o x) = reads j x
+reads j (duo o x y) = cond (reads j x) true (reads j y)
+reads j _ = false
+abbrev moves : ℕ → Exp → Bool
+moves j (uno o x) = moves j x
+moves j (duo o x y) = cond (among o (1 ∷ 3 ∷ [])) (cond (reads j x) true (reads j y)) (cond (moves j x) true (moves j y))
+moves j _ = false
+
+abbrev in_map : ℕ → Exp → List Spot
+in_map j (hashed (part n x (part k y f))) = elim (numbered y) [ some m ↦ entry_in m.0 j ∷ [] | none ↦ [] ]
+in_map j _ = []
+abbrev behind_in : Exp → Exp → List Spot
+behind_in x y = elim (numbered x) [ some j ↦ in_map j.0 y | none ↦ [] ]
+abbrev by_form : Exp → List Spot
+by_form (duo o x y) = cond (eqb o 1) (behind_in x y ++ behind_in y x) []
+by_form k = in_map 0 k
+abbrev spots_at : Exp → Exp → List Spot
+spots_at k v = elim (numbered k) [ some j ↦ word_at (j.0 % W) ∷ cond (chosen v) (set_at (j.0 % W) ∷ []) (cond (moves (j.0 % W) v) (moved_at (j.0 % W) ∷ []) []) | none ↦ by_form k ]
+
+abbrev spots_in : List (Exp × Exp) → List Spot → List Spot
+spots_in [] ss = ss
+spots_in (w ∷ ws) ss = spots_at w.0 w.1 ++ spots_in ws ss
+
+abbrev pub spots_of : Tree → List Spot → List Spot
+spots_of (split e a b) ss = spots_of a (spots_of b ss)
+spots_of (asking i q c t) ss = spots_in c.stored (spots_of t ss)
+spots_of (noting i m S a n t) ss = spots_of t ss
+spots_of (clouding i d t) ss = spots_of t ss
+spots_of (working i k xs t) ss = spots_of t ss
+spots_of (gives d c) ss = spots_in c.stored ss
+spots_of (back xs s) ss = spots_in s.chain.stored ss
+spots_of _ ss = ss
+
+-- The same as `Seen` for books: for each of them whether it adds up, if what came with the call is counted neither before nor
+-- after, only after, only before, or at both.
+pub data Summed : Type 0 where
+  sum : Option ℕ → List (List Bool) → Summed
+  unseen : Summed
+
+mod _ (ps : List Post) (books : List Books) (b : ℕ) where
+  abbrev each_book : List Books → List Step → SChain → List (List Bool)
+  each_book [] p s = []
+  each_book (B ∷ Bs) p s = (books_right (λ _. true) B false false b p s ∷ books_right (λ _. true) B false true b p s ∷ books_right (λ _. true) B true false b p s ∷ books_right (λ _. true) B true true b p s ∷ []) ∷ each_book Bs p s
+
+  abbrev pub sums_of : List Step → Tree → List Summed → List Summed
+  sums_of p (split e x y) ss = sums_of (test e false ∷ p) x (sums_of (test e true ∷ p) y ss)
+  sums_of p (asking i q c t) ss = sums_of (call i q c ∷ p) t ss
+  sums_of p (noting i m S a n t) ss = sums_of p t ss
+  sums_of p (clouding i d t) ss = sums_of p t ss
+  sums_of p (working i k xs t) ss = sums_of p t ss
+  sums_of p (gives d c) ss = sum none (each_book books p c) ∷ ss
+  sums_of p (undone d) ss = ss
+  sums_of p fails ss = ss
+  sums_of p (back (x ∷ xs) s) ss = elim (numbered x) [ none ↦ unseen | some l ↦ elim (find_post ps 0 l.0 xs s) [ none ↦ unseen | some k ↦ sum (some k) (each_book books p s.chain) ] ] ∷ ss
+  sums_of p _ ss = unseen ∷ ss

@@ -1,0 +1,442 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- A rule for every contract: no call changes this word of storage, but for those that are left out. It is checked leg by
+-- leg, so the contract may have loops.
+--
+-- Solidity puts what mappings and arrays have at hashes. Nobody can prove that no hash is a small number. So what is proved
+-- is this: the word is kept, or the run itself gives an example of such a hash.
+from Prim.Native.Nat use ℕ, bit_xor, suc, zero, ◌+◌, ◌-◌, ◌%◌, ◌<◌, ◌^◌
+from lifter.Cases use judge_all, ordered, End, Step, Went, call, ending, gave, refused, staged, test, worked
+from lifter.Facts use chain_of, request_of, written
+from lifter.Legs use At, Hashed, Hashed_any, Reached, scene_at, scene_first, Checks, Post, every-run-reached, first_leg, hashed_any-of, listed, legs_right, arrives, leg-chain, leg-order, leg_from
+from lifter.Machine use nth, Code, at, ended, run
+from lifter.Places use Facts, Known, both_true, left, by_case, more-not, numbered, right
+from lifter.Program use Table
+from lifter.Rule use seen, seen-is
+from lifter.Sound use Closed, Right
+from lifter.Terms use Data, Exp, Fair, Ordinary, Scene, Words, atom, chain_at, duo, eval, eval-small, fetch-small, hashed, input, num, same, total, uno, width
+from lifter.Walk use SChain, Tree
+from lifter.World use Call, Chain, Ending, Outside, W, World, begun, evm, gives_back, reverts, write, Request, binary, fetch, unary
+from native.Bits use bit_xor-zero, bit_xor_cancel_left
+from native.Bool use eqb, eqb-eq-false_iff, eqb-eq-true_iff, ltb, ltb-eq-true_iff
+from native.Nat use mod-eq_of_lt, mod-lt
+from std.Bool use Bool, cond, false, true, ◌&&◌
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+-- So far behind a hash something may be put.
+abbrev pub NEAR : ℕ
+NEAR = 2 ^ 64
+
+-- A hash that is this number, but for a few places.
+pub record Rare {Rest : Type 0} (O : Outside Rest) (k : ℕ) : Type 0 where
+  pub size : ℕ
+  pub bytes : ℕ
+  pub behind : ℕ
+  pub few : behind < NEAR
+  pub is : (behind + O.hash size bytes) % W ≡ k
+
+abbrev pub hash_of : (e : Exp) → Option ((d : Data) × (e ≡ hashed d))
+hash_of (hashed d) = some (d, refl)
+hash_of _ = none
+
+abbrev pub yes : {A : Type 0} → Option A → Bool
+yes o = elim o [ none ↦ false | some _ ↦ true ]
+
+-- Whether a word is less than that for sure: a number, or one that these steps compared.
+abbrev pub little : List Step → Exp → Bool
+little p x = elim (numbered x) [ some j ↦ ltb j.0 NEAR
+  | none ↦ cond (seen (duo 16 x (num NEAR)) true p) true (seen (duo 17 x (num (NEAR - 1))) false p) ]
+
+abbrev pub is_sum : List Step → Exp → Exp → Exp → Bool
+is_sum p e x h = yes (hash_of h) && (little p x && yes (same e (duo 1 (left e) (right e))))
+
+-- Whether a key isn't this number, unless a hash is.
+abbrev pub far : ℕ → List Step → Exp → Bool
+far k p e = elim (numbered e) [
+    some j ↦ cond (eqb (j.0 % W) k) false true
+  | none ↦ cond (yes (hash_of e)) true (cond (is_sum p e (left e) (right e)) true (is_sum p e (right e) (left e))) ]
+
+abbrev pub all_far : ℕ → List Step → List (Exp × Exp) → Bool
+all_far k p [] = true
+all_far k p (w ∷ ws) = far k p w.0 && all_far k p ws
+
+-- No inputs: `Any` of a rule that speaks of none all at once.
+abbrev pub None : ℕ → ℕ → Type 0
+None s b = ⊥
+
+-- An input whose hash is almost this number, of those that `From` or `Any` holds, by their size and bytes: what the run hashes, and
+-- what the rule speaks of all at once (see `Clash_in` in `Entries.antt` for an estimate). Of all inputs there are some, as of every
+-- hash.
+pub record Rare_in {Rest : Type 0} (O : Outside Rest) (From Any : ℕ → ℕ → Type 0) (k : ℕ) : Type 0 where
+  pub rare : Rare O k
+  pub from : From rare.size rare.bytes ⊎ Any rare.size rare.bytes
+
+-- The same as `far`, where each hash whose input it takes is one that `ok` allows.
+abbrev sum_by : (Data → Bool) → List Step → Exp → Exp → Exp → Bool
+sum_by ok p e x h = is_sum p e x h && elim (hash_of h) [ none ↦ false | some d ↦ ok d.0 ]
+abbrev pub far_by : (Data → Bool) → ℕ → List Step → Exp → Bool
+far_by ok k p e = elim (numbered e) [
+    some j ↦ cond (eqb (j.0 % W) k) false true
+  | none ↦ elim (hash_of e) [ some d ↦ ok d.0 | none ↦ cond (sum_by ok p e (left e) (right e)) true (sum_by ok p e (right e) (left e)) ] ]
+abbrev pub all_far_by : (Data → Bool) → ℕ → List Step → List (Exp × Exp) → Bool
+all_far_by ok k p [] = true
+all_far_by ok k p (w ∷ ws) = far_by ok k p w.0 && all_far_by ok k p ws
+
+yes-of : {A : Type 0} → (o : Option A) → {f : A → Bool} → elim o [ none ↦ false | some x ↦ f x ] ≡ true → (x : A) × (f x ≡ true)
+yes-of none h = absurd (grind_qf h)
+yes-of (some x) h = (x, h)
+
+-- The data that `far_by` may ask `ok` about, of a key: for whoever writes the list.
+abbrev hash_data : Exp → List Data
+hash_data h = elim (hash_of h) [ none ↦ [] | some d ↦ d.0 ∷ [] ]
+abbrev pub far_data : Exp → List Data
+far_data e = elim (numbered e) [ some _ ↦ [] | none ↦ elim (hash_of e) [ some d ↦ d.0 ∷ [] | none ↦ hash_data (right e) ++ hash_data (left e) ] ]
+
+-- Whether such a call leaves this contract's storage to its own code. DELEGATECALL and CALLCODE let the code of others at it.
+abbrev pub own_code : ℕ → Bool
+own_code kind = cond (eqb kind 244) false (cond (eqb kind 242) false true)
+
+-- Whether nothing was put there, from the start of the leg on. `w` has all steps of the way, for what they say of the keys, and
+-- `ok` says which data the proof may take for inputs of hashes of the run.
+abbrev kept_on : (Data → Bool) → List Step → ℕ → ℕ → List Step → SChain → Bool
+kept_on ok w b k [] s = eqb s.epoch b && all_far_by ok k w s.stored
+kept_on ok w b k (worked i n xs ∷ p) s = kept_on ok w b k p s
+kept_on ok w b k (staged i n xs t l g zs ∷ p) s = false
+kept_on ok w b k (test e t ∷ p) s = kept_on ok w b k p s
+kept_on ok w b k (call i q t ∷ p) s = cond (eqb s.epoch (suc i)) (all_far_by ok k w s.stored && (own_code q.kind && kept_on ok w b k p t)) (kept_on ok w b k p s)
+
+abbrev pub kept : (Data → Bool) → ℕ → ℕ → List Step → SChain → Bool
+kept ok b k p s = kept_on ok p b k p s
+
+abbrev kept_end : (Data → Bool) → ℕ → ℕ → List Step → End → Bool
+kept_end ok b k p (gave d c) = kept ok b k p c
+kept_end ok b k p (refused d) = true
+
+abbrev pub start_of : ℕ → ℕ
+start_of zero = 0
+start_of (suc _) = 1
+
+abbrev pub checks_by : (Data → Bool) → ℕ → Checks
+checks_by ok k = record { ends = λ i p x. kept_end ok (start_of i) k p x; leaves = λ i j p xs s. kept ok (start_of i) k p s.chain }
+-- `hs` are the data whose hashes the proof may take for inputs of the run: those of `tree_data` in `Entries.antt`.
+abbrev pub checks : List Data → ℕ → Checks
+checks hs k = checks_by (λ d. listed d hs) k
+
+-- That calls of others keep the word. They can only change it by calls of this contract, which is what is proved here.
+abbrev pub Kept_by : {Rest : Type 0} → ℕ → Outside Rest → Type 0
+Kept_by k O = (r : Request) → own_code r.kind ≡ true → (c : Chain _) → (O.calls r c).chain.storage k ≡ c.storage k
+
+mod _ {Rest : Type 0} (G : Scene Rest) (fair : Fair G) (k : ℕ) where
+  abbrev Rare_here : Type 0
+  Rare_here = Rare G.outside k
+
+  pub yes-is : {A : Type 0} → (o : Option A) → yes o ≡ true → A
+  yes-is none h = absurd (grind_qf h)
+  yes-is (some r) h = r
+
+  pub either-so : (a b : Bool) → cond a true b ≡ true → (a ≡ true) ⊎ (b ≡ true)
+  either-so true b h = inl refl
+  either-so false b h = inr h
+
+  mod _ (p : List Step) (w : Went G p) where
+    pub little-is : (x : Exp) → little p x ≡ true → eval G x < NEAR
+    unfolding binary
+    little-is x h = go (numbered x) h
+      where
+        less : (a b : ℕ) → (lifter.World.bit (ltb a b) ≡ 0 → ⊥) → a < b
+        less a b f = by_case _ (ltb a b) (λ q. (ltb-eq-true_iff a b).0 q) (λ q. absurd (f (ap lifter.World.bit q)))
+        told : (seen (duo 16 x (num NEAR)) true p ≡ true) ⊎ (seen (duo 17 x (num (NEAR - 1))) false p ≡ true) → eval G x < NEAR
+        told (inl q) = less _ _ (seen-is G _ true p q w)
+        told (inr q) = omega (more-not (eval G x) (NEAR - 1) (seen-is G _ false p q w))
+        go : (o : Option ((j : ℕ) × (x ≡ num j))) → elim o [ some j ↦ ltb j.0 NEAR | none ↦ cond (seen (duo 16 x (num NEAR)) true p) true (seen (duo 17 x (num (NEAR - 1))) false p) ] ≡ true → eval G x < NEAR
+        go none h = told (either-so _ _ h)
+        go (some j) h = let l : j.0 < NEAR = (ltb-eq-true_iff j.0 NEAR).0 h in omega (l, ap (eval G) (j.1) ∙ mod-eq_of_lt {n = j.0} {m = W} (omega l))
+
+    rare : (x h : Exp) → (little p x ≡ true) → (d : Data) × (h ≡ hashed d) → (eval G x + eval G h) % W ≡ k → Rare_here
+    rare x h l d q = record { size = width G (d.0); bytes = total G (d.0) 0; behind = eval G x; few = little-is x l; is = ap (λ y. (eval G x + y) % W) (sym (ap (eval G) (d.1))) ∙ q }
+
+    pub far-is : (e : Exp) → far k p e ≡ true → eval G e ≡ k → Rare_here
+    unfolding binary
+    far-is e h q = go (numbered e) h
+      where
+        differ : false ≡ true → ⊥
+        differ h = grind_qf h
+        no_number : (t : Bool) → (n : ℕ) → eqb n k ≡ t → cond t false true ≡ true → n ≡ k → Rare_here
+        no_number true n e h q = absurd (differ h)
+        no_number false n e h q = absurd ((eqb-eq-false_iff n k).0 e q)
+        turned : (a b : ℕ) → (a + b) % W ≡ (b + a) % W
+        turned a b = ap (λ t. t % W) {x = a + b} {y = b + a} omega
+        sum : (is_sum p e (left e) (right e) ≡ true) ⊎ (is_sum p e (right e) (left e) ≡ true) → Rare_here
+        sum (inl y) = let u : _ = both_true _ _ y in let v : _ = both_true _ _ (u.1) in
+          rare (left e) (right e) (v.0) (yes-is (hash_of (right e)) (u.0)) (sym (ap (eval G) (yes-is (same e (duo 1 (left e) (right e))) (v.1))) ∙ q)
+        sum (inr y) = let u : _ = both_true _ _ y in let v : _ = both_true _ _ (u.1) in
+          rare (right e) (left e) (v.0) (yes-is (hash_of (left e)) (u.0)) (turned (eval G (right e)) (eval G (left e)) ∙ sym (ap (eval G) (yes-is (same e (duo 1 (left e) (right e))) (v.1))) ∙ q)
+        other : (yes (hash_of e) ≡ true) ⊎ (cond (is_sum p e (left e) (right e)) true (is_sum p e (right e) (left e)) ≡ true) → Rare_here
+        other (inl y) = let d : (d : Data) × (e ≡ hashed d) = yes-is (hash_of e) y in
+          record { size = width G (d.0); bytes = total G (d.0) 0; behind = 0; few = omega;
+            is = mod-eq_of_lt {n = 0 + eval G (hashed (d.0))} {m = W} (omega (eval-small G fair (hashed (d.0)))) ∙ omega ∙ sym (ap (eval G) (d.1)) ∙ q }
+        other (inr y) = sum (either-so _ _ y)
+        go : (o : Option ((j : ℕ) × (e ≡ num j))) → elim o [ some j ↦ cond (eqb (j.0 % W) k) false true
+            | none ↦ cond (yes (hash_of e)) true (cond (is_sum p e (left e) (right e)) true (is_sum p e (right e) (left e))) ] ≡ true → Rare_here
+        go none h = other (either-so _ _ h)
+        go (some j) h = no_number (eqb (j.0 % W) k) (j.0 % W) refl h (sym (ap (eval G) (j.1)) ∙ q)
+
+    pub far-all : (ws : List (Exp × Exp)) → all_far k p ws ≡ true → (s : ℕ → ℕ) → Rare_here ⊎ (written G s ws k ≡ s k)
+    unfolding write
+    far-all [] h s = inr refl
+    far-all (w ∷ ws) h s = let u : _ = both_true _ _ h in go (far-all ws (u.1) s) (eqb k (eval G w.0)) refl (u.0)
+      where
+        go : Rare_here ⊎ (written G s ws k ≡ s k) → (t : Bool) → eqb k (eval G w.0) ≡ t → far k p w.0 ≡ true → Rare_here ⊎ (written G s (w ∷ ws) k ≡ s k)
+        go rest true e f = inl (far-is w.0 f (sym ((eqb-eq-true_iff _ _).0 e)))
+        go (inl r) false e f = inl r
+        go (inr r) false e f = inr (ap (λ t. cond t (eval G w.1) (written G s ws k)) e ∙ r)
+
+    -- The same, of inputs of `From`.
+    mod _ (From Any : ℕ → ℕ → Type 0) (ok : Data → Bool) (seen : (d : Data) → ok d ≡ true → From (width G d) (total G d 0)) where
+      abbrev Rare_from : Type 0
+      Rare_from = Rare_in G.outside From Any k
+
+      rare_by : (x h : Exp) → (little p x ≡ true) → (d : (d : Data) × (h ≡ hashed d)) → ok d.0 ≡ true → (eval G x + eval G h) % W ≡ k → Rare_from
+      rare_by x h l d o q = record { rare = record { size = width G (d.0); bytes = total G (d.0) 0; behind = eval G x; few = little-is x l; is = ap (λ y. (eval G x + y) % W) (sym (ap (eval G) (d.1))) ∙ q };
+        from = inl (seen (d.0) o) }
+
+      pub far_by-is : (e : Exp) → far_by ok k p e ≡ true → eval G e ≡ k → Rare_from
+      unfolding binary
+      far_by-is e h q = go (numbered e) h
+        where
+          no_number : (t : Bool) → (n : ℕ) → eqb n k ≡ t → cond t false true ≡ true → n ≡ k → Rare_from
+          no_number true n e h q = absurd (grind_qf h)
+          no_number false n e h q = absurd ((eqb-eq-false_iff n k).0 e q)
+          turned : (a b : ℕ) → (a + b) % W ≡ (b + a) % W
+          turned a b = ap (λ t. t % W) {x = a + b} {y = b + a} omega
+          one : (x y : Exp) → (eval G x + eval G y) % W ≡ eval G e → sum_by ok p e x y ≡ true → Rare_from
+          one x y r h = let u : _ = both_true _ _ h in let v : _ = both_true _ _ (u.0) in let w' : _ = both_true _ _ (v.1) in let d : _ = yes-of (hash_of y) (u.1) in
+            rare_by x y (w'.0) (d.0) (d.1) (r ∙ q)
+          parts : (x y : Exp) → sum_by ok p e x y ≡ true → eval G e ≡ eval G (duo 1 (left e) (right e))
+          parts x y h = let u : _ = both_true _ _ h in let v : _ = both_true _ _ (u.0) in let w' : _ = both_true _ _ (v.1) in ap (eval G) (yes-is (same e (duo 1 (left e) (right e))) (w'.1))
+          sums : (sum_by ok p e (left e) (right e) ≡ true) ⊎ (sum_by ok p e (right e) (left e) ≡ true) → Rare_from
+          sums (inl y) = one (left e) (right e) (sym (parts (left e) (right e) y)) y
+          sums (inr y) = one (right e) (left e) (turned (eval G (right e)) (eval G (left e)) ∙ sym (parts (right e) (left e) y)) y
+          hashed_or : (o : Option ((d : Data) × (e ≡ hashed d))) → elim o [ some d ↦ ok d.0 | none ↦ cond (sum_by ok p e (left e) (right e)) true (sum_by ok p e (right e) (left e)) ] ≡ true → Rare_from
+          hashed_or (some d) h = record { rare = record { size = width G (d.0); bytes = total G (d.0) 0; behind = 0; few = omega;
+              is = mod-eq_of_lt {n = 0 + eval G (hashed (d.0))} {m = W} (omega (eval-small G fair (hashed (d.0)))) ∙ omega ∙ sym (ap (eval G) (d.1)) ∙ q };
+            from = inl (seen (d.0) h) }
+          hashed_or none h = sums (either-so _ _ h)
+          go : (o : Option ((j : ℕ) × (e ≡ num j))) → elim o [ some j ↦ cond (eqb (j.0 % W) k) false true
+              | none ↦ elim (hash_of e) [ some d ↦ ok d.0 | none ↦ cond (sum_by ok p e (left e) (right e)) true (sum_by ok p e (right e) (left e)) ] ] ≡ true → Rare_from
+          go none h = hashed_or (hash_of e) h
+          go (some j) h = no_number (eqb (j.0 % W) k) (j.0 % W) refl h (sym (ap (eval G) (j.1)) ∙ q)
+
+      pub far_by-all : (ws : List (Exp × Exp)) → all_far_by ok k p ws ≡ true → (s : ℕ → ℕ) → Rare_from ⊎ (written G s ws k ≡ s k)
+      unfolding write
+      far_by-all [] h s = inr refl
+      far_by-all (w ∷ ws) h s = let u : _ = both_true _ _ h in go (far_by-all ws (u.1) s) (eqb k (eval G w.0)) refl (u.0)
+        where
+          go : Rare_from ⊎ (written G s ws k ≡ s k) → (t : Bool) → eqb k (eval G w.0) ≡ t → far_by ok k p w.0 ≡ true → Rare_from ⊎ (written G s (w ∷ ws) k ≡ s k)
+          go rest true e f = inl (far_by-is w.0 f (sym ((eqb-eq-true_iff _ _).0 e)))
+          go (inl r) false e f = inl r
+          go (inr r) false e f = inr (ap (λ t. cond t (eval G w.1) (written G s ws k)) e ∙ r)
+
+  -- `From` holds what the run hashes, as `ok` and `saw` say.
+  mod _ (others : Kept_by k G.outside) (ok : Data → Bool) (From : ℕ → ℕ → Type 0) (saw : (d : Data) → ok d ≡ true → From (width G d) (total G d 0)) where
+    abbrev Rare_run : Type 0
+    Rare_run = Rare_in G.outside From None k
+
+    abbrev was : ℕ → ℕ
+    was b = (chain_at G b).storage k
+
+    kept_on-is : (a : List Step) → Went G a → (b : ℕ) → (p : List Step) → (s : SChain) → kept_on ok a b k p s ≡ true → Went G p → Rare_run ⊎ ((chain_of G s).storage k ≡ was b)
+    kept_on-is a z b [] s h w = let u : _ = both_true _ _ h in go (far_by-all a z From None ok saw s.stored (u.1) (chain_at G s.epoch).storage)
+      where
+        go : Rare_run ⊎ ((chain_of G s).storage k ≡ (chain_at G s.epoch).storage k) → Rare_run ⊎ ((chain_of G s).storage k ≡ was b)
+        go (inl r) = inl r
+        go (inr r) = inr (r ∙ ap was ((eqb-eq-true_iff s.epoch b).0 ((both_true _ _ h).0)))
+    kept_on-is a z b (worked i n xs ∷ p) s h w = kept_on-is a z b p s h (w.1)
+    kept_on-is a z b (staged i n xs t l g zs ∷ p) s h w = absurd (grind_qf h)
+    kept_on-is a z b (test e t ∷ p) s h w = kept_on-is a z b p s h (w.1)
+    kept_on-is a z b (call i q t ∷ p) s h w = go (eqb s.epoch (suc i)) refl h (λ h. kept_on-is a z b p t h (w.1)) (λ h. kept_on-is a z b p s h (w.1))
+      where
+        Goal : Type 0
+        Goal = Rare_run ⊎ ((chain_of G s).storage k ≡ was b)
+        both : own_code q.kind ≡ true → Rare_run ⊎ ((chain_of G s).storage k ≡ (chain_at G s.epoch).storage k) → Rare_run ⊎ ((chain_of G t).storage k ≡ was b) → s.epoch ≡ suc i → Goal
+        both own (inl r) _ e = inl r
+        both own (inr x) (inl r) e = inl r
+        both own (inr x) (inr c) e = inr (x ∙ ap was e ∙ ap (λ a. a.chain.storage k) (w.0) ∙ others (request_of G q) own (chain_of G t) ∙ c)
+        go : (y : Bool) → eqb s.epoch (suc i) ≡ y → cond y (all_far_by ok k a s.stored && (own_code q.kind && kept_on ok a b k p t)) (kept_on ok a b k p s) ≡ true →
+          (kept_on ok a b k p t ≡ true → Rare_run ⊎ ((chain_of G t).storage k ≡ was b)) → (kept_on ok a b k p s ≡ true → Goal) → Goal
+        go true e h f g = let u : _ = both_true _ _ h in let v : _ = both_true _ _ (u.1) in both (v.0) (far_by-all a z From None ok saw s.stored (u.0) (chain_at G s.epoch).storage) (f (v.1)) ((eqb-eq-true_iff _ _).0 e)
+        go false e h f g = g h
+
+    kept-is : (b : ℕ) → (p : List Step) → (s : SChain) → kept ok b k p s ≡ true → Went G p → Rare_run ⊎ ((chain_of G s).storage k ≡ was b)
+    kept-is b p s h w = kept_on-is p w b p s h w
+
+-- What a call leaves: the word as it was, or an example of an input of `From` whose hash is almost the word's number.
+abbrev pub Leaves : {Rest : Type 0} → Outside Rest → ℕ → (ℕ → ℕ → Type 0) → Chain Rest → Ending Rest → Type 0
+Leaves O k From c (gives_back n b d) = Rare_in O From None k ⊎ (d.storage k ≡ c.storage k)
+Leaves O k From c (reverts n b) = Unit
+
+-- The function that a call is to, and that it is to none of these.
+abbrev pub SELECTOR : Exp
+SELECTOR = duo 28 (num 224) (input (num 0))
+abbrev pub selector_of : Call → ℕ
+selector_of C = binary 28 224 (fetch 32 C.input 0)
+abbrev pub To_none : List ℕ → Call → Type 0
+To_none [] C = Unit
+To_none (n ∷ ns) C = (selector_of C ≡ n % W → ⊥) × To_none ns C
+abbrev pub to_none : List ℕ → Facts
+to_none [] = []
+to_none (n ∷ ns) = (duo 20 (num n) SELECTOR, 0) ∷ (duo 20 SELECTOR (num n), 0) ∷ (uno 21 (duo 3 (num n) SELECTOR), 0) ∷ (uno 21 (duo 3 SELECTOR (num n)), 0)
+  ∷ (uno 21 (duo 24 (num n) SELECTOR), 0) ∷ (uno 21 (duo 24 SELECTOR (num n)), 0) ∷ to_none ns
+
+selector-small : (C : Call) → ((i : ℕ) → C.input i < 256) → selector_of C < W
+unfolding binary
+selector-small C h = omega (fetch-small 32 C.input 0 h)
+
+-- A difference that isn't zero, in each way to write it.
+not-zero : (x : ℕ) → (x ≡ 0 → ⊥) → unary 21 x ≡ 0
+unfolding unary
+not-zero x h = ap lifter.World.bit ((eqb-eq-false_iff x 0).1 h)
+less-same : (a b : ℕ) → a < W → b < W → binary 3 a b ≡ 0 → a ≡ b
+unfolding binary
+less-same a b h k q = omega (h, k, q)
+xor-same : (a b : ℕ) → binary 24 a b ≡ 0 → a ≡ b
+unfolding binary
+xor-same a b q = sym (bit_xor-zero a) ∙ ap (bit_xor a) (sym q) ∙ bit_xor_cancel_left a b
+
+pub none-known : {Rest : Type 0} → (G : Scene Rest) → ((i : ℕ) → G.call.input i < 256) → (ns : List ℕ) → To_none ns G.call → Known G (to_none ns)
+unfolding binary
+none-known G b [] h = tt
+none-known G b (n ∷ ns) h = (equal, (turned, (not-zero _ (λ q. d (sym (less-same _ _ m k q))), (not-zero _ (λ q. d (less-same _ _ k m q)), (not-zero _ (λ q. d (sym (xor-same _ _ q))), (not-zero _ (λ q. d (xor-same _ _ q)), none-known G b ns (h.1)))))))
+  where
+    d : selector_of G.call ≡ n % W → ⊥
+    d = h.0
+    m : n % W < W
+    m = mod-lt n omega
+    k : selector_of G.call < W
+    k = selector-small G.call b
+    equal : eval G (duo 20 (num n) SELECTOR) ≡ 0
+    equal = ap lifter.World.bit ((eqb-eq-false_iff (n % W) (selector_of G.call)).1 (λ e. d (sym e)))
+    turned : eval G (duo 20 SELECTOR (num n)) ≡ 0
+    turned = ap lifter.World.bit ((eqb-eq-false_iff (selector_of G.call) (n % W)).1 d)
+
+-- Some calls: those to one function, those too short to name any, and those to none of these. Old compilers only look whether
+-- a call has any bytes. Then one with fewer than four may come to a function too, so there it's asked whether it has none.
+pub data Calls : Type 0 where
+  calls_to : ℕ → Calls
+  too_short : Calls
+  to_others : List ℕ → Calls
+  any_to : ℕ → Calls
+  no_bytes : Calls
+
+abbrev TOO_SHORT : Exp
+TOO_SHORT = duo 16 (atom 3) (num 4)
+
+abbrev pub Among : Calls → Call → Type 0
+Among (calls_to n) C = (ltb C.size 4 ≡ false) × (selector_of C ≡ n % W)
+Among too_short C = ltb C.size 4 ≡ true
+Among (to_others ns) C = To_none ns C
+Among (any_to n) C = (eqb C.size 0 ≡ false) × (selector_of C ≡ n % W)
+Among no_bytes C = C.size ≡ 0
+abbrev pub facts_of : Calls → Facts
+facts_of (calls_to n) = (TOO_SHORT, 0) ∷ (SELECTOR, n) ∷ []
+facts_of too_short = (TOO_SHORT, 1) ∷ []
+facts_of (to_others ns) = to_none ns
+facts_of (any_to n) = (uno 21 (atom 3), 0) ∷ (SELECTOR, n) ∷ []
+facts_of no_bytes = (atom 3, 0) ∷ []
+
+pub calls-known : {Rest : Type 0} → (G : Scene Rest) → ((i : ℕ) → G.call.input i < 256) → (s : Calls) → Among s G.call → Known G (facts_of s)
+unfolding binary unary
+calls-known G b (calls_to n) h = (ap lifter.World.bit (h.0), (h.1, tt))
+calls-known G b too_short h = (ap lifter.World.bit h, tt)
+calls-known G b (to_others ns) h = none-known G b ns h
+calls-known G b (any_to n) h = (ap lifter.World.bit (h.0), (h.1, tt))
+calls-known G b no_bytes h = (h, tt)
+
+-- The functions of a contract, each with whether a rule leaves it out.
+abbrev pub left_out : List (ℕ × Bool) → List ℕ
+left_out [] = []
+left_out ((n, true) ∷ fs) = n ∷ left_out fs
+left_out ((n, false) ∷ fs) = left_out fs
+abbrev pub names_of : List (ℕ × Bool) → List ℕ
+names_of [] = []
+names_of (f ∷ fs) = f.0 ∷ names_of fs
+
+-- What is so of every call that isn't left out, if it is of each kind of calls.
+abbrev pub Each : Type 0 → List (ℕ × Bool) → Call → Type 0
+Each P [] C = Unit
+Each P ((n, true) ∷ fs) C = Each P fs C
+Each P ((n, false) ∷ fs) C = (Among (calls_to n) C → P) × Each P fs C
+
+pub each-call : {P : Type 0} → (C : Call) → (fs : List (ℕ × Bool)) → (Among too_short C → P) → Each P fs C → (To_none (names_of fs) C → P) → To_none (left_out fs) C → P
+each-call {P = P} C fs few each rest out = by_case P (ltb C.size 4) few (λ q. go q fs each out rest)
+  where
+    go : ltb C.size 4 ≡ false → (fs : List (ℕ × Bool)) → Each P fs C → To_none (left_out fs) C → (To_none (names_of fs) C → P) → P
+    go q [] e o rest = rest tt
+    go q ((n, true) ∷ fs) e o rest = go q fs e (o.1) (λ h. rest (o.0, h))
+    go q ((n, false) ∷ fs) e o rest = by_case P (eqb (selector_of C) (n % W)) (λ r. (e.0) (q, (eqb-eq-true_iff _ _).0 r)) (λ r. go q fs (e.1) o (λ h. rest ((eqb-eq-false_iff _ _).0 r, h)))
+
+-- The same for a contract that only looks whether a call has any bytes.
+abbrev pub Any_each : Type 0 → List (ℕ × Bool) → Call → Type 0
+Any_each P [] C = Unit
+Any_each P ((n, true) ∷ fs) C = Any_each P fs C
+Any_each P ((n, false) ∷ fs) C = (Among (any_to n) C → P) × Any_each P fs C
+
+pub any-call : {P : Type 0} → (C : Call) → (fs : List (ℕ × Bool)) → (Among no_bytes C → P) → Any_each P fs C → (To_none (names_of fs) C → P) → To_none (left_out fs) C → P
+any-call {P = P} C fs none_at_all each rest out = by_case P (eqb C.size 0) (λ q. none_at_all ((eqb-eq-true_iff _ _).0 q)) (λ q. go q fs each out rest)
+  where
+    go : eqb C.size 0 ≡ false → (fs : List (ℕ × Bool)) → Any_each P fs C → To_none (left_out fs) C → (To_none (names_of fs) C → P) → P
+    go q [] e o rest = rest tt
+    go q ((n, true) ∷ fs) e o rest = go q fs e (o.1) (λ h. rest (o.0, h))
+    go q ((n, false) ∷ fs) e o rest = by_case P (eqb (selector_of C) (n % W)) (λ r. (e.0) (q, (eqb-eq-true_iff _ _).0 r)) (λ r. go q fs (e.1) o (λ h. rest ((eqb-eq-false_iff _ _).0 r, h)))
+
+mod _ {Rest : Type 0} (O : Outside Rest) (C : Call) (ord : Ordinary O C) (c : Chain Rest) (w : Words c) (code : Code) (T : Table) (lifted : Right code T) (closed : Closed code)
+    (ps : List Post) (n k : ℕ) (hs : List Data) (legs : legs_right ps T n (checks hs k) 0 ps ≡ true) (others : Kept_by k O) (xs : List (List Post × Facts)) (j : ℕ) where
+  -- The inputs that a call of this code hashes, of which the proof speaks: the listed data in the scenes of the legs of one of
+  -- these proofs, where the run comes.
+  abbrev From : ℕ → ℕ → Type 0
+  From = Hashed_any O C ord c w code T n hs xs
+  abbrev S0 : Calls → Scene Rest
+  S0 ns = scene_first O C ord c w code T lifted closed ps n (checks hs k) legs (facts_of ns)
+  abbrev S1 : (i : ℕ) → (q : Post) → nth i ps ≡ some q → (st : List ℕ) → (v : World Rest) → At O C ord c w q st v → Scene Rest
+  S1 i q e st v here = scene_at O C ord c w code T lifted closed ps n (checks hs k) legs i q e st v here
+
+  -- Each of these calls that ends keeps the word.
+  pub kept-rule : (ns : Calls) → (let t : Tree = first_leg ps T n (facts_of ns) in ordered 0 t && judge_all true ((checks hs k).ends 0) (arrives ps ((checks hs k).leaves 0)) [] t) ≡ true →
+    nth j xs ≡ some (ps, facts_of ns) → Among ns C → (m : ℕ) → (o : Ending Rest) → run (evm O C) code m (at 0 [] (begun O C c)) ≡ ended o → Leaves O k From c o
+  kept-rule ns right jx to =
+    every-run-reached O C ord c w code T lifted closed ps n (checks hs k) legs P (Leaves O k From c)
+      (λ i q e st v here r p j s zs y h fair g kn. on (kept-is (S1 i q e st v here) fair k others (λ d. listed d hs) From (later i q e st v here r) 1 s y.chain h g) p
+        (ap (λ (d : Chain Rest). d.storage k) (leg-chain O C ord c w q st v here (leg_from ps T n q) (leg-order O C ord c w code T lifted closed ps n (checks hs k) legs i q e))))
+      (λ i q e st v here r p s x h fair g. out (S1 i q e st v here) fair others (later i q e st v here r) 1 s x h g p
+        (ap (λ (d : Chain Rest). d.storage k) (leg-chain O C ord c w q st v here (leg_from ps T n q) (leg-order O C ord c w code T lifted closed ps n (checks hs k) legs i q e))))
+      (facts_of ns) right (calls-known (S0 ns) ord.inputs ns to)
+      (λ j s zs y h fair g kn. on (kept-is (S0 ns) fair k others (λ d. listed d hs) From first 0 s y.chain h g) (inr refl) refl)
+      (λ s x h fair g. out (S0 ns) fair others first 0 s x h g (inr refl) refl)
+    where
+      In : (G : Scene Rest) → Type 0
+      In G = (d : Data) → listed d hs ≡ true → From (width G d) (total G d 0)
+      mine : (size bytes : ℕ) → Hashed O C ord c w code ps T n (facts_of ns) hs size bytes → From size bytes
+      mine size bytes h = hashed_any-of O C ord c w code T n hs xs j ps (facts_of ns) jx size bytes h
+      first : In (S0 ns)
+      first d l = mine _ _ (d, (l, inl (refl, refl)))
+      later : (i : ℕ) → (q : Post) → (e : nth i ps ≡ some q) → (st : List ℕ) → (v : World Rest) → (here : At O C ord c w q st v) → Reached O C ord c w code q.label st v → In (S1 i q e st v here)
+      later i q e st v here r d l = mine _ _ (d, (l, inr (i, (q, (st, (v, (e, (r, (refl, refl)))))))))
+      Odd_here : Type 0
+      Odd_here = Rare_in O From None k
+      P : ℕ → List ℕ → World Rest → Type 0
+      P i st v = Odd_here ⊎ (v.chain.storage k ≡ c.storage k)
+      on : {a b : ℕ} → Odd_here ⊎ (a ≡ b) → {d : ℕ} → Odd_here ⊎ (d ≡ c.storage k) → b ≡ d → Odd_here ⊎ (a ≡ c.storage k)
+      on (inl r) _ e = inl r
+      on (inr x) (inl r) e = inl r
+      on (inr x) (inr y) e = inr (x ∙ e ∙ y)
+      out : (G : Scene Rest) → (fair : Fair G) → (others : Kept_by k G.outside) → In G → (b : ℕ) → (s : List Step) → (x : End) → kept_end (λ d. listed d hs) b k s x ≡ true → Went G s → {d : ℕ} →
+        Rare_in G.outside From None k ⊎ (d ≡ c.storage k) → (chain_at G b).storage k ≡ d → Leaves G.outside k From c (ending G x)
+      out G fair others saw b s (gave a y) h g {d} p e = join (kept-is G fair k others (λ d. listed d hs) From saw b s y h g) p
+        where
+          join : {a : ℕ} → Rare_in G.outside From None k ⊎ (a ≡ (chain_at G b).storage k) → Rare_in G.outside From None k ⊎ (d ≡ c.storage k) → Rare_in G.outside From None k ⊎ (a ≡ c.storage k)
+          join (inl r) _ = inl r
+          join (inr x) (inl r) = inl r
+          join (inr x) (inr y) = inr (x ∙ e ∙ y)
+      out G fair others saw b s (refused d) h g p e = tt

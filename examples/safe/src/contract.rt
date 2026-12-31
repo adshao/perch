@@ -1,0 +1,40 @@
+//! Keeps ether for each account.
+
+use crate::abi::{errors, events, reasons};
+use evm::{Address, Bytes, Env, Map, Outcome, Slot, U256};
+
+pub struct State {
+    pub balances: Map<Slot>,
+}
+
+pub fn create(env: &mut Env, state: &mut State) -> Outcome<Bytes> {
+    Ok(Bytes::new(0))
+}
+
+pub fn balance_of(env: &mut Env, state: &State, who: Address) -> Outcome<U256> {
+    Ok(state.balances.at(who.bits()).get())
+}
+
+pub fn deposit(env: &mut Env, state: &mut State) -> Outcome<()> {
+    let (who, amount) = (env.caller(), env.value());
+    let balance = state.balances.at_mut(who.bits());
+    balance.set(balance.get() + amount);
+    events::deposited(env, who, amount);
+    Ok(())
+}
+
+pub fn withdraw(env: &mut Env, state: &mut State, amount: U256) -> Outcome<()> {
+    let who = env.caller();
+    let balance = state.balances.at_mut(who.bits());
+    let has = balance.get();
+    if has < amount {
+        return Err(errors::too_much(has, amount));
+    }
+    // The books come first: whoever is paid may call again.
+    balance.set(has - amount);
+    if !env.call(state, who, amount, &Bytes::new(0)) {
+        return Err(reasons::not_paid());
+    }
+    events::withdrawn(env, who, amount);
+    Ok(())
+}

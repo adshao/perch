@@ -1,0 +1,638 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- Runs a lifted program on words that aren't known, along every way that it can take.
+--
+-- What comes out is a tree: at each test that isn't decided a fork, and at each end what the call
+-- gives back and what it has written. `Follow.antt` proves that a run with any words follows it.
+from Prim.Native.Nat use ℕ, log2, suc, zero, ◌*◌, ◌+◌, ◌-◌, ◌%◌, ◌^◌
+from lifter.Clean use clean
+from lifter.Fronts use fronted
+from lifter.Halves use fits, lower, shifted
+from lifter.Machine use len
+from lifter.Memory use DEEP, Writes, apart, chunk, cut, gather, none_yet, put_at, sliced, spill, whole
+from lifter.Paces use near_by
+from lifter.Places use FLOOR, Facts, Place, decided, exp_of, left, level, merged, narrow, numbered, peek, place_of, right, told, neat
+from lifter.Program use Block, Body, Operand, Table, branch, call, done, given, goto, guard, leave, lift, lit, return, start, stuck, var
+from lifter.Shapes use shape_of
+from lifter.Terms use Data, Exp, Source, answered, asked, atom, code_at, coded, duo, empty, got, hashed, held, input, kept, long, named, num, part, reply, same, sent, trio, uno, theirs, slice, recalled
+from lifter.World use W, binary, unary, FAR
+from native.Bool use eqb, leb, ltb
+from std.Bool use Bool, cond, false, true, ◌&&◌
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Option use Option, none, some
+
+pub record SLog : Type 0 where
+  pub topics : List Exp
+  pub bytes : Data
+
+-- `epoch` is after how many answers of other contracts the storage was `held`, and `stored` what was
+-- written since, the latest first.
+pub record SChain : Type 0 where
+  pub epoch : ℕ
+  pub stored : List (Exp × Exp)
+  pub passing : List (Exp × Exp)
+  pub logs : List SLog
+
+pub record SRequest : Type 0 where
+  pub kind : ℕ
+  pub gas : Exp
+  pub target : Exp
+  pub value : Exp
+  pub input : Data
+  pub salt : Exp
+
+pub record Sym : Type 0 where
+  pub mem : Writes
+  pub facts : Facts
+  pub chain : SChain
+  -- The last answer, and how many there were.
+  pub last : Option ℕ
+  pub count : ℕ
+  pub clock : ℕ
+
+-- What becomes of memory, with addresses that may be any words.
+pub data Deed : Type 0 where
+  still : Writes → Deed
+  -- So many of the lowest bytes of the second word are put at the first.
+  wrote : ℕ → Exp → Exp → Writes → Deed
+  -- To the first word, from there on in the source, so many bytes.
+  copied : Source → Exp → Exp → Exp → Writes → Deed
+  -- The same inside memory.
+  moved : Exp → Exp → Exp → Writes → Deed
+
+pub data Tree : Type 0 where
+  -- Nothing is said about this run.
+  lost : Tree
+  -- It uses up its gas.
+  fails : Tree
+  back : List Exp → Sym → Tree
+  -- If the word is zero, the first.
+  split : Exp → Tree → Tree → Tree
+  -- The answer with this number is to this call, made on this chain.
+  asking : ℕ → SRequest → SChain → Tree → Tree
+  -- The answer with this number has what these bytes of memory are, so many from there on. It gives them a name.
+  noting : ℕ → Writes → List Exp → ℕ → ℕ → Tree → Tree
+  -- The bytes of the answer with this number are what memory is after this. It gives all of it a name.
+  clouding : ℕ → Deed → Tree → Tree
+  -- The answer with this number is what the function with this name gives for these words.
+  working : ℕ → ℕ → List Exp → Tree → Tree
+  gives : Data → SChain → Tree
+  undone : Data → Tree
+  -- What a stretch of the run does that has a proof of its own. It is the one with the second number, and finds these
+  -- words on the stack and this state. It goes on at the place with the third number, with so many words above these.
+  -- The answer with the first number has the memory and the chain that it leaves, and the next ones have the words.
+  staging : ℕ → ℕ → List Exp → Sym → ℕ → ℕ → List Exp → Tree → Tree
+
+abbrev pub with_option : {A : Type 0} → Option A → (A → Tree) → Tree
+with_option none f = lost
+with_option (some x) f = f x
+
+abbrev pub at_place : Facts → Exp → (Place → Tree) → Tree
+at_place f e k = with_option (place_of f e) k
+
+abbrev pub on_some : {A B : Type 0} → Option A → (A → Option B) → Option B
+on_some none f = none
+on_some (some x) f = f x
+
+abbrev pub if_none : {A : Type 0} → Option A → A → A
+if_none none y = y
+if_none (some x) y = x
+
+abbrev pub known : Facts → Exp → Exp
+known [] e = e
+known (p ∷ fs) e = elim (same p.0 e) [ some _ ↦ num p.1 | none ↦ known fs e ]
+
+abbrev pub is_zero : Exp → Bool
+is_zero e = elim (numbered e) [ some p ↦ eqb p.0 0 | none ↦ false ]
+
+abbrev pub unmasked : Facts → ℕ → ℕ → Exp → Exp
+unmasked f k m y = cond (fits f k y) y (duo 22 (num m) y)
+
+-- All but the last k bits. Masks for fewer than 128 round an address, which `Places.antt` knows.
+abbrev pub raise : ℕ → Exp → Exp
+raise k y = cond (is_zero y) (num 0) (duo 27 (num k) y)
+
+abbrev pub high_masked : Facts → ℕ → Exp → Exp
+high_masked f m x = let k : ℕ = log2 (W - m) in cond (eqb (m + 2 ^ k) W && (ltb k 256 && leb 128 k)) (raise k (shifted f k x)) (duo 22 (num m) x)
+
+abbrev pub masked : Facts → ℕ → Exp → Exp
+masked f m x = let k : ℕ = log2 (m + 1) in cond (eqb (2 ^ k) (m + 1) && ltb k 256) (unmasked f k m (lower k x)) (high_masked f m x)
+
+abbrev pub one : Facts → ℕ → Exp → Exp
+one f o a = elim (numbered a) [ some p ↦ num (unary o (p.0 % W)) | none ↦ uno o a ]
+
+abbrev pub two_words : Facts → ℕ → Exp → Exp → Exp
+two_words f o a b = elim (numbered a) [
+    none ↦ elim (numbered b) [ some q ↦ cond (eqb o 17 && (ltb q.0 W && narrow f (log2 (q.0 + 1)) a)) (num 0) (duo o a b) | none ↦ duo o a b ]
+  | some p ↦ elim (numbered b) [
+      some q ↦ num (binary o (p.0 % W) (q.0 % W))
+    | none ↦ cond (eqb o 22) (masked f p.0 b) (cond (eqb o 28) (shifted f p.0 b) (cond (eqb o 1 && eqb p.0 0) b (duo o a b))) ] ]
+
+-- What is left if one of the words is zero.
+abbrev pub without : ℕ → Exp → Exp → Option Exp
+without o a b = cond (is_zero a) (cond (eqb o 1) (some b) (cond (eqb o 23) (some b) (cond (eqb o 17) (some (num 0)) none)))
+  (cond (is_zero b) (cond (eqb o 1) (some a) (cond (eqb o 23) (some a) (cond (eqb o 3) (some a) none))) none)
+
+-- Rounded down to a multiple of 32 by dividing and multiplying. Compilers also do that with a mask, which is the one form that
+-- `Places.antt` knows.
+abbrev pub rounded : ℕ → Exp → Exp → Option Exp
+rounded o a b = cond (eqb o 2)
+  (elim (same (duo o a b) (duo 2 (duo 4 (left a) (num 32)) (num 32))) [
+      some _ ↦ some (duo 22 (num FLOOR) (left a))
+    | none ↦ elim (same (duo o a b) (duo 2 (num 32) (duo 4 (left b) (num 32)))) [ some _ ↦ some (duo 22 (num FLOOR) (left b)) | none ↦ none ] ]) none
+
+abbrev pub tidy : ℕ → Exp → Exp → Option Exp
+tidy o a b = elim (rounded o a b) [ some x ↦ some x | none ↦ without o a b ]
+
+abbrev pub two : Facts → ℕ → Exp → Exp → Exp
+two f o a b = elim (decided f o a b) [ some v ↦ num v | none ↦ elim (tidy o a b) [ some x ↦ x | none ↦ elim (clean masked f o a b) [ some x ↦ x | none ↦ two_words f o a b ] ] ]
+
+abbrev pub equals : Exp → Exp → Facts → Facts
+equals a b f = elim (numbered a) [ some p ↦ (b, p.0) ∷ f | none ↦ elim (numbered b) [ some q ↦ (a, q.0) ∷ f | none ↦ (duo 20 a b, 1) ∷ f ] ]
+
+-- What follows from a word being zero, or not.
+abbrev pub learn : Bool → Exp → Facts → Facts
+learn false (uno o a) f = cond (eqb o 21) (learn true a f) ((uno o a, 0) ∷ f)
+learn true (uno o a) f = cond (eqb o 21) (learn false a f) f
+learn false (duo o a b) f = cond (eqb o 23) (learn false a (learn false b f)) ((duo o a b, 0) ∷ f)
+learn true (duo o a b) f = cond (eqb o 20) (equals a b f) (cond (leb 16 o && leb o 19) ((duo o a b, 1) ∷ f) ((uno 21 (duo o a b), 0) ∷ f))
+learn false e f = (e, 0) ∷ f
+learn true e f = (uno 21 e, 0) ∷ f
+
+abbrev pub fork_on : Facts → Exp → (Facts → Tree) → (Facts → Tree) → Tree
+fork_on f e z n = elim (numbered e) [ some p ↦ cond (eqb (p.0 % W) 0) (z f) (n f) | none ↦ split e (z (learn false e f)) (n (learn true e f)) ]
+
+abbrev pub inner : Exp → Exp
+inner (uno o a) = a
+inner e = e
+
+abbrev pub Forks : Type 0
+Forks = Exp → (Facts → Tree) → (Facts → Tree) → Tree
+
+abbrev pub fork_known : Facts → Forks
+fork_known f e z n = cond (is_zero (known f (uno 21 e))) (n f) (fork_on f (known f e) z n)
+
+-- Where a compiler asks how a and b compare, the answer is 1 + (a > b) - (a < b), which is zero if a < b.
+abbrev pub comparison : Exp → Exp → Exp
+comparison a b = duo 1 (num 1) (duo 3 (duo 17 a b) (duo 16 a b))
+
+abbrev pub fork_less : Facts → Forks
+fork_less f e z n = let a : Exp = left (left (right e)) in let b : Exp = right (left (right e)) in
+  elim (same e (comparison a b)) [ some _ ↦ fork_known f (duo 16 a b) n z | none ↦ fork_known f e z n ]
+
+abbrev pub fork_not : Forks → Forks
+fork_not k e z n = elim (same e (uno 21 (inner e))) [ some _ ↦ k (inner e) n z | none ↦ k e z n ]
+
+-- That a word is zero is asked in the same way as whether it is.
+abbrev pub fork_nil : Forks → Forks
+fork_nil k e z n = elim (same e (duo 20 (left e) (num 0))) [ some _ ↦ k (left e) n z
+  | none ↦ elim (same e (duo 20 (num 0) (right e))) [ some _ ↦ k (right e) n z | none ↦ k e z n ] ]
+
+-- Solidity's compiler asks up to four times in a row whether a word is zero.
+abbrev pub fork : Facts → Forks
+fork f = fork_not (fork_not (fork_not (fork_not (fork_nil (fork_less f)))))
+
+-- What is stored at this key.
+abbrev pub seek : Facts → List (Exp × Exp) → Exp → Exp → (Facts → Exp → Tree) → Tree
+seek f [] key base c = c f (known f base)
+seek f (p ∷ ws) key base c =
+  elim (same p.0 key) [ some _ ↦ c f p.1 | none ↦ fork f (two f 20 key p.0) (λ g. seek g ws key base c) (λ g. c g p.1) ]
+
+abbrev pub glue : Exp → ℕ → Exp → Exp
+glue acc n y = cond (is_zero acc) y (two [] 1 (two [] 2 acc (num (256 ^ n))) y)
+
+-- Bytes as one word, if it is known how many they are.
+abbrev pub joined : Exp → Data → Option Exp
+joined acc empty = some acc
+joined acc (part n y d) = joined (glue acc n y) d
+joined acc _ = none
+
+abbrev pub to_word : Option Data → Option Exp
+to_word none = none
+to_word (some d) = joined (num 0) d
+
+abbrev pub on_put : Option Exp → (Exp → Option Writes) → Option Writes
+on_put none f = none
+on_put (some x) f = f x
+
+-- Copies `n` bytes from `b` on to `a` behind S on, 32 at a time. `from k b` is k bytes as a word.
+abbrev pub pour : ℕ → ℕ → (ℕ → ℕ → Option Exp) → List Exp → ℕ → ℕ → Writes → Option Writes
+pour zero n from S a b m = none
+pour (suc fuel) n from S a b m =
+  cond (eqb n 0) (some m) (cond (leb n 32) (on_put (from n b) λ x. some (put_at n S a x m))
+    (on_put (from 32 b) λ x. pour fuel (n - 32) from S (a + 32) (b + 32) (put_at 32 S a x m)))
+
+abbrev pub from_memory : Facts → Writes → List Exp → ℕ → ℕ → Option Exp
+from_memory f m S n b = to_word (gather DEEP f n S b m)
+
+abbrev pub from_input : ℕ → ℕ → Option Exp
+from_input n b = some (cond (eqb n 32) (input (num b)) (cut (32 - n) n (input (num b))))
+
+abbrev pub from_reply : ℕ → ℕ → ℕ → Option Exp
+from_reply i n b = some (cond (eqb n 32) (reply i b) (cut (32 - n) n (reply i b)))
+
+abbrev pub constant : Place → Bool
+constant p = elim p.base [ [] ↦ true | ◌∷◌ x xs ↦ false ]
+
+-- Copies `en` bytes from `eb` on: as words if both are known, and else as they are. Here `b` and `n` are their places.
+abbrev pub bring : Source → (ℕ → ℕ → Option Exp) → Exp → Exp → Place → Place → Place → Writes → Option Writes
+bring r from eb en a b n m = cond (constant b && constant n) (pour DEEP n.off from a.base a.off b.off m) (some (spill r eb en a.base a.off m))
+
+abbrev pub on_spill : Exp → Place → Writes → Option (Source × Exp) → Option Writes
+on_spill en a m none = none
+on_spill en a m (some p) = some (spill p.0 p.1 en a.base a.off m)
+
+-- The same inside memory. If it isn't known how many bytes, one copy must have brought them.
+abbrev pub shift : Facts → Exp → Place → Place → Place → Writes → Option Writes
+shift f en a b n m = cond (constant n) (pour DEEP n.off (from_memory f m b.base) a.base a.off b.off m) (on_spill en a m (sliced f b.base b.off en m))
+
+-- What each instruction does here: one that gives a word, one that gives none, and one that ends the call.
+abbrev pub Gives : Type 0
+Gives = List Exp → Sym → (Sym → Exp → Tree) → Tree
+abbrev pub Acts : Type 0
+Acts = List Exp → Sym → (Sym → Tree) → Tree
+abbrev pub Ends : Type 0
+Ends = List Exp → Sym → Tree
+
+abbrev pub learnt : Sym → Facts → Sym
+learnt s f = record s { facts = f }
+
+-- Goes on with this memory. If it isn't known which bytes changed, all of it gets a new name.
+abbrev pub leaving : Sym → Deed → Option Writes → (Sym → Tree) → Tree
+leaving s d (some m) c = c (record s { mem = m })
+leaving s d none c = clouding s.count d (c (record s { mem = whole (answered s.count); count = suc s.count }))
+
+-- `n` bytes of memory from `a` on. If it isn't known what they are, they are taken from memory as a whole, but for the first
+-- words, which may be known all the same.
+abbrev pub chunk_at : Facts → Exp → Exp → Writes → Option Data
+chunk_at f a n m = on_some (place_of f a) λ p. on_some (place_of f n) λ q. chunk f p q m
+abbrev pub with_bytes : Sym → Exp → Exp → (Sym → Data → Tree) → Tree
+with_bytes s a n c = elim (chunk_at s.facts a n s.mem) [ some d ↦ c s d
+  | none ↦ clouding s.count (still s.mem) (c (record s { count = suc s.count }) (fronted s.facts s.mem s.count a n)) ]
+
+-- Memory with `n` bytes from `b` on in this source put at `a`, if that is a place.
+abbrev pub filled : Facts → Source → (ℕ → ℕ → Option Exp) → Exp → Exp → Exp → Writes → Option Writes
+filled f r from a b n m = on_some (place_of f a) λ p. some (if_none
+  (on_some (place_of f b) λ q. on_some (place_of f n) λ u. cond (ltb (q.off + u.off) W) (bring r from b n p q u m) none)
+  (spill r b n p.base p.off m))
+
+abbrev pub on_two : ℕ → Gives
+on_two o (a ∷ b ∷ []) s c = c s (known s.facts (two s.facts o a b))
+on_two o _ s c = lost
+
+-- Whether this says how two words compare, so that it is zero or one.
+abbrev pub chosen : Exp → Bool
+chosen x = elim (same x (duo 16 (left x) (right x))) [ some _ ↦ true | none ↦ elim (same x (duo 17 (left x) (right x))) [ some _ ↦ true | none ↦ false ] ]
+
+-- A product with that is a choice between nothing and the other word: Solidity's libraries do without a jump for it.
+abbrev pub choose : Sym → (Sym → Exp → Tree) → Exp → Exp → Tree
+choose s c x y = fork s.facts x (λ g. c (learnt s g) (num 0)) (λ g. c (learnt s g) y)
+abbrev pub multiply : Gives
+multiply (a ∷ b ∷ []) s c = cond (chosen a) (choose s c a b) (cond (chosen b) (choose s c b a) (on_two 2 (a ∷ b ∷ []) s c))
+multiply _ s c = lost
+
+abbrev pub on_one : ℕ → Gives
+on_one o (a ∷ []) s c = c s (known s.facts (one s.facts o a))
+on_one o _ s c = lost
+
+abbrev pub on_three : ℕ → Gives
+on_three o (a ∷ b ∷ m ∷ []) s c = c s (known s.facts (trio o a b m))
+on_three o _ s c = lost
+
+abbrev pub as_atom : ℕ → Gives
+as_atom i [] s c = c s (known s.facts (atom i))
+as_atom i _ s c = lost
+
+abbrev pub load_input : Gives
+load_input (a ∷ []) s c = c s (known s.facts (input a))
+load_input _ s c = lost
+
+-- 32 bytes at whose start there is a reply of fewer than that, with only zeros behind it: `ecrecover` answers so
+-- if there is no signer. The bits that aren't of the reply are shifted out.
+abbrev pub one_of : Option ℕ → Bool
+one_of q = elim q [ some v ↦ eqb v 1 | none ↦ false ]
+abbrev pub zeros : Option Exp → Bool
+zeros q = elim q [ some y ↦ is_zero y | none ↦ false ]
+abbrev pub rest_bits : Exp → Exp
+rest_bits l = duo 2 (num 8) (duo 3 (num 32) l)
+abbrev pub on_short : Exp → Option Exp → Option Exp
+on_short l q = elim q [ some y ↦ some (duo 27 (rest_bits l) (duo 28 (rest_bits l) y)) | none ↦ none ]
+
+abbrev pub short_word : Facts → List Exp → ℕ → Writes → Option Exp
+short_word f S a none_yet = none
+short_word f S a (whole r) = none
+short_word f S a (put_at k T b x m) = cond (apart f S a 32 T b k) (short_word f S a m) none
+short_word f S a (spill r c l T b m) =
+  cond (level f S T && (eqb a b && (one_of (told f (duo 17 (num 32) l)) && zeros (from_memory f m S 32 a)))) (on_short l (peek f r c 0)) none
+
+abbrev pub first_word : Option Exp → Option Exp → Option Exp
+first_word (some x) q = some x
+first_word none q = q
+
+-- A word that has been in memory since the leg of a run began, at a place that no number says.
+abbrev pub remembered : Option Data → Option Exp
+remembered (some (slice (answered zero) a (num n) empty)) = cond (eqb n 32) (some (recalled a)) none
+remembered _ = none
+
+abbrev pub word_at : Facts → List Exp → ℕ → Writes → Option Exp
+word_at f S a m = first_word (from_memory f m S 32 a) (first_word (short_word f S a m) (remembered (gather DEEP f 32 S a m)))
+
+-- How many bytes there are before the next word that was put on top of others.
+abbrev pub gap_at : Facts → List Exp → ℕ → Writes → ℕ
+gap_at f S a none_yet = 32
+gap_at f S a (whole r) = 32
+gap_at f S a (put_at k T b x m) = cond ((ltb a b && ltb b (a + 32)) && level f S T) (b - a) (gap_at f S a m)
+gap_at f S a (spill r c l T b m) = gap_at f S a m
+
+-- Where not all that a word is read from is known, because nobody cares for its first bytes, those get a name.
+abbrev pub noted : List Exp → ℕ → ℕ → Option Exp → Sym → (Sym → Exp → Tree) → Tree
+noted S a n (some x) s c = noting s.count s.mem S a n (c (record s { count = suc s.count }) (duo 23 (duo 27 (num (8 * (32 - n))) (got s.count)) x))
+noted S a n none s c = noting s.count s.mem S a 32 (c (record s { count = suc s.count }) (got s.count))
+
+abbrev pub on_load : Place → Option Exp → Sym → (Sym → Exp → Tree) → Tree
+on_load p (some x) s c = c s x
+on_load p none s c = let n : ℕ = gap_at s.facts p.base p.off s.mem in
+  cond (ltb 0 n && ltb n 32) (noted p.base p.off n (from_memory s.facts s.mem p.base (32 - n) (p.off + n)) s c) (noted p.base p.off 32 none s c)
+
+abbrev pub load : Gives
+load (a ∷ []) s c = elim (place_of s.facts a) [ none ↦ noted (a ∷ []) 0 32 none s c | some p ↦ on_load p (word_at s.facts p.base p.off s.mem) s c ]
+load _ s c = lost
+
+abbrev pub hash : Gives
+hash (a ∷ n ∷ []) s c = with_bytes s a n λ t d. c t (known t.facts (hashed d))
+hash _ s c = lost
+
+abbrev pub load_stored : Gives
+load_stored (a ∷ []) s c = seek s.facts s.chain.stored a (held s.chain.epoch a) λ f x. c (learnt s f) x
+load_stored _ s c = lost
+
+abbrev pub load_passing : Gives
+load_passing (a ∷ []) s c = seek s.facts s.chain.passing a (kept s.chain.epoch a) λ f x. c (learnt s f) x
+load_passing _ s c = lost
+
+abbrev pub reply_size : Gives
+reply_size [] s c = elim s.last [ none ↦ c s (num 0) | some i ↦ c s (known s.facts (long i)) ]
+reply_size _ s c = lost
+
+-- One that looks at the block or at another account.
+abbrev pub ask : ℕ → Gives
+ask o [] s c = c s (known s.facts (asked o (num 0) s.clock s.chain.epoch))
+ask o (a ∷ []) s c = c s (known s.facts (asked o a s.clock s.chain.epoch))
+ask o _ s c = lost
+
+-- GAS and MSIZE, which may be any word each time.
+abbrev pub unsure : ℕ → Gives
+unsure o [] s c = c (record s { clock = suc s.clock }) (known s.facts (asked o (num 0) s.clock s.chain.epoch))
+unsure o _ s c = lost
+
+abbrev pub blank_chain : ℕ → SChain
+blank_chain k = record { epoch = k; stored = []; passing = []; logs = [] }
+
+-- A call whose reply isn't put in memory at once. STATICCALL leaves the chain as it is.
+abbrev pub asks_other : Bool → SRequest → Sym → (Sym → Exp → Tree) → Tree
+asks_other static r s c = asking s.count r s.chain
+  (c (record s { chain = cond static s.chain (blank_chain (suc s.count)); last = some s.count; count = suc s.count; clock = suc s.clock }) (got s.count))
+
+-- The same with the first `n` bytes of the reply put in memory at `a`, or all if there are fewer.
+abbrev pub asks_into : Bool → SRequest → Exp → Exp → Sym → (Sym → Exp → Tree) → Tree
+asks_into static r a n s c = let i : ℕ = s.count in
+  let after : Facts → Sym = λ f. record { mem = s.mem; facts = f; chain = cond static s.chain (blank_chain (suc i)); last = some i; count = suc i; clock = suc s.clock } in
+  asking i r s.chain (fork s.facts (duo 17 n (long i))
+    (λ f. leaving (after f) (copied (answered i) a (num 0) n s.mem) (filled s.facts (answered i) (from_reply i) a (num 0) n s.mem) λ t. c t (got i))
+    (λ f. leaving (after f) (copied (answered i) a (num 0) (long i) s.mem) (on_some (place_of s.facts a) λ p. some (spill (answered i) (num 0) (long i) p.base p.off s.mem)) λ t. c t (got i)))
+
+-- A call with this place for its reply, of `ek` bytes.
+abbrev pub asks : Bool → SRequest → Exp → Exp → Sym → (Sym → Exp → Tree) → Tree
+asks static r eb ek s c = cond (is_zero ek) (asks_other static r s c) (asks_into static r eb ek s c)
+
+-- CALL and CALLCODE.
+abbrev pub calls : ℕ → Gives
+calls o (g ∷ to ∷ x ∷ a ∷ n ∷ b ∷ k ∷ []) s c = with_bytes s a n λ t d.
+  asks false (record { kind = o; gas = g; target = to; value = x; input = d; salt = num 0 }) b k t c
+calls o _ s c = lost
+
+-- A new contract. Its code gets no memory of this one, so nothing comes back into it.
+abbrev pub makes : Gives
+makes (x ∷ a ∷ n ∷ []) s c = with_bytes s a n λ t d.
+  asks_other false (record { kind = 240; gas = num 0; target = num 0; value = x; input = d; salt = num 0 }) t c
+makes _ s c = lost
+
+abbrev pub makes_salted : Gives
+makes_salted (x ∷ a ∷ n ∷ z ∷ []) s c = with_bytes s a n λ t d.
+  asks_other false (record { kind = 245; gas = num 0; target = num 0; value = x; input = d; salt = z }) t c
+makes_salted _ s c = lost
+
+abbrev pub looks : ℕ → Bool → Gives
+looks o static (g ∷ to ∷ a ∷ n ∷ b ∷ k ∷ []) s c = with_bytes s a n λ t d.
+  asks static (record { kind = o; gas = g; target = to; value = num 0; input = d; salt = num 0 }) b k t c
+looks o static _ s c = lost
+
+-- A word can be written only as far off as gas can pay for. So where a run goes on, it is known that a place is no further, and
+-- so where free memory begins when a loop comes round. That is said once of all places that are only a number apart.
+abbrev pub news_of : Facts → Option Place → Bool
+news_of f none = true
+news_of f (some p) = elim p.base [ [] ↦ false | ◌∷◌ x xs ↦ cond (near_by f f p (FAR + 2 ^ 32)) false true ]
+abbrev pub in_reach : Sym → Exp → (Sym → Tree) → Tree
+in_reach s a c = cond (is_zero (two s.facts 17 a (num (FAR - 1)))) (c s)
+  (fork s.facts (two s.facts 17 a (num (FAR - 1))) (λ f. c (cond (news_of s.facts (place_of s.facts a)) (learnt s f) s)) (λ f. undone empty))
+
+abbrev pub save : Acts
+save (a ∷ x ∷ []) s c = in_reach s a λ t. leaving t (wrote 32 a x t.mem) (on_some (place_of t.facts a) λ p. some (put_at 32 p.base p.off x t.mem)) c
+save _ s c = lost
+
+abbrev pub save_byte : Acts
+save_byte (a ∷ x ∷ []) s c = leaving s (wrote 1 a x s.mem) (on_some (place_of s.facts a) λ p. some (put_at 1 p.base p.off x s.mem)) c
+save_byte _ s c = lost
+
+abbrev pub save_stored : Acts
+save_stored (a ∷ x ∷ []) s c = c (record s { chain = record s.chain { stored = (a, x) ∷ s.chain.stored } })
+save_stored _ s c = lost
+
+abbrev pub save_passing : Acts
+save_passing (a ∷ x ∷ []) s c = c (record s { chain = record s.chain { passing = (a, x) ∷ s.chain.passing } })
+save_passing _ s c = lost
+
+abbrev pub logging : ℕ → Acts
+logging k (a ∷ n ∷ ts) s c = cond (eqb (len ts) k) (with_bytes s a n λ t d.
+  c (record t { chain = record t.chain { logs = record { topics = ts; bytes = d } ∷ t.chain.logs } })) lost
+logging k _ s c = lost
+
+-- If it isn't known what is copied, memory as it is gets a name, and the bytes are taken from there. So what lies elsewhere is
+-- still known.
+abbrev pub moving : Sym → Exp → Exp → Exp → (Sym → Tree) → Tree
+moving s a b n c = elim (on_some (place_of s.facts a) λ p. on_some (place_of s.facts b) λ q. on_some (place_of s.facts n) λ r. shift s.facts n p q r s.mem)
+  [ some m ↦ c (record s { mem = m })
+  | none ↦ clouding s.count (still s.mem) (leaving (record s { count = suc s.count }) (copied (answered s.count) a b n s.mem)
+      (filled s.facts (answered s.count) (from_reply s.count) a b n s.mem) c) ]
+
+-- The size of a list, as compilers write it when they say where the list ends.
+abbrev pub sized : Exp → Exp
+sized e = elim (numbered (right e)) [ none ↦ e | some k ↦ elim (same e (duo 2 (left e) (num k.0))) [ none ↦ e | some _ ↦ duo 2 (num k.0) (left e) ] ]
+
+abbrev pub copy_input : Acts
+copy_input (a ∷ b ∷ n ∷ []) s c = fork s.facts (two s.facts 17 (sized n) (num (FAR - 1)))
+  (λ f. leaving (learnt s f) (copied sent a b n s.mem) (filled s.facts sent from_input a b n s.mem) c) (λ f. undone empty)
+copy_input _ s c = lost
+
+abbrev pub move : Acts
+move (a ∷ b ∷ n ∷ []) s c = fork s.facts (two s.facts 17 (sized n) (num (FAR - 1))) (λ f. moving (learnt s f) a b n c) (λ f. undone empty)
+move _ s c = lost
+
+-- No more than one word of its own code, if it is known how much, is that word. Rattle keeps what a constructor
+-- was given behind the code.
+abbrev pub code_word : ℕ → Exp → Exp
+code_word n b = cond (eqb n 32) (code_at b) (cut (32 - n) n (code_at b))
+abbrev pub from_own : Exp → Exp → Place → Writes → Writes
+from_own b n p m = elim (numbered n) [
+    some k ↦ cond (ltb 0 k.0 && leb k.0 32) (put_at k.0 p.base p.off (code_word k.0 b) m) (spill coded b n p.base p.off m)
+  | none ↦ spill coded b n p.base p.off m ]
+
+abbrev pub copy_code : Acts
+copy_code (a ∷ b ∷ n ∷ []) s c = leaving s (copied coded a b n s.mem) (on_some (place_of s.facts a) λ p. some (from_own b n p s.mem)) c
+copy_code _ s c = lost
+
+abbrev pub copy_theirs : Acts
+copy_theirs (who ∷ a ∷ b ∷ n ∷ []) s c = let r : Source = theirs who s.clock s.chain.epoch in
+  leaving s (copied r a b n s.mem) (on_some (place_of s.facts a) λ p. some (spill r b n p.base p.off s.mem)) c
+copy_theirs _ s c = lost
+
+-- The sum of two words, if it can't wrap round.
+abbrev pub sum_of : Facts → Exp → Exp → Option Exp
+sum_of f b n = cond (is_zero b) (some (neat f n)) (on_some (place_of f b) λ q. on_some (place_of f n) λ r. on_some (merged (some q) (some r)) λ e. some (exp_of e))
+
+abbrev pub copy_reply : Acts
+copy_reply (a ∷ b ∷ n ∷ []) s c = elim s.last [ none ↦ lost | some i ↦ with_option (sum_of s.facts b n) λ e.
+  fork s.facts (two s.facts 17 e (known s.facts (long i)))
+    (λ f. leaving (learnt s f) (copied (answered i) a b n s.mem) (filled s.facts (answered i) (from_reply i) a b n s.mem) c) (λ f. undone empty) ]
+copy_reply _ s c = lost
+
+abbrev pub finishes : (Data → Sym → Tree) → Ends
+finishes f (a ∷ n ∷ []) s = with_bytes s a n λ t d. f d t
+finishes f _ s = lost
+
+abbrev pub stops : Ends
+stops _ s = gives empty s.chain
+
+abbrev pub pick : {H : Type 0} → H → ℕ → List (ℕ × H) → H
+pick h o [] = h
+pick h o (p ∷ ps) = cond (eqb o p.0) p.1 (pick h o ps)
+
+abbrev pub each : {H : Type 0} → (ℕ → H) → List ℕ → List (ℕ × H) → List (ℕ × H)
+each f [] ps = ps
+each f (o ∷ os) ps = (o, f o) ∷ each f os ps
+
+abbrev pub pairs : List ℕ
+pairs = 1 ∷ 3 ∷ 4 ∷ 5 ∷ 6 ∷ 7 ∷ 10 ∷ 11 ∷ 16 ∷ 17 ∷ 18 ∷ 19 ∷ 20 ∷ 22 ∷ 23 ∷ 24 ∷ 26 ∷ 27 ∷ 28 ∷ 29 ∷ []
+
+abbrev pub views : List ℕ
+views = 49 ∷ 50 ∷ 58 ∷ 59 ∷ 63 ∷ 64 ∷ 65 ∷ 66 ∷ 67 ∷ 68 ∷ 69 ∷ 70 ∷ 71 ∷ 72 ∷ 73 ∷ 74 ∷ []
+
+-- INVALID undoes everything and says nothing.
+abbrev pub breaks : Ends
+breaks _ s = undone empty
+
+-- What the contract has goes to another account, and then this ends.
+abbrev pub destroys : Ends
+destroys (a ∷ []) s = asking s.count (record { kind = 255; gas = num 0; target = a; value = num 0; input = empty; salt = num 0 }) s.chain (gives empty (blank_chain (suc s.count)))
+destroys _ s = lost
+
+abbrev pub giving : List (ℕ × Gives)
+giving = (81, load) ∷ (32, hash) ∷ (84, load_stored) ∷ (92, load_passing) ∷ (53, load_input) ∷ (51, as_atom 0) ∷ (52, as_atom 1) ∷
+  (48, as_atom 2) ∷ (54, as_atom 3) ∷ (56, as_atom 4) ∷ (21, on_one 21) ∷ (25, on_one 25) ∷ (30, on_one 30) ∷ (2, multiply) ∷ (8, on_three 8) ∷ (9, on_three 9) ∷
+  (61, reply_size) ∷ (90, unsure 90) ∷ (89, unsure 89) ∷ (241, calls 241) ∷ (242, calls 242) ∷ (240, makes) ∷ (245, makes_salted) ∷ (244, looks 244 false) ∷ (250, looks 250 true) ∷ each on_two pairs (each ask views [])
+
+abbrev pub acting : List (ℕ × Acts)
+acting = (82, save) ∷ (85, save_stored) ∷ (93, save_passing) ∷ (94, move) ∷ (62, copy_reply) ∷ (55, copy_input) ∷ (83, save_byte) ∷
+  (160, logging 0) ∷ (161, logging 1) ∷ (162, logging 2) ∷ (163, logging 3) ∷ (164, logging 4) ∷ (57, copy_code) ∷ (60, copy_theirs) ∷ []
+
+abbrev pub ending : List (ℕ × Ends)
+ending = (243, finishes (λ d s. gives d s.chain)) ∷ (253, finishes (λ d s. undone d)) ∷ (0, stops) ∷ (254, breaks) ∷ (255, destroys) ∷ []
+
+abbrev pub Env : Type 0
+Env = ℕ → Exp
+
+abbrev pub term : Env → Operand → Option Exp
+term e (var i) = some (e i)
+term e (lit n) = cond (ltb n W) (some (num n)) none
+
+abbrev pub on_terms : Option Exp → Option (List Exp) → Option (List Exp)
+on_terms (some x) (some xs) = some (x ∷ xs)
+on_terms _ _ = none
+
+abbrev pub terms : Env → List Operand → Option (List Exp)
+terms e [] = some []
+terms e (x ∷ xs) = on_terms (term e x) (terms e xs)
+
+abbrev pub word_of : List Exp → Env
+word_of [] i = num 0
+word_of (x ∷ xs) zero = x
+word_of (x ∷ xs) (suc i) = word_of xs i
+
+abbrev pub newly : Env → ℕ → Exp → Env
+newly e n x i = cond (eqb i n) x (e i)
+
+-- The words of the answers from there on.
+abbrev pub news : ℕ → ℕ → List Exp → List Exp
+news i zero xs = xs
+news i (suc g) xs = got i ∷ news (suc i) g xs
+
+-- After a stretch, whose answers start there.
+abbrev pub resumed : ℕ → ℕ → Sym → Facts → Sym
+resumed i g s f = record { mem = whole (answered i); facts = f; chain = blank_chain (suc i); last = s.last; count = suc i + g; clock = s.clock }
+
+-- What is done when a function returns, and when it can't.
+abbrev pub then_on : Tree → (List Exp → Sym → Tree) → Tree
+then_on (back xs s) k = k xs s
+then_on (split e a b) k = split e (then_on a k) (then_on b k)
+then_on (asking i r c t) k = asking i r c (then_on t k)
+then_on (noting i m S a n t) k = noting i m S a n (then_on t k)
+then_on (working i n xs t) k = working i n xs (then_on t k)
+then_on (clouding i d t) k = clouding i d (then_on t k)
+then_on (staging i n xs s l g zs t) k = staging i n xs s l g zs (then_on t k)
+then_on t k = t
+
+abbrev pub Blocks : Type 0
+Blocks = ℕ → List Exp → Sym → Tree
+
+mod _ (E : Blocks) where
+  abbrev pub follow : Body → Env → ℕ → Sym → Tree
+  follow (given o xs b) e n s = with_option (terms e xs) λ ys. pick (λ _ _ _. lost) o giving ys s (λ t x. follow b (newly e n x) (suc n) t)
+  follow (done o xs b) e n s = with_option (terms e xs) λ ys. pick (λ _ _ _. lost) o acting ys s (λ t. follow b e n t)
+  follow (Body.final o xs) e n s = with_option (terms e xs) λ ys. pick (λ _ _. lost) o ending ys s
+  follow (goto l xs) e n s = with_option (terms e xs) λ ys. E l ys s
+  follow (branch x l xs b) e n s = with_option (term e x) λ y. with_option (terms e xs) λ ys.
+    fork s.facts y (λ f. follow b e n (learnt s f)) (λ f. E l ys (learnt s f))
+  follow (call f xs k ys) e n s = with_option (terms e xs) λ us. with_option (terms e ys) λ vs. then_on (E f us s) (λ rs t. E k (rs ++ vs) t)
+  follow (return xs) e n s = with_option (terms e xs) λ ys. back ys s
+  follow (leave l xs) e n s = with_option (terms e xs) λ ys. then_on (E l ys s) (λ _ _. lost)
+  follow (guard x l xs b) e n s = with_option (term e x) λ y. with_option (terms e xs) λ ys.
+    fork s.facts y (λ f. follow b e n (learnt s f)) (λ f. then_on (E l ys (learnt s f)) (λ _ _. lost))
+  follow stuck e n s = lost
+
+-- The program of a block.
+abbrev pub program : Table → ℕ → Block → Body
+program T l b = lift shape_of T b.room b.code l b.words (start b)
+
+-- Functions that aren't followed, as a proof of their own says what they give: where each starts, and its number for `named`.
+abbrev pub Cuts : Type 0
+Cuts = List (ℕ × ℕ)
+
+abbrev pub cut_at : Cuts → ℕ → Option ℕ
+cut_at [] l = none
+cut_at (p ∷ ps) l = cond (eqb l p.0) (some p.1) (cut_at ps l)
+
+abbrev pub give_name : ℕ → List Exp → Sym → Tree
+give_name k (x ∷ []) s = back (known s.facts (named k x) ∷ []) s
+give_name k _ s = lost
+
+mod _ (cuts : Cuts) (T : Table) where
+  abbrev pub enter : ℕ → Option Block → Blocks → List Exp → Sym → Tree
+  enter l none E xs s = lost
+  enter l (some b) E xs s = cond (eqb (len xs) b.words) (follow E (program T l b) (word_of xs) b.words s) lost
+
+  -- Runs the block at `l` with these words.
+  abbrev pub explore : ℕ → Blocks
+  explore zero l xs s = lost
+  explore (suc fuel) l xs s = elim (cut_at cuts l) [ some k ↦ give_name k xs s | none ↦ enter l (T l) (explore fuel) xs s ]
+
+abbrev pub fresh : Facts → Sym
+fresh f = record { mem = none_yet; facts = f; chain = blank_chain 0; last = none; count = 0; clock = 0 }

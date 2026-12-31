@@ -1,0 +1,357 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- Words as plain numbers, where a contract made sure that nothing overflows, and sums that come out even.
+from Prim.Native.Nat use ℕ, bit_or, suc, zero, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌%◌, ◌^◌, ◌<◌, ◌≤◌
+from lifter.Cases use Step, Went, call, test, staged, worked
+from lifter.Facts use binary-or, learn-is
+from lifter.Halves use fits, fits-is
+from lifter.Places use Facts, Known, both_true, by_case, denied, denied-is, either_true, less-not, more-not, none-not, numbered, some-is
+from lifter.Rule use seen, seen-is
+from lifter.Terms use Exp, Fair, Scene, asked, atom, code_at, recalled, duo, eval, eval-small, got, hashed, held, input, kept, long, named, num, reply, same, trio, uno
+from lifter.Walk use learn
+from lifter.World use W, binary, bit, unary
+from native.Bits use bit_or_comm
+from native.Bool use eqb, eqb-eq-false_iff, eqb-eq-true_iff, leb, leb-eq-true_iff, ltb, ltb-eq-true_iff
+from native.Nat use mod-add-div, mod-eq_of_lt, mod-lt, mul-le-mul
+from std.Bool use Bool, cond, false, true, ◌&&◌
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+abbrev pub or : Bool → Bool → Bool
+or a b = cond a true b
+
+pub or-is : {P : Type 0} → (a b : Bool) → (a ≡ true → P) → (b ≡ true → P) → or a b ≡ true → P
+or-is {P = P} a b f g h = go (either_true a b h)
+  where
+    go : (a ≡ true) ⊎ (b ≡ true) → P
+    go (inl q) = f q
+    go (inr q) = g q
+
+abbrev pub is : Exp → Exp → Bool
+is a b = elim (same a b) [ some _ ↦ true | none ↦ false ]
+
+pub is-is : (a b : Exp) → is a b ≡ true → a ≡ b
+is-is a b h = go (same a b) h
+  where
+    go : (o : Option (a ≡ b)) → elim o [ some _ ↦ true | none ↦ false ] ≡ true → a ≡ b
+    go none h = absurd (grind_qf h)
+    go (some p) h = p
+
+-- What the answers on the way tell.
+abbrev pub told : Facts → List Step → Facts
+told f [] = f
+told f (worked i k xs ∷ p) = told f p
+told f (staged i k xs t l g zs ∷ p) = told f p
+told f (test e b ∷ p) = learn b e (told f p)
+told f (call i q c ∷ p) = told f p
+
+-- Whether the facts say that this is 1.
+abbrev pub affirmed : Facts → Exp → Bool
+affirmed [] e = false
+affirmed (p ∷ f) e = or (eqb p.1 1 && is p.0 e) (affirmed f e)
+
+-- Whether these can be added, subtracted or multiplied as numbers.
+abbrev pub adds : Facts → Exp → Exp → Bool
+adds f a b = or (fits f 255 a && fits f 255 b) (or (denied f (duo 16 (duo 1 a b) a)) (or (denied f (duo 16 (duo 1 a b) b)) (or (denied f (duo 17 a (duo 1 a b))) (or (denied f (duo 17 b (duo 1 a b)))
+  (or (or (affirmed f (duo 17 (duo 1 a b) a)) (affirmed f (duo 17 (duo 1 a b) b))) (or (or (affirmed f (duo 16 a (duo 1 a b))) (affirmed f (duo 16 b (duo 1 a b))))
+    (or (denied f (duo 17 a (uno 25 b))) (denied f (duo 17 b (uno 25 a))))))))))
+
+-- Whether b is a part of the sum a that didn't go over, or both begin with numbers and that of b is less.
+abbrev pub lessens : Facts → Exp → Exp → Bool
+lessens f (duo o x y) b = or (eqb o 1 && (or (is x b) (is y b) && adds f x y)) (elim (numbered x) [ none ↦ false | some n ↦ elim (numbered b) [ none ↦ false
+  | some m ↦ eqb o 1 && ((ltb n.0 W && leb m.0 n.0) && adds f x y) ] ])
+lessens f _ b = false
+
+-- The same for a difference: b was compared with a, or the difference with a, which it is above if it went below zero.
+abbrev pub takes : Facts → Exp → Exp → Bool
+takes f a b = or (or (denied f (duo 17 (duo 3 a b) a)) (denied f (duo 16 a (duo 3 a b)))) (or (denied f (duo 16 a b)) (or (denied f (duo 17 b a)) (or (affirmed f (duo 17 a b))
+  (or ((fits f 128 a && fits f 128 b) && fits f 128 (duo 3 a b)) (lessens f a b)))))
+
+-- Whether it was asked if the product x comes back as c when it is divided by z, or z is zero, if that wasn't clear.
+abbrev pub returns : List Step → Exp → Exp → Exp → Bool
+returns p x z c = or (or (seen (duo 20 (duo 4 x z) c) true p) (seen (duo 20 c (duo 4 x z)) true p)) (or (or (seen (duo 23 (uno 21 z) (duo 20 (duo 4 x z) c)) true p) (seen (duo 23 (duo 20 (duo 4 x z) c) (uno 21 z)) true p))
+  (or (seen (duo 23 (uno 21 z) (duo 20 c (duo 4 x z))) true p) (seen (duo 23 (duo 20 c (duo 4 x z)) (uno 21 z)) true p)))
+
+abbrev pub times : Facts → List Step → Exp → Exp → Bool
+times f p a b = or (fits f 128 a && fits f 128 b) (or (returns p (duo 2 a b) a b) (returns p (duo 2 a b) b a))
+
+-- A word as a sum of some terms less a sum of others.
+abbrev pub spread : Facts → Exp → List Exp × List Exp
+spread f (duo o a b) = cond (eqb o 1 && adds f a b) ((spread f a).0 ++ (spread f b).0, (spread f a).1 ++ (spread f b).1)
+  (cond (eqb o 3 && takes f a b) ((spread f a).0 ++ (spread f b).1, (spread f a).1 ++ (spread f b).0) (duo o a b ∷ [], []))
+spread f (num n) = cond (eqb n 0) ([], []) (num n ∷ [], [])
+spread f e = (e ∷ [], [])
+
+-- A list without the first of its terms that is this one.
+abbrev pub without : Exp → List Exp → Option (List Exp)
+without x [] = none
+without x (y ∷ ys) = cond (is x y) (some ys) (elim (without x ys) [ some r ↦ some (y ∷ r) | none ↦ none ])
+
+-- Whether all terms of the first list are also in the second one, and whether that has no others.
+abbrev pub covers : List Exp → List Exp → Bool
+covers [] ys = true
+covers (x ∷ xs) ys = elim (without x ys) [ some r ↦ covers xs r | none ↦ false ]
+abbrev pub even : List Exp → List Exp → Bool
+even [] [] = true
+even [] (y ∷ ys) = false
+even (x ∷ xs) ys = elim (without x ys) [ some r ↦ even xs r | none ↦ false ]
+
+-- The same for lists of words: what is added in them, and what is taken away.
+abbrev pub more_of : Facts → List Exp → List Exp
+more_of f [] = []
+more_of f (x ∷ xs) = (spread f x).0 ++ more_of f xs
+abbrev pub less_of : Facts → List Exp → List Exp
+less_of f [] = []
+less_of f (x ∷ xs) = (spread f x).1 ++ less_of f xs
+
+-- Whether the first words add up to as much as the second ones, or to no more.
+abbrev pub balanced : Facts → List Exp → List Exp → Bool
+balanced f xs ys = even (more_of f xs ++ less_of f ys) (more_of f ys ++ less_of f xs)
+abbrev pub within : Facts → List Exp → List Exp → Bool
+within f xs ys = covers (more_of f xs ++ less_of f ys) (more_of f ys ++ less_of f xs)
+
+add-carry : (a b : ℕ) → a < W → b < W → a ≤ (a + b) % W → (a + b) % W ≡ a + b
+add-carry a b ha hb l = omega (l, ha, hb)
+
+product-lemma : (a b : ℕ) → (binary 23 (unary 21 b) (binary 20 (binary 4 (binary 2 a b) b) a) ≡ 0 → ⊥) → binary 2 a b ≡ a * b
+unfolding binary unary
+product-lemma a zero h = omega
+product-lemma a (suc b) h = by_case _ (eqb (a * suc b % W / suc b) a)
+  (λ q. let n : ℕ = suc b in let e : a * n % W / n ≡ a = (eqb-eq-true_iff _ _).0 q in
+    let m : a * n % W % n + n * (a * n % W / n) ≡ a * n % W = mod-add-div (a * n % W) n in
+    let u : n * (a * n % W / n) ≡ n * a = ap (λ t. n * t) e in
+    let c : n * a ≡ a * n = grind in
+    let l : a * n % W < W = mod-lt _ omega in
+    mod-eq_of_lt {n = a * n} {m = W} (omega (m, u, c, l)))
+  (λ q. absurd (h (λ i. bit_or (bit ((eqb-eq-false_iff (suc b) 0).1 (λ e. absurd (omega e)) i)) (bit (q i)))))
+
+or-swap : (a b : ℕ) → binary 23 a b ≡ binary 23 b a
+unfolding binary
+or-swap a b = bit_or_comm a b
+
+equal-swap : (a b : ℕ) → binary 20 a b ≡ binary 20 b a
+unfolding binary
+equal-swap a b = by_case _ (eqb a b)
+  (λ q. let e : a ≡ b = (eqb-eq-true_iff a b).0 q in ap bit (q ∙ sym ((eqb-eq-true_iff b a).1 (sym e))))
+  (λ q. ap bit (q ∙ sym ((eqb-eq-false_iff b a).1 (λ e. (eqb-eq-false_iff a b).0 q (sym e)))))
+
+-- A difference that went below zero is more than what was taken from.
+wrapped : (a b : ℕ) → a < W → b < W → binary 3 a b ≤ a → b ≤ a
+unfolding binary
+wrapped a b h k l = omega (h, k, l)
+
+turned : (a b : ℕ) → binary 2 b a ≡ binary 2 a b
+unfolding binary
+turned a b = ap (λ t. t % W) {x = b * a} {y = a * b} grind
+
+small-product : (a b : ℕ) → a < 2 ^ 128 → b < 2 ^ 128 → binary 2 a b ≡ a * b
+unfolding binary
+small-product a b l h = let m : a * b ≤ (2 ^ 128 - 1) * (2 ^ 128 - 1) = mul-le-mul {n₂ = 2 ^ 128 - 1} {m₂ = 2 ^ 128 - 1} (omega l) (omega h) in mod-eq_of_lt {n = a * b} {m = W} (omega m)
+
+-- What these words add up to.
+abbrev pub total_of : {Rest : Type 0} → Scene Rest → List Exp → ℕ
+total_of G [] = 0
+total_of G (x ∷ xs) = eval G x + total_of G xs
+
+mod _ {Rest : Type 0} (G : Scene Rest) (fair : Fair G) where
+  abbrev va : Exp → ℕ
+  va = eval G
+
+  pub told-is : (f : Facts) → Known G f → (p : List Step) → Went G p → Known G (told f p)
+  told-is f kn [] w = kn
+  told-is f kn (worked i k xs ∷ p) w = told-is f kn p (w.1)
+  told-is f kn (staged i k xs t l g zs ∷ p) w = told-is f kn p (w.1)
+  told-is f kn (test e true ∷ p) w = learn-is G fair true e (told f p) (told-is f kn p (w.1)) (w.0)
+  told-is f kn (test e false ∷ p) w = learn-is G fair false e (told f p) (told-is f kn p (w.1)) (w.0)
+  told-is f kn (call i q c ∷ p) w = told-is f kn p (w.1)
+
+  pub affirmed-is : (f : Facts) → Known G f → (e : Exp) → affirmed f e ≡ true → va e ≡ 1
+  affirmed-is [] kn e h = absurd (grind_qf h)
+  affirmed-is (p ∷ f) kn e h = or-is (eqb p.1 1 && is p.0 e) (affirmed f e)
+    (λ q. let u : _ = both_true _ _ q in sym (ap va (is-is p.0 e (u.1))) ∙ kn.0 ∙ ap (λ t. t % W) ((eqb-eq-true_iff p.1 1).0 (u.0))) (affirmed-is f (kn.1) e) h
+
+  pub returns-is : (p : List Step) → Went G p → (x z c : Exp) → returns p x z c ≡ true → binary 23 (unary 21 (va z)) (binary 20 (binary 4 (va x) (va z)) (va c)) ≡ 0 → ⊥
+  returns-is p w x z c h =
+    let d : ℕ = binary 4 (va x) (va z) in let u : ℕ = unary 21 (va z) in
+    or-is _ _ (or-is _ _ (λ q y. seen-is G (duo 20 (duo 4 x z) c) true p q w ((binary-or u (binary 20 d (va c)) y).1))
+        (λ q y. seen-is G (duo 20 c (duo 4 x z)) true p q w (equal-swap (va c) d ∙ (binary-or u (binary 20 d (va c)) y).1)))
+      (or-is _ _ (or-is _ _ (λ q. seen-is G (duo 23 (uno 21 z) (duo 20 (duo 4 x z) c)) true p q w)
+        (λ q y. seen-is G (duo 23 (duo 20 (duo 4 x z) c) (uno 21 z)) true p q w (or-swap (binary 20 d (va c)) u ∙ y)))
+      (or-is _ _ (λ q y. seen-is G (duo 23 (uno 21 z) (duo 20 c (duo 4 x z))) true p q w (ap (λ t. binary 23 u t) (equal-swap (va c) d) ∙ y))
+        (λ q y. seen-is G (duo 23 (duo 20 c (duo 4 x z)) (uno 21 z)) true p q w (or-swap (binary 20 (va c) d) u ∙ ap (λ t. binary 23 u t) (equal-swap (va c) d) ∙ y)))) h
+
+  mod _ (f : Facts) (kn : Known G f) where
+    small : (e : Exp) → va e < W
+    small e = eval-small G fair e
+
+    greater : (x y : ℕ) → binary 17 x y ≡ 1 → y ≤ x
+    unfolding binary
+    greater x y h = by_case _ (ltb y x) (λ q. omega ((ltb-eq-true_iff y x).0 q)) (λ q. absurd (zero-one (sym (ap bit q) ∙ h)))
+      where
+        zero-one : bit false ≡ 1 → ⊥
+        zero-one h = grind_qf h
+
+    pub adds-is : (a b : Exp) → adds f a b ≡ true → va (duo 1 a b) ≡ va a + va b
+    unfolding binary unary
+    adds-is a b = or-is _ _
+        (λ q. let u : _ = both_true _ _ q in short (fits-is G fair f kn 255 a (u.0)) (fits-is G fair f kn 255 b (u.1)))
+        (or-is _ _ (λ q. add-carry _ _ (small a) (small b) (less-not _ _ (no q)))
+          (or-is _ _ (λ q. other (less-not _ _ (no q)))
+            (or-is _ _ (λ q. add-carry _ _ (small a) (small b) (more-not _ _ (no q))) (or-is _ _ (λ q. other (more-not _ _ (no q)))
+              (or-is _ _
+                (or-is _ _ (λ q. add-carry _ _ (small a) (small b) (greater _ _ (yes (duo 17 (duo 1 a b) a) q))) (λ q. other (greater _ _ (yes (duo 17 (duo 1 a b) b) q))))
+                (or-is _ _ (or-is _ _ (λ q. add-carry _ _ (small a) (small b) (greater _ _ (yes (duo 16 a (duo 1 a b)) q))) (λ q. other (greater _ _ (yes (duo 16 b (duo 1 a b)) q))))
+                  (or-is _ _ (λ q. room (va a) (va b) (small b) (more-not _ _ (no q))) (λ q. room' (va a) (va b) (small a) (more-not _ _ (no q))))))))))
+      where
+        no : {e : Exp} → denied f e ≡ true → va e ≡ 0
+        no {e} q = denied-is G fair f kn e q
+        -- One was compared with what is left up to the limit.
+        room : (x y : ℕ) → y < W → x ≤ unary 25 y → (x + y) % W ≡ x + y
+        room x y h l = omega (h, l)
+        room' : (x y : ℕ) → x < W → y ≤ unary 25 x → (x + y) % W ≡ x + y
+        room' x y h l = omega (h, l)
+        yes : (e : Exp) → affirmed f e ≡ true → va e ≡ 1
+        yes e q = affirmed-is f kn e q
+        short : va a < 2 ^ 255 → va b < 2 ^ 255 → (va a + va b) % W ≡ va a + va b
+        short l h = omega (l, h)
+        other : va b ≤ (va a + va b) % W → (va a + va b) % W ≡ va a + va b
+        other l = omega (l, small a, small b)
+
+    difference : (x y : ℕ) → x < W → y ≤ x → (y ≤ x) × (binary 3 x y ≡ x - y)
+    unfolding binary
+    difference x y h l = (l, omega (l, h))
+
+    halved : (x y : ℕ) → x < 2 ^ 128 → y < 2 ^ 128 → binary 3 x y < 2 ^ 128 → y ≤ x
+    unfolding binary
+    halved x y a b c = omega (a, b, c)
+
+    lessens-is : (a b : Exp) → lessens f a b ≡ true → va b ≤ va a
+    lessens-is (duo o x y) b h = or-is _ _ of_it (go (numbered x) (numbered b)) h
+      where
+        of_it : eqb o 1 && (or (is x b) (is y b) && adds f x y) ≡ true → va b ≤ va (duo o x y)
+        of_it h = let u : _ = both_true _ _ h in let v : _ = both_true _ _ (u.1) in
+          let e : va (duo o x y) ≡ va x + va y = ap (λ t. va (duo t x y)) ((eqb-eq-true_iff o 1).0 (u.0)) ∙ adds-is x y (v.1) in
+          or-is _ _ (λ q. omega (e, ap va (is-is x b q))) (λ q. omega (e, ap va (is-is y b q))) (v.0)
+        go : (q : Option ((k : ℕ) × (x ≡ num k))) → (r : Option ((k : ℕ) × (b ≡ num k))) → elim q [ none ↦ false | some n ↦ elim r [ none ↦ false
+          | some m ↦ eqb o 1 && ((ltb n.0 W && leb m.0 n.0) && adds f x y) ] ] ≡ true → va b ≤ va (duo o x y)
+        go none r h = absurd (grind_qf h)
+        go (some n) none h = absurd (grind_qf h)
+        go (some n) (some m) h = let u : _ = both_true _ _ h in let v : _ = both_true _ _ (u.1) in let w : _ = both_true _ _ (v.0) in
+          let l : n.0 < W = (ltb-eq-true_iff _ _).0 (w.0) in let k : m.0 ≤ n.0 = (leb-eq-true_iff _ _).0 (w.1) in
+          let e : va (duo o x y) ≡ va x + va y = ap (λ t. va (duo t x y)) ((eqb-eq-true_iff o 1).0 (u.0)) ∙ adds-is x y (v.1) in
+          let s : va x ≡ n.0 = ap va (n.1) ∙ mod-eq_of_lt {n = n.0} {m = W} l in
+          let t : va b ≡ m.0 = ap va (m.1) ∙ mod-eq_of_lt {n = m.0} {m = W} (omega (l, k)) in
+          omega (e, s, t, k)
+    lessens-is (num a) b h = absurd (grind_qf h)
+    lessens-is (atom a) b h = absurd (grind_qf h)
+    lessens-is (input a) b h = absurd (grind_qf h)
+    lessens-is (code_at a) b h = absurd (grind_qf h)
+    lessens-is (recalled a) b h = absurd (grind_qf h)
+    lessens-is (held i a) b h = absurd (grind_qf h)
+    lessens-is (kept i a) b h = absurd (grind_qf h)
+    lessens-is (got a) b h = absurd (grind_qf h)
+    lessens-is (long a) b h = absurd (grind_qf h)
+    lessens-is (reply i a) b h = absurd (grind_qf h)
+    lessens-is (uno o a) b h = absurd (grind_qf h)
+    lessens-is (trio o a c m) b h = absurd (grind_qf h)
+    lessens-is (hashed d) b h = absurd (grind_qf h)
+    lessens-is (asked o a i j) b h = absurd (grind_qf h)
+    lessens-is (named i a) b h = absurd (grind_qf h)
+
+    pub takes-is : (a b : Exp) → takes f a b ≡ true → (va b ≤ va a) × (va (duo 3 a b) ≡ va a - va b)
+    takes-is a b h = difference (va a) (va b) (small a) (or-is _ _ (or-is _ _
+      (λ q. wrapped (va a) (va b) (small a) (small b) (more-not _ _ (denied-is G fair f kn (duo 17 (duo 3 a b) a) q)))
+      (λ q. wrapped (va a) (va b) (small a) (small b) (less-not _ _ (denied-is G fair f kn (duo 16 a (duo 3 a b)) q)))) (or-is _ _ (λ q. less-not _ _ (denied-is G fair f kn (duo 16 a b) q))
+      (or-is _ _ (λ q. more-not _ _ (denied-is G fair f kn (duo 17 b a) q)) (or-is _ _ (λ q. greater (va a) (va b) (affirmed-is f kn (duo 17 a b) q))
+        (or-is _ _ (λ q. let u : _ = both_true _ _ q in let v : _ = both_true _ _ (u.0) in
+          halved (va a) (va b) (fits-is G fair f kn 128 a (v.0)) (fits-is G fair f kn 128 b (v.1)) (fits-is G fair f kn 128 (duo 3 a b) (u.1))) (lessens-is a b))))) h)
+
+    pub times-is : (p : List Step) → Went G p → (a b : Exp) → times f p a b ≡ true → va (duo 2 a b) ≡ va a * va b
+    unfolding binary
+    times-is p w a b = or-is _ _ (λ q. let u : _ = both_true _ _ q in small-product _ _ (fits-is G fair f kn 128 a (u.0)) (fits-is G fair f kn 128 b (u.1)))
+      (or-is _ _ (λ q. let k : _ = returns-is p w (duo 2 a b) a b q in
+          sym (turned (va a) (va b)) ∙ product-lemma (va b) (va a) (λ z. k (ap (λ t. binary 23 (unary 21 (va a)) (binary 20 (binary 4 t (va a)) (va b))) (sym (turned (va a) (va b))) ∙ z)) ∙ grind)
+        (λ q. product-lemma (va a) (va b) (returns-is p w (duo 2 a b) b a q)))
+
+
+    pub total-join : (xs ys : List Exp) → total_of G (xs ++ ys) ≡ total_of G xs + total_of G ys
+    total-join [] ys = omega
+    total-join (x ∷ xs) ys = omega (total-join xs ys)
+
+    pub spread-is : (e : Exp) → va e + total_of G (spread f e).1 ≡ total_of G (spread f e).0
+    spread-is (duo o a b) = parts (spread-is a) (spread-is b)
+      where
+        P : List Exp × List Exp → Type 0
+        P r = va (duo o a b) + total_of G r.1 ≡ total_of G r.0
+        Added : List Exp × List Exp
+        Added = ((spread f a).0 ++ (spread f b).0, (spread f a).1 ++ (spread f b).1)
+        Less : List Exp × List Exp
+        Less = ((spread f a).0 ++ (spread f b).1, (spread f a).1 ++ (spread f b).0)
+        parts : va a + total_of G (spread f a).1 ≡ total_of G (spread f a).0 → va b + total_of G (spread f b).1 ≡ total_of G (spread f b).0 → P (spread f (duo o a b))
+        parts ha hb = by_case _ (eqb o 1 && adds f a b)
+          (λ q. let u : _ = both_true _ _ q in let e : va (duo o a b) ≡ va a + va b = ap (λ t. va (duo t a b)) ((eqb-eq-true_iff o 1).0 (u.0)) ∙ adds-is a b (u.1) in
+            subst (λ t. P (cond t Added (cond (eqb o 3 && takes f a b) Less (duo o a b ∷ [], [])))) (sym q)
+              (omega (e, ha, hb, total-join (spread f a).0 (spread f b).0, total-join (spread f a).1 (spread f b).1)))
+          (λ q. subst (λ t. P (cond t Added (cond (eqb o 3 && takes f a b) Less (duo o a b ∷ [], [])))) (sym q)
+            (by_case _ (eqb o 3 && takes f a b)
+              (λ r. let u : _ = both_true _ _ r in let e : va (duo o a b) ≡ va (duo 3 a b) = ap (λ t. va (duo t a b)) ((eqb-eq-true_iff o 3).0 (u.0)) in let t : _ = takes-is a b (u.1) in
+                subst (λ t. P (cond t Less (duo o a b ∷ [], []))) (sym r)
+                  (omega (e, t.0, t.1, ha, hb, total-join (spread f a).0 (spread f b).1, total-join (spread f a).1 (spread f b).0)))
+              (λ r. subst (λ t. P (cond t Less (duo o a b ∷ [], []))) (sym r) omega)))
+    spread-is (num n) = by_case _ (eqb n 0)
+      (λ q. subst (λ t. let r : List Exp × List Exp = cond t ([], []) (num n ∷ [], []) in va (num n) + total_of G r.1 ≡ total_of G r.0) (sym q) (omega (ap (λ t. t % W) ((eqb-eq-true_iff n 0).0 q))))
+      (λ q. subst (λ t. let r : List Exp × List Exp = cond t ([], []) (num n ∷ [], []) in va (num n) + total_of G r.1 ≡ total_of G r.0) (sym q) omega)
+    spread-is (atom a) = omega
+    spread-is (input a) = omega
+    spread-is (code_at a) = omega
+    spread-is (recalled a) = omega
+    spread-is (held i a) = omega
+    spread-is (kept i a) = omega
+    spread-is (got a) = omega
+    spread-is (long a) = omega
+    spread-is (reply i a) = omega
+    spread-is (uno o a) = omega
+    spread-is (trio o a c m) = omega
+    spread-is (hashed d) = omega
+    spread-is (asked o a i j) = omega
+    spread-is (named i a) = omega
+
+    pub without-is : (x : Exp) → (ys zs : List Exp) → without x ys ≡ some zs → total_of G ys ≡ va x + total_of G zs
+    without-is x [] zs h = absurd (none-not zs h)
+    without-is x (y ∷ ys) zs h = by_case _ (is x y)
+      (λ q. omega (ap va (is-is x y q), ap (total_of G) (some-is ys zs (subst (λ t. cond t (some ys) (elim (without x ys) [ some r ↦ some (y ∷ r) | none ↦ none ]) ≡ some zs) q h))))
+      (λ q. go (without-is x ys) (without x ys) refl (subst (λ t. cond t (some ys) (elim (without x ys) [ some r ↦ some (y ∷ r) | none ↦ none ]) ≡ some zs) q h))
+      where
+        go : ((r : List Exp) → without x ys ≡ some r → total_of G ys ≡ va x + total_of G r) → (o : Option (List Exp)) → without x ys ≡ o →
+          elim o [ some r ↦ some (y ∷ r) | none ↦ none ] ≡ some zs → total_of G (y ∷ ys) ≡ va x + total_of G zs
+        go rest none e h = absurd (none-not zs h)
+        go rest (some r) e h = omega (rest r e, ap (total_of G) (some-is (y ∷ r) zs h))
+
+    pub covers-is : (xs ys : List Exp) → covers xs ys ≡ true → total_of G xs ≤ total_of G ys
+    covers-is [] ys h = omega
+    covers-is (x ∷ xs) ys h = go (covers-is xs) (without x ys) refl h
+      where
+        go : ((r : List Exp) → covers xs r ≡ true → total_of G xs ≤ total_of G r) → (o : Option (List Exp)) → without x ys ≡ o →
+          elim o [ some r ↦ covers xs r | none ↦ false ] ≡ true → total_of G (x ∷ xs) ≤ total_of G ys
+        go rest none e h = absurd (grind_qf h)
+        go rest (some r) e h = omega (without-is x ys r e, rest r h)
+
+    pub even-is : (xs ys : List Exp) → even xs ys ≡ true → total_of G xs ≡ total_of G ys
+    even-is [] [] h = refl
+    even-is [] (y ∷ ys) h = absurd (grind_qf h)
+    even-is (x ∷ xs) ys h = go (even-is xs) (without x ys) refl h
+      where
+        go : ((r : List Exp) → even xs r ≡ true → total_of G xs ≡ total_of G r) → (o : Option (List Exp)) → without x ys ≡ o →
+          elim o [ some r ↦ even xs r | none ↦ false ] ≡ true → total_of G (x ∷ xs) ≡ total_of G ys
+        go rest none e h = absurd (grind_qf h)
+        go rest (some r) e h = omega (without-is x ys r e, rest r h)
+
+    lists-is : (xs : List Exp) → total_of G xs + total_of G (less_of f xs) ≡ total_of G (more_of f xs)
+    lists-is [] = omega
+    lists-is (x ∷ xs) = omega (spread-is x, lists-is xs, total-join (spread f x).1 (less_of f xs), total-join (spread f x).0 (more_of f xs))
+
+    pub balanced-is : (xs ys : List Exp) → balanced f xs ys ≡ true → total_of G xs ≡ total_of G ys
+    balanced-is xs ys h = omega (even-is (more_of f xs ++ less_of f ys) (more_of f ys ++ less_of f xs) h, lists-is xs, lists-is ys, total-join (more_of f xs) (less_of f ys), total-join (more_of f ys) (less_of f xs))
+    pub within-is : (xs ys : List Exp) → within f xs ys ≡ true → total_of G xs ≤ total_of G ys
+    within-is xs ys h = omega (covers-is (more_of f xs ++ less_of f ys) (more_of f ys ++ less_of f xs) h, lists-is xs, lists-is ys, total-join (more_of f xs) (less_of f ys), total-join (more_of f ys) (less_of f xs))

@@ -1,0 +1,70 @@
+// SPDX-License-Identifier: Apache-2.0
+//! Keccak-256, for a CPU. The EVM has an instruction for it.
+
+use crate::word::U256;
+
+const ROUNDS: [u64; 24] = [
+    0x0000000000000001, 0x0000000000008082, 0x800000000000808a, 0x8000000080008000, 0x000000000000808b,
+    0x0000000080000001, 0x8000000080008081, 0x8000000000008009, 0x000000000000008a, 0x0000000000000088,
+    0x0000000080008009, 0x000000008000000a, 0x000000008000808b, 0x800000000000008b, 0x8000000000008089,
+    0x8000000000008003, 0x8000000000008002, 0x8000000000000080, 0x000000000000800a, 0x800000008000000a,
+    0x8000000080008081, 0x8000000000008080, 0x0000000080000001, 0x8000000080008008,
+];
+const TURNS: [u32; 24] =
+    [1, 3, 6, 10, 15, 21, 28, 36, 45, 55, 2, 14, 27, 41, 56, 8, 25, 43, 62, 18, 39, 61, 20, 44];
+const PLACES: [usize; 24] =
+    [10, 7, 11, 17, 18, 3, 5, 16, 8, 21, 24, 4, 15, 23, 19, 13, 12, 2, 20, 14, 22, 9, 6, 1];
+const RATE: usize = 136;
+
+fn permute(a: &mut [u64; 25]) {
+    for round in 0..24 {
+        let mut c = [0; 5];
+        for x in 0..5 {
+            c[x] = a[x] ^ a[x + 5] ^ a[x + 10] ^ a[x + 15] ^ a[x + 20];
+        }
+        for x in 0..5 {
+            let d = c[(x + 4) % 5] ^ c[(x + 1) % 5].rotate_left(1);
+            for y in 0..5 {
+                a[5 * y + x] = a[5 * y + x] ^ d;
+            }
+        }
+        let mut last = a[1];
+        for i in 0..24 {
+            let next = a[PLACES[i]];
+            a[PLACES[i]] = last.rotate_left(TURNS[i]);
+            last = next;
+        }
+        for y in 0..5 {
+            let row = [a[5 * y], a[5 * y + 1], a[5 * y + 2], a[5 * y + 3], a[5 * y + 4]];
+            for x in 0..5 {
+                a[5 * y + x] = row[x] ^ (!row[(x + 1) % 5] & row[(x + 2) % 5]);
+            }
+        }
+        a[0] = a[0] ^ ROUNDS[round];
+    }
+}
+
+fn mix(a: &mut [u64; 25], at: usize, byte: u8) {
+    a[at / 8] = a[at / 8] ^ ((byte as u64) << (8 * (at % 8) as u32));
+}
+
+fn swapped(x: u64) -> u128 {
+    x.swap_bytes() as u128
+}
+
+pub fn keccak(bytes: &[u8]) -> U256 {
+    let mut a = [0; 25];
+    let mut at = 0;
+    for &byte in bytes {
+        mix(&mut a, at, byte);
+        at += 1;
+        if at == RATE {
+            permute(&mut a);
+            at = 0;
+        }
+    }
+    mix(&mut a, at, 1);
+    mix(&mut a, RATE - 1, 0x80);
+    permute(&mut a);
+    U256::new((swapped(a[0]) << 64) | swapped(a[1]), (swapped(a[2]) << 64) | swapped(a[3]))
+}

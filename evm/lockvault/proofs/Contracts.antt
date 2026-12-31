@@ -1,0 +1,225 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- What the contracts in main.rt say of the functions in Ledger.antt. The names
+-- ending in `-ensures` and `-contract` are generated from main.rt, so an edit
+-- there that changes a promise fails here.
+from RattleGenerated.Prelude use ThisTarget
+mod Contracts {𝓁} ⦃this_target : ThisTarget⦄ where
+use Rattle.lockvault.crate.contracts {𝓁} as inner
+use Rattle.lockvault.contracts {𝓁} as outer
+use Rattle.lockvault.crate.proofs.Ledger as ledger
+use Rattle.lockvault.specs as specs
+from Rattle.lockvault.contracts use Vault-Value
+from RattleDescriptions.Calls use ThisCall
+from RattleGenerated.Prelude use Bool, cond, false, true, inl, inr, ◌⊎◌, ◌<◌, ℕ, ◌+◌, ◌-◌, ◌≡◌, ◌≤◌
+from RattleOwnership.References use MutValue, RefValue
+from native.Nat use mul-le-mul_right
+from std.Path use ap, refl, subst, sym, ◌∙◌
+
+abbrev view : Vault-Value → ledger.Ledger
+view v = record { assets = v.assets; supply = v.supply; rows = v.rows; asks = v.asks; lock = v.lock }
+abbrev vault : ledger.Ledger → Vault-Value
+vault v = record { assets = v.assets; supply = v.supply; rows = v.rows; asks = v.asks; lock = v.lock }
+abbrev turned : ledger.Ledger → ledger.Ledger → MutValue Vault-Value
+turned v w = record { old = vault v; new = vault w }
+
+-- The numbers that checked MIR calls these functions by.
+pub same-number : inner.same-contract.id ≡ 5627035272956866438
+same-number = refl
+pub assets-number : inner.assets-contract.id ≡ 3478622999945846743
+assets-number = refl
+pub supply-number : inner.supply-contract.id ≡ 14166297907796205525
+supply-number = refl
+pub lock-number : inner.lock-contract.id ≡ 9572054712581020041
+lock-number = refl
+pub held-number : inner.held-contract.id ≡ 9572530751388885401
+held-number = refl
+pub set_assets-number : inner.set_assets-contract.id ≡ 1241549731869038376
+set_assets-number = refl
+pub set_supply-number : inner.set_supply-contract.id ≡ 3619579669722359018
+set_supply-number = refl
+pub set_lock-number : inner.set_lock-contract.id ≡ 7971945258753721630
+set_lock-number = refl
+pub set_held-number : inner.set_held-contract.id ≡ 11535941612338522970
+set_held-number = refl
+pub pull-number : inner.pull-contract.id ≡ 2443323477195026313
+pull-number = refl
+pub pay-number : inner.pay-contract.id ≡ 17705914247272413604
+pay-number = refl
+pub tell-number : inner.tell-contract.id ≡ 13935806100470547445
+tell-number = refl
+pub deposit-number : outer.deposit-contract.id ≡ 54233978760148008
+deposit-number = refl
+pub redeem-number : outer.redeem-contract.id ≡ 5220613984759938968
+redeem-number = refl
+pub lend-number : outer.lend-contract.id ≡ 16804373023987970151
+lend-number = refl
+
+-- An accessor that calls nobody asks nothing of its caller.
+pub same-asks : (x : _) → (c : ThisCall) → (a b : specs.Address) → inner.same-requires x c a b
+same-asks x c a b = tt
+pub assets-asks : (x : _) → (c : ThisCall) → (v : RefValue Vault-Value) → inner.assets-requires x c v
+assets-asks x c v = tt
+pub supply-asks : (x : _) → (c : ThisCall) → (v : RefValue Vault-Value) → inner.supply-requires x c v
+supply-asks x c v = tt
+pub lock-asks : (x : _) → (c : ThisCall) → (v : RefValue Vault-Value) → inner.lock-requires x c v
+lock-asks x c v = tt
+pub held-asks : (x : _) → (c : ThisCall) → (v : RefValue Vault-Value) → (who : specs.Address) → inner.held-requires x c v who
+held-asks x c v who = tt
+pub set_assets-asks : (x : _) → (c : ThisCall) → (v : MutValue Vault-Value) → (n : ℕ) → inner.set_assets-requires x c v n
+set_assets-asks x c v n = tt
+pub set_supply-asks : (x : _) → (c : ThisCall) → (v : MutValue Vault-Value) → (n : ℕ) → inner.set_supply-requires x c v n
+set_supply-asks x c v n = tt
+pub set_lock-asks : (x : _) → (c : ThisCall) → (v : MutValue Vault-Value) → (n : ℕ) → inner.set_lock-requires x c v n
+set_lock-asks x c v n = tt
+pub set_held-asks : (x : _) → (c : ThisCall) → (v : MutValue Vault-Value) → (who : specs.Address) → (n : ℕ) → inner.set_held-requires x c v who n
+set_held-asks x c v who n = tt
+-- The three that call others ask for the lock.
+pub pull-asks : (x : _) → (c : ThisCall) → (v : MutValue Vault-Value) → (who : specs.Address) → (n : ℕ) → v.old.lock ≡ 1 → inner.pull-requires x c v who n
+pull-asks x c v who n h = record { lower = h }
+pub pay-asks : (x : _) → (c : ThisCall) → (v : MutValue Vault-Value) → (who : specs.Address) → (n : ℕ) → v.old.lock ≡ 1 → inner.pay-requires x c v who n
+pay-asks x c v who n h = record { lower = h }
+pub tell-asks : (x : _) → (c : ThisCall) → (v : MutValue Vault-Value) → (who : specs.Address) → (n m : ℕ) → v.old.lock ≡ 1 → inner.tell-requires x c v who n m
+tell-asks x c v who n m h = record { lower = h }
+pub deposit-locks : (v : ledger.Ledger) → (who : specs.Address) → (n : ℕ) → (ledger.collected v who n).lock ≡ 1
+deposit-locks v who n = refl
+pub redeem-locks : (v : ledger.Ledger) → (who : specs.Address) → (n : ℕ) → (ledger.burned v who n).lock ≡ 1
+redeem-locks v who n = refl
+pub lend-locks : (v : ledger.Ledger) → (who : specs.Address) → (n : ℕ) →
+  ((ledger.lending v who n).lock ≡ 1) × ((ledger.telling v who n).lock ≡ 1) × ((ledger.returning v who n).lock ≡ 1)
+lend-locks v who n = (refl, refl, refl)
+
+-- Its contract leaves it one behavior.
+pub same-is : (x : _) → (c : ThisCall) → (a b : specs.Address) → (r : Bool) → inner.same-ensures x c a b r → r ≡ specs.same a b
+same-is x c a b r h = h.lower
+pub assets-is : (x : _) → (c : ThisCall) → (v : RefValue Vault-Value) → (r : ℕ) → inner.assets-ensures x c v r → r ≡ (view v.now).assets
+assets-is x c v r h = h.lower
+pub supply-is : (x : _) → (c : ThisCall) → (v : RefValue Vault-Value) → (r : ℕ) → inner.supply-ensures x c v r → r ≡ (view v.now).supply
+supply-is x c v r h = h.lower
+pub lock-is : (x : _) → (c : ThisCall) → (v : RefValue Vault-Value) → (r : ℕ) → inner.lock-ensures x c v r → r ≡ (view v.now).lock
+lock-is x c v r h = h.lower
+pub held-is : (x : _) → (c : ThisCall) → (v : RefValue Vault-Value) → (who : specs.Address) → (r : ℕ) →
+  inner.held-ensures x c v who r → r ≡ ledger.shares_of (view v.now) who
+held-is x c v who r h = h.lower
+
+abbrev made : ledger.Ledger → ledger.Ledger → Type 0
+made v w = (v.assets ≡ w.assets) × (v.supply ≡ w.supply) × (v.rows ≡ w.rows) × (v.asks ≡ w.asks) × (v.lock ≡ w.lock)
+whole : (v w : ledger.Ledger) → made v w → v ≡ w
+whole v w h = λ i. record { assets = h.0 i; supply = h.1 i; rows = h.2 i; asks = h.3 i; lock = h.4 i }
+pub set_assets-is : (x : _) → (c : ThisCall) → (v : MutValue Vault-Value) → (n : ℕ) → (r : _) →
+  inner.set_assets-ensures x c v n r → view v.new ≡ ledger.with_assets (view v.old) n
+set_assets-is x c v n r h = whole (view v.new) (ledger.with_assets (view v.old) n) h.lower
+pub set_supply-is : (x : _) → (c : ThisCall) → (v : MutValue Vault-Value) → (n : ℕ) → (r : _) →
+  inner.set_supply-ensures x c v n r → view v.new ≡ ledger.with_supply (view v.old) n
+set_supply-is x c v n r h = whole (view v.new) (ledger.with_supply (view v.old) n) h.lower
+pub set_lock-is : (x : _) → (c : ThisCall) → (v : MutValue Vault-Value) → (n : ℕ) → (r : _) →
+  inner.set_lock-ensures x c v n r → view v.new ≡ ledger.with_lock (view v.old) n
+set_lock-is x c v n r h = whole (view v.new) (ledger.with_lock (view v.old) n) h.lower
+pub set_held-is : (x : _) → (c : ThisCall) → (v : MutValue Vault-Value) → (who : specs.Address) → (n : ℕ) → (r : _) →
+  inner.set_held-ensures x c v who n r → view v.new ≡ ledger.with_held (view v.old) who n
+set_held-is x c v who n r h = whole (view v.new) (ledger.with_held (view v.old) who n) h.lower
+pub pull-is : (x : _) → (c : ThisCall) → (v : MutValue Vault-Value) → (who : specs.Address) → (n : ℕ) → (r : _) →
+  inner.pull-ensures x c v who n r → view v.new ≡ ledger.with_ask (view v.old) 1 who n 0
+pull-is x c v who n r h = whole (view v.new) (ledger.with_ask (view v.old) 1 who n 0) h.lower
+pub pay-is : (x : _) → (c : ThisCall) → (v : MutValue Vault-Value) → (who : specs.Address) → (n : ℕ) → (r : _) →
+  inner.pay-ensures x c v who n r → view v.new ≡ ledger.with_ask (view v.old) 0 who n 0
+pay-is x c v who n r h = whole (view v.new) (ledger.with_ask (view v.old) 0 who n 0) h.lower
+pub tell-is : (x : _) → (c : ThisCall) → (v : MutValue Vault-Value) → (who : specs.Address) → (n m : ℕ) → (r : _) →
+  inner.tell-ensures x c v who n m r → view v.new ≡ ledger.with_ask (view v.old) 2 who n m
+tell-is x c v who n m r h = whole (view v.new) (ledger.with_ask (view v.old) 2 who n m) h.lower
+
+-- What a call leaves behind meets the contract of its function.
+pub deposit-holds : (x : _) → (c : ThisCall) → (v : ledger.Ledger) → (who : specs.Address) → (n : ℕ) →
+  v.lock ≡ 0 → ledger.DepositFits v who n → outer.deposit-ensures x c (turned v (ledger.deposited v who n)) who n true
+deposit-holds x c v who n free ok = record { lower = record {
+  fair = specs.deposit-fair v.assets v.supply n (specs.quote n v.supply v.assets) (specs.floor-below n v.supply v.assets);
+  paid = λ _. refl;
+  minted = λ _. refl;
+  credit = λ _ other. specs.scan-push v.rows who (ledger.shares_of v who + specs.quote n v.supply v.assets) other 0;
+  asked = λ _. refl;
+  nonzero = λ _. omega ok;
+  unlocked = λ _. (free, refl);
+  rejected = λ e. grind_qf;
+  shut = λ h. absurd (omega (free, h));
+} }
+-- A call that finds the lock taken changes nothing. One that returns false later
+-- may leave the lock and the log changed here, where the EVM undoes the call.
+pub deposit-refused : (x : _) → (c : ThisCall) → (v w : ledger.Ledger) → (who : specs.Address) → (n : ℕ) →
+  w ≡ v ⊎ ((v.lock ≡ 0) × (w ≡ ledger.collected v who n)) → outer.deposit-ensures x c (turned v w) who n false
+deposit-refused x c v w who n how =
+  let same : (w.assets ≡ v.assets) × (w.supply ≡ v.supply) × (w.rows ≡ v.rows) =
+    elim how [ inl e ↦ (ap (λ z. z.assets) e, ap (λ z. z.supply) e, ap (λ z. z.rows) e)
+      | inr p ↦ (ap (λ z. z.assets) p.1, ap (λ z. z.supply) p.1, ap (λ z. z.rows) p.1) ] in
+  record { lower = record {
+    fair = subst (λ x. specs.Fair v.assets v.supply x w.supply) (sym same.0) (subst (λ x. specs.Fair v.assets v.supply v.assets x) (sym same.1) omega);
+    paid = λ e. grind_qf;
+    minted = λ e. grind_qf;
+    credit = λ e. grind_qf;
+    asked = λ e. grind_qf;
+    nonzero = λ e. grind_qf;
+    unlocked = λ e. grind_qf;
+    rejected = λ _. same;
+    shut = λ h. elim how [ inl e ↦ (refl, ap (λ z. z.asks) e, ap (λ z. z.lock) e) | inr p ↦ absurd (omega (p.0, h)) ];
+  } }
+
+pub redeem-holds : (x : _) → (c : ThisCall) → (v : ledger.Ledger) → (who : specs.Address) → (n : ℕ) →
+  v.lock ≡ 0 → ledger.RedeemFits v who n → outer.redeem-ensures x c (turned v (ledger.redeemed v who n)) who n true
+redeem-holds x c v who n free ok =
+  let small : n ≤ v.supply = omega ok in
+  let funds : specs.quote n v.assets v.supply ≤ v.assets = specs.redeem-funded v.assets v.supply n small in
+  record { lower = record {
+    fair = specs.redeem-fair v.assets v.supply n (specs.quote n v.assets v.supply) small funds (specs.floor-below n v.assets v.supply);
+    paid = λ _. omega funds;
+    burned = λ _. omega small;
+    asked = λ _. refl;
+    debit = λ _ other. specs.scan-push v.rows who (ledger.shares_of v who - n) other 0;
+    funded = λ _. omega ok;
+    unlocked = λ _. (free, refl);
+    rejected = λ e. grind_qf;
+    shut = λ h. absurd (omega (free, h));
+  } }
+pub redeem-refused : (x : _) → (c : ThisCall) → (v w : ledger.Ledger) → (who : specs.Address) → (n : ℕ) →
+  w ≡ v ⊎ ((v.lock ≡ 0) × (w ≡ ledger.with_lock v 1)) → outer.redeem-ensures x c (turned v w) who n false
+redeem-refused x c v w who n how =
+  let same : (w.assets ≡ v.assets) × (w.supply ≡ v.supply) × (w.rows ≡ v.rows) =
+    elim how [ inl e ↦ (ap (λ z. z.assets) e, ap (λ z. z.supply) e, ap (λ z. z.rows) e)
+      | inr p ↦ (ap (λ z. z.assets) p.1, ap (λ z. z.supply) p.1, ap (λ z. z.rows) p.1) ] in
+  record { lower = record {
+    fair = subst (λ x. specs.Fair v.assets v.supply x w.supply) (sym same.0) (subst (λ x. specs.Fair v.assets v.supply v.assets x) (sym same.1) omega);
+    paid = λ e. grind_qf;
+    burned = λ e. grind_qf;
+    asked = λ e. grind_qf;
+    debit = λ e. grind_qf;
+    funded = λ e. grind_qf;
+    unlocked = λ e. grind_qf;
+    rejected = λ _. same;
+    shut = λ h. elim how [ inl e ↦ (refl, ap (λ z. z.asks) e, ap (λ z. z.lock) e) | inr p ↦ absurd (omega (p.0, h)) ];
+  } }
+
+pub lend-holds : (x : _) → (c : ThisCall) → (v : ledger.Ledger) → (who : specs.Address) → (n : ℕ) →
+  v.lock ≡ 0 → ledger.LendFits v n → outer.lend-ensures x c (turned v (ledger.lent v who n)) who n true
+lend-holds x c v who n free ok = record { lower = record {
+  fair = mul-le-mul_right (v.supply + 1) (let more : v.assets + 1 ≤ v.assets + specs.fee n + 1 = omega in more);
+  earned = λ _. refl;
+  kept = (refl, refl);
+  asked = λ _. refl;
+  funded = λ _. omega ok;
+  unlocked = λ _. (free, refl);
+  rejected = λ e. grind_qf;
+  shut = λ h. absurd (omega (free, h));
+} }
+pub lend-refused : (x : _) → (c : ThisCall) → (v w : ledger.Ledger) → (who : specs.Address) → (n : ℕ) →
+  w ≡ v ⊎ ((v.lock ≡ 0) × (w ≡ ledger.with_lock v 1)) → outer.lend-ensures x c (turned v w) who n false
+lend-refused x c v w who n how =
+  let same : (w.assets ≡ v.assets) × (w.supply ≡ v.supply) × (w.rows ≡ v.rows) =
+    elim how [ inl e ↦ (ap (λ z. z.assets) e, ap (λ z. z.supply) e, ap (λ z. z.rows) e)
+      | inr p ↦ (ap (λ z. z.assets) p.1, ap (λ z. z.supply) p.1, ap (λ z. z.rows) p.1) ] in
+  record { lower = record {
+    fair = subst (λ x. specs.Fair v.assets v.supply x w.supply) (sym same.0) (subst (λ x. specs.Fair v.assets v.supply v.assets x) (sym same.1) omega);
+    earned = λ e. grind_qf;
+    kept = (same.1, same.2);
+    asked = λ e. grind_qf;
+    funded = λ e. grind_qf;
+    unlocked = λ e. grind_qf;
+    rejected = λ _. same.0;
+    shut = λ h. elim how [ inl e ↦ (refl, ap (λ z. z.asks) e, ap (λ z. z.lock) e) | inr p ↦ absurd (omega (p.0, h)) ];
+  } }

@@ -1,0 +1,230 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- Rules about a contract, from checks of its tree: what every call that follows certain facts does.
+from Prim.Native.Nat use ℕ, suc, ◌+◌, ◌%◌, ◌<◌
+from lifter.Cases use End, Step, Way, call, judge, meets, meets-fair, ordered, scene, test, Took, way-of, Went, staged, worked
+from lifter.Facts use chain_of, request_of, written
+from lifter.Follow use Named, explore-is
+from lifter.Places use Facts, Known, both_true, by_case, either_true, less_said, less_said-is, numbered, passes, some-is
+from lifter.Program use Table, execute
+from lifter.Terms use Exp, Fair, Ordinary, Scene, Words, chain_at, eval, held, num, same
+from lifter.Walk use Cuts, SChain, SRequest, Tree, explore, fresh
+from lifter.World use Call, Chain, Outside, Request, W, begun, evm, write
+from native.Bool use eqb, eqb-eq-false_iff, eqb-eq-true_iff, ltb, ltb-eq-true_iff
+from native.Nat use mod-eq_of_lt
+from std.Bool use Bool, cond, false, true, ◌&&◌
+from std.List use List, [], ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+mod _ {Rest : Type 0} (O : Outside Rest) (C : Call) (o : Ordinary O C) (c : Chain Rest) (w : Words c) (names : ℕ → ℕ → ℕ) (small : (k x : ℕ) → names k x < W) where
+  -- What a run through this tree meets.
+  abbrev pub met : Tree → Scene Rest
+  met t = scene O C c names (meets O C c names o w small t)
+
+  -- Every run goes a way that the check found right, if the facts hold when it starts.
+  pub every-run : (cuts : Cuts) → (T : Table) → (extra fuel : ℕ) → (facts : Facts) → (check : List Step → End → Bool) → let t : Tree = explore cuts T fuel 0 [] (fresh facts) in
+    Named (met t) (meets-fair O C c names o w small t) cuts T extra cuts → ordered 0 t ≡ true → judge check [] t ≡ true → Known (met t) facts →
+    Way O C c names check (met t) [] (execute (evm O C) T (fuel + (extra + 0)) 0 [] (begun O C c))
+  every-run cuts T extra fuel facts check named in_order right known =
+    let t : Tree = explore cuts T fuel 0 [] (fresh facts) in
+    way-of O C c names o w small check t in_order right _ (explore-is (met t) (meets-fair O C c names o w small t) cuts T extra named fuel 0 0 [] (fresh facts) known)
+
+abbrev pub alike_bool : (a b : Bool) → Option (a ≡ b)
+alike_bool true true = some refl
+alike_bool false false = some refl
+alike_bool _ _ = none
+
+-- Whether this was asked on the way, and went so.
+abbrev pub is_test : Exp → Bool → Step → Bool
+is_test e b (test x t) = elim (same x e) [ some _ ↦ elim (alike_bool t b) [ some _ ↦ true | none ↦ false ] | none ↦ false ]
+is_test e b _ = false
+
+abbrev pub seen : Exp → Bool → List Step → Bool
+seen e b [] = false
+seen e b (s ∷ p) = cond (is_test e b s) true (seen e b p)
+
+-- What is stored under this key by the end, if that is clear.
+abbrev pub last_in : Facts → ℕ → ℕ → List (Exp × Exp) → Option Exp
+last_in f n k [] = some (held n (num k))
+last_in f n k (p ∷ ws) = elim (numbered p.0) [
+    some j ↦ cond (eqb (j.0 % W) (k % W)) (some p.1) (last_in f n k ws)
+  | none ↦ cond (less_said f (num k) p.0) (last_in f n k ws) none ]
+
+abbrev pub last_at : Facts → ℕ → SChain → Option Exp
+last_at f k s = last_in f s.epoch k s.stored
+
+native_less : (a b : ℕ) → a < b → a ≡ b → ⊥
+native_less a b l e = omega (l, e)
+
+mod _ {Rest : Type 0} (G : Scene Rest) where
+  test-is : (e : Exp) → (b : Bool) → (s : Step) → is_test e b s ≡ true → Took G s → Took G (test e b)
+  test-is e b (worked i n xs) h k = absurd (grind_qf h)
+  test-is e b (staged i n xs t l g zs) h k = absurd (grind_qf h)
+  test-is e b (call i q s) h k = absurd (grind_qf h)
+  test-is e b (test x t) h k = go (same x e) h
+    where
+      deeper : (o : Option (t ≡ b)) → x ≡ e → elim o [ some _ ↦ true | none ↦ false ] ≡ true → Took G (test e b)
+      deeper none q h = absurd (grind_qf h)
+      deeper (some r) q h = subst (λ y. Took G (test y b)) q (subst (λ y. Took G (test x y)) r k)
+      go : (o : Option (x ≡ e)) → elim o [ some _ ↦ elim (alike_bool t b) [ some _ ↦ true | none ↦ false ] | none ↦ false ] ≡ true → Took G (test e b)
+      go none h = absurd (grind_qf h)
+      go (some q) h = deeper (alike_bool t b) q h
+
+  pub seen-is : (e : Exp) → (b : Bool) → (p : List Step) → seen e b p ≡ true → Went G p → Took G (test e b)
+  seen-is e b [] h k = absurd (grind_qf h)
+  seen-is e b (s ∷ p) h k = go (seen-is e b p) (either_true (is_test e b s) (seen e b p) h)
+    where
+      go : (seen e b p ≡ true → Went G p → Took G (test e b)) → (is_test e b s ≡ true) ⊎ (seen e b p ≡ true) → Took G (test e b)
+      go rest (inl q) = test-is e b s q (k.0)
+      go rest (inr q) = rest q (k.1)
+
+  last_in-is : (fair : Fair G) → (f : Facts) → Known G f → (n k : ℕ) → (ws : List (Exp × Exp)) → (v : Exp) → last_in f n k ws ≡ some v → written G (chain_at G n).storage ws (k % W) ≡ eval G v
+  unfolding write
+  last_in-is fair f kn n k [] v h = ap (eval G) (some-is _ v h)
+  last_in-is fair f kn n k (p ∷ ws) v h = go (last_in-is fair f kn n k ws v) (numbered p.0) h
+    where
+      old : ℕ
+      old = written G (chain_at G n).storage ws (k % W)
+      skip : (k % W ≡ eval G p.0 → ⊥) → cond (eqb (k % W) (eval G p.0)) (eval G p.1) old ≡ old
+      skip ne = ap (λ t. cond t (eval G p.1) old) ((eqb-eq-false_iff _ _).1 ne)
+      go : (last_in f n k ws ≡ some v → old ≡ eval G v) → (o : Option ((j : ℕ) × (p.0 ≡ num j))) →
+        elim o [ some j ↦ cond (eqb (j.0 % W) (k % W)) (some p.1) (last_in f n k ws) | none ↦ cond (less_said f (num k) p.0) (last_in f n k ws) none ] ≡ some v →
+        written G (chain_at G n).storage (p ∷ ws) (k % W) ≡ eval G v
+      go rest none h = let u : _ = passes (less_said f (num k) p.0) (last_in f n k ws) v h in
+        skip (λ e. native_less _ _ (less_said-is G fair f kn (num k) p.0 (u.0)) e) ∙ rest (u.1)
+      go rest (some j) h = by_case _ (eqb (j.0 % W) (k % W))
+        (λ q. ap (λ t. cond t (eval G p.1) old) ((eqb-eq-true_iff _ _).1 (sym ((eqb-eq-true_iff _ _).0 q) ∙ sym (ap (eval G) (j.1))))
+          ∙ ap (eval G) (some-is _ v (subst (λ t. cond t (some p.1) (last_in f n k ws) ≡ some v) q h)))
+        (λ q. skip (λ e. (eqb-eq-false_iff _ _).0 q (sym (e ∙ ap (eval G) (j.1))))
+          ∙ rest (subst (λ t. cond t (some p.1) (last_in f n k ws) ≡ some v) q h))
+
+  pub last-is : (fair : Fair G) → (f : Facts) → Known G f → (k : ℕ) → (s : SChain) → (v : Exp) → last_at f k s ≡ some v → (chain_of G s).storage (k % W) ≡ eval G v
+  last-is fair f kn k s v h = last_in-is fair f kn s.epoch k s.stored v h
+
+-- Contracts guard themselves with a lock: a word that is 0 while they call others. So what others may
+-- change in between, by calling this one again, is less than all.
+pub record Guard : Type 0 where
+  pub lock : ℕ
+  -- What no call changes, and what none changes while the lock is 0.
+  pub always : List ℕ
+  pub guarded : List ℕ
+
+abbrev pub member : ℕ → List ℕ → Bool
+member x [] = false
+member x (y ∷ ys) = cond (eqb x y) true (member x ys)
+
+abbrev pub Keeps : Guard → (ℕ → ℕ) → (ℕ → ℕ) → Type 0
+Keeps g s t = ((x : ℕ) → member x g.always ≡ true → t x ≡ s x) × (s g.lock ≡ 0 → (x : ℕ) → member x g.guarded ≡ true → t x ≡ s x)
+
+-- That the calls of others keep to it. This is what the contract's own calls are then proved to do as well,
+-- so it holds for calls in calls, however deep.
+abbrev pub Guarded : {Rest : Type 0} → Guard → Outside Rest → Type 0
+Guarded g O = (r : Request) → (c : Chain _) → Keeps g c.storage (O.calls r c).chain.storage
+
+mod _ (g : Guard) (f : Facts) where
+  -- Whether the contract hasn't changed this word since the last call to others, and whether it's 0.
+  abbrev pub own : ℕ → SChain → Bool
+  own x s = ltb x W && elim (last_at f x s) [ some e ↦ elim (same e (held s.epoch (num x))) [ some _ ↦ true | none ↦ false ] | none ↦ false ]
+
+  abbrev pub zero_at : SChain → Bool
+  zero_at s = ltb g.lock W && elim (last_at f g.lock s) [ some e ↦ elim (same e (num 0)) [ some _ ↦ true | none ↦ false ] | none ↦ false ]
+
+  -- Whether the lock is 0 after these steps, and whether a word is what it was at the start.
+  abbrev pub locked : List Step → SChain → Bool
+  locked [] s = zero_at s
+  locked (worked i n xs ∷ p) s = locked p s
+  locked (staged i k xs t l g zs ∷ p) s = zero_at s
+  locked (test e b ∷ p) s = locked p s
+  locked (call i q t ∷ p) s = cond (zero_at s) true (cond (eqb s.epoch (suc i)) (own g.lock s && locked p t) (locked p s))
+
+  abbrev pub fixed : ℕ → List Step → SChain → Bool
+  fixed x [] s = eqb s.epoch 0 && own x s
+  fixed x (worked i n xs ∷ p) s = fixed x p s
+  fixed x (staged i k xs t l g zs ∷ p) s = false
+  fixed x (test e b ∷ p) s = fixed x p s
+  fixed x (call i q t ∷ p) s = cond (eqb s.epoch (suc i)) (own x s && (cond (member x g.always) true (member x g.guarded && locked p t) && fixed x p t)) (fixed x p s)
+
+  -- What a word is after these steps, if that is clear.
+  abbrev pub came : ℕ → List Step → SChain → Option Exp
+  came x [] s = last_at f x s
+  came x (worked i n xs ∷ p) s = came x p s
+  came x (staged i k xs t l g zs ∷ p) s = last_at f x s
+  came x (test e b ∷ p) s = came x p s
+  came x (call i q t ∷ p) s = cond (eqb s.epoch (suc i)) (cond (own x s && cond (member x g.always) true (member x g.guarded && locked p t)) (came x p t) (last_at f x s)) (came x p s)
+
+  mod _ {Rest : Type 0} (G : Scene Rest) (fair : Fair G) (kn : Known G f) (others : Guarded g G.outside) (has_lock : member g.lock g.guarded ≡ true) where
+    at_end : (e : Exp) → (s : SChain) → (x : ℕ) → (ltb x W && elim (last_at f x s) [ some v ↦ elim (same v e) [ some _ ↦ true | none ↦ false ] | none ↦ false ]) ≡ true →
+      (chain_of G s).storage x ≡ eval G e
+    at_end e s x h = let u : _ = both_true _ _ h in
+      sym (ap (chain_of G s).storage (mod-eq_of_lt {n = x} {m = W} ((ltb-eq-true_iff x W).0 (u.0)))) ∙ go (last_at f x s) refl (u.1)
+      where
+        go : (o : Option Exp) → last_at f x s ≡ o → elim o [ some v ↦ elim (same v e) [ some _ ↦ true | none ↦ false ] | none ↦ false ] ≡ true → (chain_of G s).storage (x % W) ≡ eval G e
+        go none q h = absurd (grind_qf h)
+        go (some v) q h = last-is G fair f kn x s v q ∙ ap (eval G) (deeper (same v e) h)
+          where
+            deeper : (o : Option (v ≡ e)) → elim o [ some _ ↦ true | none ↦ false ] ≡ true → v ≡ e
+            deeper none h = absurd (grind_qf h)
+            deeper (some r) h = r
+
+    own-is : (x : ℕ) → (s : SChain) → own x s ≡ true → (chain_of G s).storage x ≡ (chain_at G s.epoch).storage x
+    own-is x s h = at_end (held s.epoch (num x)) s x h ∙ ap (chain_at G s.epoch).storage (mod-eq_of_lt {n = x} {m = W} ((ltb-eq-true_iff x W).0 ((both_true _ _ h).0)))
+
+    zero-is : (s : SChain) → zero_at s ≡ true → (chain_of G s).storage g.lock ≡ 0
+    zero-is s h = at_end (num 0) s g.lock h
+
+    -- The storage after a call is what that call left.
+    after-is : (i : ℕ) → (q : SRequest) → (t s : SChain) → G.answers i ≡ G.outside.calls (request_of G q) (chain_of G t) → eqb s.epoch (suc i) ≡ true →
+      chain_at G s.epoch ≡ (G.outside.calls (request_of G q) (chain_of G t)).chain
+    after-is i q t s k h = ap (chain_at G) ((eqb-eq-true_iff _ _).0 h) ∙ ap (λ a. a.chain) k
+
+    pub locked-is : (p : List Step) → (s : SChain) → locked p s ≡ true → Went G p → (chain_of G s).storage g.lock ≡ 0
+    locked-is [] s h w = zero-is s h
+    locked-is (worked i n xs ∷ p) s h w = locked-is p s h (w.1)
+    locked-is (staged i k xs t l g zs ∷ p) s h w = zero-is s h
+    locked-is (test e b ∷ p) s h w = locked-is p s h (w.1)
+    locked-is (call i q t ∷ p) s h w = by_case _ (zero_at s) (λ z. zero-is s z) (λ z. by_case _ (eqb s.epoch (suc i))
+        (λ e. let u : _ = both_true (own g.lock s) (locked p t) (subst (λ b. cond b (own g.lock s && locked p t) (locked p s) ≡ true) e (deeper z)) in
+          let before : (chain_of G t).storage g.lock ≡ 0 = locked-is p t (u.1) (w.1) in
+          own-is g.lock s (u.0) ∙ ap (λ c. c.storage g.lock) (after-is i q t s (w.0) e) ∙ ((others (request_of G q) (chain_of G t)).1) before g.lock has_lock ∙ before)
+        (λ e. locked-is p s (subst (λ b. cond b (own g.lock s && locked p t) (locked p s) ≡ true) e (deeper z)) (w.1)))
+      where
+        deeper : zero_at s ≡ false → cond (eqb s.epoch (suc i)) (own g.lock s && locked p t) (locked p s) ≡ true
+        deeper z = subst (λ b. cond b true (cond (eqb s.epoch (suc i)) (own g.lock s && locked p t) (locked p s)) ≡ true) z h
+
+    others-is : (x i : ℕ) → (q : SRequest) → (t : SChain) → (p : List Step) → Went G p → (member x g.always ≡ true) ⊎ ((member x g.guarded && locked p t) ≡ true) →
+      (G.outside.calls (request_of G q) (chain_of G t)).chain.storage x ≡ (chain_of G t).storage x
+    others-is x i q t p w (inl m) = ((others (request_of G q) (chain_of G t)).0) x m
+    others-is x i q t p w (inr m) = let u : _ = both_true _ _ m in ((others (request_of G q) (chain_of G t)).1) (locked-is p t (u.1) w) x (u.0)
+
+    pub fixed-is : (x : ℕ) → (p : List Step) → (s : SChain) → fixed x p s ≡ true → Went G p → (chain_of G s).storage x ≡ G.first.storage x
+    fixed-is x [] s h w = let u : _ = both_true _ _ h in own-is x s (u.1) ∙ ap (λ n. (chain_at G n).storage x) ((eqb-eq-true_iff _ _).0 (u.0))
+    fixed-is x (worked i n xs ∷ p) s h w = fixed-is x p s h (w.1)
+    fixed-is x (staged i k xs t l g zs ∷ p) s h w = absurd (grind_qf h)
+    fixed-is x (test e b ∷ p) s h w = fixed-is x p s h (w.1)
+    fixed-is x (call i q t ∷ p) s h w = by_case _ (eqb s.epoch (suc i))
+        (λ e. let u : _ = both_true (own x s) _ (subst (λ b. cond b yes (fixed x p s) ≡ true) e h) in
+          let v : _ = both_true (cond (member x g.always) true (member x g.guarded && locked p t)) (fixed x p t) (u.1) in
+          own-is x s (u.0) ∙ ap (λ c. c.storage x) (after-is i q t s (w.0) e) ∙ others-is x i q t p (w.1) (either_true (member x g.always) _ (v.0)) ∙ fixed-is x p t (v.1) (w.1))
+        (λ e. fixed-is x p s (subst (λ b. cond b yes (fixed x p s) ≡ true) e h) (w.1))
+      where
+        yes : Bool
+        yes = own x s && (cond (member x g.always) true (member x g.guarded && locked p t) && fixed x p t)
+
+    pub came-is : (x : ℕ) → x < W → (p : List Step) → (s : SChain) → (v : Exp) → came x p s ≡ some v → Went G p → (chain_of G s).storage x ≡ eval G v
+    came-is x l [] s v h w = sym (ap (chain_of G s).storage (mod-eq_of_lt {n = x} {m = W} l)) ∙ last-is G fair f kn x s v h
+    came-is x l (worked i n xs ∷ p) s v h w = came-is x l p s v h (w.1)
+    came-is x l (staged i k xs t r g zs ∷ p) s v h w = sym (ap (chain_of G s).storage (mod-eq_of_lt {n = x} {m = W} l)) ∙ last-is G fair f kn x s v h
+    came-is x l (test e b ∷ p) s v h w = came-is x l p s v h (w.1)
+    came-is x l (call i q t ∷ p) s v h w = by_case _ (eqb s.epoch (suc i))
+        (λ e. by_case _ clear
+          (λ k. let r : _ = both_true (own x s) _ k in
+            own-is x s (r.0) ∙ ap (λ c. c.storage x) (after-is i q t s (w.0) e) ∙ others-is x i q t p (w.1) (either_true (member x g.always) _ (r.1))
+              ∙ came-is x l p t v (subst (λ b. cond b (came x p t) (last_at f x s) ≡ some v) k (here e)) (w.1))
+          (λ k. sym (ap (chain_of G s).storage (mod-eq_of_lt {n = x} {m = W} l)) ∙ last-is G fair f kn x s v (subst (λ b. cond b (came x p t) (last_at f x s) ≡ some v) k (here e))))
+        (λ e. came-is x l p s v (subst (λ b. cond b (cond clear (came x p t) (last_at f x s)) (came x p s) ≡ some v) e h) (w.1))
+      where
+        clear : Bool
+        clear = own x s && cond (member x g.always) true (member x g.guarded && locked p t)
+        here : eqb s.epoch (suc i) ≡ true → cond clear (came x p t) (last_at f x s) ≡ some v
+        here e = subst (λ b. cond b (cond clear (came x p t) (last_at f x s)) (came x p s) ≡ some v) e h

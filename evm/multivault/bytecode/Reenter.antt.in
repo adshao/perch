@@ -1,0 +1,170 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- What overlapping calls can do. First, no more than ordinary calls, one after another.
+serial-rules : (code : ℕ) → (hash : ℕ → ℕ → ℕ) → (self : ℕ) → (Own : Request → Reply → ℕ → ℕ → Type 0) → (Else : ℕ → ℕ → Type 0) →
+  Meeting code → Separate hash → Closed hash self Own Else (λ s b s1 b1. Serial code hash self s s1)
+serial-rules code hash self Own Else meets sep = record {
+  idle = λ s b. (none, refl);
+  chain = λ s s1 s2 b b1 b2 one two. serially code hash self s s1 s2 one two;
+  drift = λ s b b1 h. (none, refl);
+  sending = λ z g a o p w hz hw s b t.
+    let c = calling hash self z g a o p w in
+    (next z g a o p w hz hw none, ap (λ x. after x s) ((meets c s sep hz hw).2 t));
+  taking = λ z g a o p w hz hw apart s s1 s2 b b1 b2 b3 r d good one own two.
+    let c = calling hash self z g a o p w in
+    serially code hash self s (depositTo c s) s2 (next z g a o p w hz hw none, ap (λ x. after x s) ((meets c s sep hz hw).0 d))
+      (serially code hash self (depositTo c s) s1 s2 one two);
+  paying = λ z g a o p w hz hw apart s s1 s2 b b1 b2 b3 r d good one own two.
+    let c = calling hash self z g a o p w in
+    serially code hash self s (redeemTo c s) s2 (next z g a o p w hz hw none, ap (λ x. after x s) ((meets c s sep hz hw).1 d))
+      (serially code hash self (redeemTo c s) s1 s2 one two);
+}
+
+-- A call of this vault waits once, and then with all that it writes.
+while-asking : (code : ℕ) → (hash : ℕ → ℕ → ℕ) → (self : ℕ) → (Own : Request → Reply → ℕ → ℕ → Type 0) → (Else : ℕ → ℕ → Type 0) →
+  (c : Call) → (s there : Store) → (b b4 : ℕ) → (out : Outcome) → Vault c s out → Pausing code hash self Own Else out b there b4 → after out s ≡ there
+while-asking code hash self Own Else c s there b b4 out meets =
+  let over : (r : Reply) → (s2 : Store) → (b3 : ℕ) → Pausing code hash self Own Else (settle s r s2) b3 there b4 → ⊥ = λ r s2 b3.
+    settles (λ x. Pausing code hash self Own Else x b3 there b4 → ⊥) s r s2
+      (λ x y m. paused code hash self Own Else (undone s) b3 there b4 m) (λ x y m. paused code hash self Own Else (passed s) b3 there b4 m)
+      (λ x y m. paused code hash self Own Else (undone s) b3 there b4 m) (λ x y z m. paused code hash self Own Else (delivered s2 1) b3 there b4 m)
+      (λ x y z m. paused code hash self Own Else (undone s) b3 there b4 m) in
+  byCases (λ x. Pausing code hash self Own Else x b there b4 → after x s ≡ there) (deposits? c s) (redeems? c s) (transfers? c s) meets
+    (λ d m. elim (paused code hash self Own Else (depositEnd c s) b there b4 m) [
+      inl e ↦ sym e | inr t ↦ absurd (over t.1.1.1.1.1.0 t.1.0 t.1.1.1.1.0 t.1.1.1.1.1.1.1.1) ])
+    (λ d m. elim (paused code hash self Own Else (redeemEnd c s) b there b4 m) [
+      inl e ↦ sym e | inr t ↦ absurd (over t.1.1.1.1.1.0 t.1.0 t.1.1.1.1.0 t.1.1.1.1.1.1.1.1) ])
+    (λ t m. absurd (paused code hash self Own Else (delivered (transferTo c s) 1) b there b4 m))
+    (λ m. absurd (paused code hash self Own Else (undone s) b there b4 m))
+
+abbrev pub Serializes : ℕ → Type 1
+Serializes code = (hash : ℕ → ℕ → ℕ) → (self : ℕ) → (Own : Request → Reply → ℕ → ℕ → Type 0) → (Else : ℕ → ℕ → Type 0) → Separate hash →
+  (s s1 : Store) → (b : ℕ) → Glimpse code hash self Own Else s b s1 → Serial code hash self s s1
+serializes : (code : ℕ) → Meeting code → Serializes code
+serializes code meets hash self Own Else sep _ _ _ (now s s1 b b1 run) =
+  every-run code hash self Own Else (λ s b s1 b1. Serial code hash self s s1) meets sep
+    (serial-rules code hash self Own Else meets sep) outside s s1 b b1 run
+serializes code meets hash self Own Else sep _ _ _ (within s s1 here s2 b b1 b2 run z g a o p w hz hw wait more) =
+  let c = calling hash self z g a o p w in
+  serially code hash self s s1 s2
+    (every-run code hash self Own Else (λ s b s1 b1. Serial code hash self s s1) meets sep
+      (serial-rules code hash self Own Else meets sep) outside s s1 b b1 run)
+    (serially code hash self s1 here s2
+      (next z g a o p w hz hw none, while-asking code hash self Own Else c s1 here b1 b2 (invoke code c s1) (meets c s1 sep hz hw) wait)
+      (serializes code meets hash self Own Else sep here s2 b2 more))
+
+-- So what holds of ordinary histories holds at every such moment: holders own no
+-- more than exists, and the value of a share never falls.
+priced : (code : ℕ) → (hash : ℕ → ℕ → ℕ) → (self : ℕ) → Separate hash → Meeting code → (calls : Calls) → (db : Store) →
+  Fair (db 0) (db 1) (play code hash self calls db 0) (play code hash self calls db 1)
+priced code hash self sep meets none db = omega
+priced code hash self sep meets (next z g a o p w hz hw rest) db =
+  let c = calling hash self z g a o p w in
+  let mid : Store = after (invoke code c db) db in
+  fair-chain (db 0) (db 1) (mid 0) (mid 1) (play code hash self rest mid 0) (play code hash self rest mid 1)
+    (keepsPrice c db (invoke code c db) (sep, hw) (meets c db sep hz hw)) (priced code hash self sep meets rest mid)
+
+abbrev pub Steady : ℕ → Type 1
+Steady code = (hash : ℕ → ℕ → ℕ) → (self : ℕ) → (Own : Request → Reply → ℕ → ℕ → Type 0) → (Else : ℕ → ℕ → Type 0) → Separate hash →
+  (s s1 : Store) → (b : ℕ) → Glimpse code hash self Own Else s b s1 →
+  Fair (s 0) (s 1) (s1 0) (s1 1) × (Backed hash s → Backed hash s1)
+steady : (code : ℕ) → Meeting code → Steady code
+steady code meets hash self Own Else sep s s1 b seen =
+  let flat : Serial code hash self s s1 = serializes code meets hash self Own Else sep s s1 b seen in
+  subst (λ x. Fair (s 0) (s 1) (x 0) (x 1) × (Backed hash s → Backed hash x)) flat.1
+    (priced code hash self sep meets flat.0 s, keepsBacked code hash self sep meets flat.0 s)
+
+-- With it, the gap between the balance and the recorded assets never shrinks.
+abbrev Covered : ℕ → Store → ℕ → Store → ℕ → Type 0
+Covered coin s b s1 b1 = s 3 % 2 ^ 160 ≡ coin → (s1 3 % 2 ^ 160 ≡ coin) × (s1 0 + b ≤ s 0 + b1)
+covered-rules : (coin : ℕ) → (hash : ℕ → ℕ → ℕ) → (self : ℕ) → (Own : Request → Reply → ℕ → ℕ → Type 0) → (Else : ℕ → ℕ → Type 0) →
+  Separate hash → Honest coin self Own Else → Closed hash self Own Else (Covered coin)
+covered-rules coin hash self Own Else sep honest = record {
+  idle = λ s b e. (e, omega);
+  chain = λ s s1 s2 b b1 b2 one two e. let x = one e in let y = two x.0 in (y.0, omega (x.1, y.1));
+  drift = λ s b b1 h e. (e, omega (honest.spares b b1 h));
+  sending = λ z g a o p w hz hw s b t e.
+    let c = calling hash self z g a o p w in
+    let to : a < 2 ^ 160 = omega t in
+    let mid : Store = debited c s in
+    let same : (i : ℕ) → i ≤ 1 ⊎ i ≡ 3 → i ≤ 3 → transferTo c s i ≡ s i =
+      λ i k low. clear hash sep mid a i (mid (slot c a) + o) to low ∙ clear hash sep s w i (s (slot c w) - o) hw low in
+    (ap (λ x. x % 2 ^ 160) (same 3 (inr refl) omega) ∙ e, omega (same 0 (inl omega) omega));
+  taking = λ z g a o p w hz hw apart s s1 s2 b b1 b2 b3 r d good one own two e.
+    let c = calling hash self z g a o p w in
+    let m = quote a (s 1) (s 0) in
+    let mid : Store = set (set s 0 (s 0 + a)) 1 (s 1 + m) in
+    let zero : depositTo c s 0 ≡ s 0 + a = clear hash sep mid w 0 (s (slot c w) + m) hw omega in
+    let three : depositTo c s 3 ≡ s 3 = clear hash sep mid w 3 (s (slot c w) + m) hw omega in
+    let there : depositTo c s 3 % 2 ^ 160 ≡ coin = ap (λ x. x % 2 ^ 160) three ∙ e in
+    let x = one there in
+    let y = two x.0 in
+    let got : b1 + a ≤ b2 = honest.collects w a b1 b2 r apart good
+      (subst (λ t. Own (record { target = t; value = 0; sig = 599290589; args = push w (push self (push a nil)) }) r b1 b2) there own) in
+    (y.0, omega (x.1, y.1, zero, got));
+  paying = λ z g a o p w hz hw apart s s1 s2 b b1 b2 b3 r d good one own two e.
+    let c = calling hash self z g a o p w in
+    let n = quote a (s 0) (s 1) in
+    let mid : Store = set (set s 0 (s 0 - n)) 1 (s 1 - a) in
+    let zero : redeemTo c s 0 ≡ s 0 - n = clear hash sep mid w 0 (s (slot c w) - a) hw omega in
+    let three : redeemTo c s 3 ≡ s 3 = clear hash sep mid w 3 (s (slot c w) - a) hw omega in
+    let there : redeemTo c s 3 % 2 ^ 160 ≡ coin = ap (λ x. x % 2 ^ 160) three ∙ e in
+    let x = one there in
+    let y = two x.0 in
+    let small : n ≤ s 0 = redeem-funded (s 0) (s 1) a (omega d) in
+    let gone : b1 ≤ b2 + n = honest.pays w n b1 b2 r good
+      (subst (λ t. Own (record { target = t; value = 0; sig = 2835717307; args = push w (push n nil) }) r b1 b2) there own) in
+    (y.0, omega (x.1, y.1, zero, gone, small));
+}
+
+-- Once other code is done, the vault has at least the assets that it records.
+abbrev pub Funded : ℕ → Type 1
+Funded code = (hash : ℕ → ℕ → ℕ) → (coin self : ℕ) → (Own : Request → Reply → ℕ → ℕ → Type 0) → (Else : ℕ → ℕ → Type 0) →
+  Separate hash → Honest coin self Own Else → (s s1 : Store) → (b b1 : ℕ) → s 3 % 2 ^ 160 ≡ coin → s 0 ≤ b →
+  Live code hash self Own Else outside s b s1 b1 → s1 0 ≤ b1
+funded-run : (code : ℕ) → Meeting code → Funded code
+funded-run code meets hash coin self Own Else sep honest s s1 b b1 e start run =
+  let gap : Covered coin s b s1 b1 =
+    every-run code hash self Own Else (Covered coin) meets sep (covered-rules coin hash self Own Else sep honest) outside s s1 b b1 run in
+  omega ((gap e).1, start)
+
+pub rattleSerial : Serializes rattleImage
+rattleSerial = serializes rattleImage rattleMeets
+pub soliditySerial : Serializes solidityImage
+soliditySerial = serializes solidityImage (λ c db s. solidityMeets c db)
+pub rattleSteady : Steady rattleImage
+rattleSteady = steady rattleImage rattleMeets
+pub soliditySteady : Steady solidityImage
+soliditySteady = steady solidityImage (λ c db s. solidityMeets c db)
+pub rattleFunded : Funded rattleImage
+rattleFunded = funded-run rattleImage rattleMeets
+pub solidityFunded : Funded solidityImage
+solidityFunded = funded-run solidityImage (λ c db s. solidityMeets c db)
+
+-- The vault in storage is then one that calls of main.rt's functions leave.
+abbrev pub Mirrored : ℕ → Type 1
+Mirrored code = (hash : ℕ → ℕ → ℕ) → (self : ℕ) → (Own : Request → Reply → ℕ → ℕ → Type 0) → (Else : ℕ → ℕ → Type 0) → Separate hash →
+  (v : ledger.Ledger) → (s s1 : Store) → (b : ℕ) → Stored hash v s → Glimpse code hash self Own Else s b s1 →
+  (calls : Calls) × ((w : ledger.Ledger) × (Trace hash self calls v w × Stored hash w s1))
+mirrored : (code : ℕ) → Serializes code → Mirrors code → Mirrored code
+mirrored code flat mirror hash self Own Else sep v s s1 b st seen =
+  let line : Serial code hash self s s1 = flat hash self Own Else sep s s1 b seen in
+  let end : (w : ledger.Ledger) × (Trace hash self line.0 v w × Stored hash w (play code hash self line.0 s)) =
+    mirror hash self sep line.0 v s st in
+  (line.0, (end.0, (end.1.0, subst (Stored hash end.0) line.1 end.1.1)))
+pub rattleMirrored : Mirrored rattleImage
+rattleMirrored = mirrored rattleImage rattleSerial rattleMirrors
+pub solidityMirrored : Mirrored solidityImage
+solidityMirrored = mirrored solidityImage soliditySerial solidityMirrors
+
+-- Whatever can happen around one runtime can happen around the other.
+abbrev pub Runs : ℕ → ℕ → Type 1
+Runs one two = (hash : ℕ → ℕ → ℕ) → (self : ℕ) → (Own : Request → Reply → ℕ → ℕ → Type 0) → (Else : ℕ → ℕ → Type 0) → Separate hash →
+  (s s1 : Store) → (b b1 : ℕ) → Live one hash self Own Else outside s b s1 b1 → Live two hash self Own Else outside s b s1 b1
+pub rattleRuns : Runs rattleImage solidityImage
+rattleRuns hash self Own Else sep s s1 b b1 =
+  switch rattleImage solidityImage hash self Own Else
+    (λ c db e small who. equivalent c db (subst Separate (sym e) sep) small who) outside s s1 b b1
+pub solidityRuns : Runs solidityImage rattleImage
+solidityRuns hash self Own Else sep s s1 b b1 =
+  switch solidityImage rattleImage hash self Own Else
+    (λ c db e small who. sym (equivalent c db (subst Separate (sym e) sep) small who)) outside s s1 b b1

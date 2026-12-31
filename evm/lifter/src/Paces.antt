@@ -1,0 +1,201 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- A place in memory that a loop moves on by one word each time round, as it writes a list. A fact may say that it is no more
+-- than a number and 32 times the word that counts the rounds. That stays true, as both grow; and it bounds the place, as the
+-- word that counts is less than the list's length, which is small. A place is also bounded if a fact bounds one that is only a
+-- number away from it, as where free memory begins before and after some of it is taken, or if all words of the sum are small.
+from Prim.Native.Nat use ℕ, ◌*◌, ◌+◌, ◌%◌, ◌<◌, ◌≤◌, ◌^◌
+from lifter.Places use Facts, Known, Place, ROOM, both_true, broad, broad-is, denied, denied-is, either_true, good-small, left, more-not, most_of, most_of-is, numbered, place-is, place_of, right
+from lifter.Terms use Exp, Fair, Scene, duo, eval, num, same
+from lifter.World use W, binary
+from native.Bool use eqb, eqb-eq-true_iff, leb, leb-eq-true_iff, ltb, ltb-eq-false_iff, ltb-eq-true_iff
+from native.Nat use mod-eq_of_lt, mod-le
+from std.Bool use Bool, cond, false, true, ◌&&◌
+from std.List use List, [], ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+-- What such a fact is about: the place, the number and the word that counts.
+abbrev pub pace : Exp → ℕ → Exp → Exp
+pace x k y = duo 17 x (duo 1 (num k) (duo 2 (num 32) y))
+
+abbrev one_word : List Exp → Option Exp
+one_word (x ∷ []) = some x
+one_word _ = none
+
+-- Whether both have moved on, the place by no more than 32 times as much.
+abbrev on_from : Facts → Option Place → Option Place → ℕ → Bool
+on_from f (some p) (some q) k = elim (one_word p.base) [ none ↦ false | some x ↦ elim (one_word q.base) [ none ↦ false
+  | some y ↦ denied f (pace x k y) && (leb p.off (32 * q.off) && ltb k ROOM) ] ]
+on_from f _ _ k = false
+
+abbrev counts_less : Facts → Exp × ℕ → Exp → ℕ → ℕ → Bool
+counts_less f p x a b = elim (numbered (left (right p.0))) [ none ↦ false
+  | some k ↦ elim (same p.0 (pace x k.0 (right (right (right p.0))))) [ none ↦ false
+    | some _ ↦ (eqb p.1 0 && leb (a + k.0 + 2 ^ 48) b) && broad f 43 (right (right (right p.0))) ] ]
+abbrev bounded_by : Facts → Facts → Exp → ℕ → ℕ → Bool
+bounded_by f [] x a b = false
+bounded_by f (p ∷ g) x a b = cond (counts_less f p x a b) true (bounded_by f g x a b)
+
+-- The words of two sums, if they are the same.
+abbrev pub same_base : (xs ys : List Exp) → Option (xs ≡ ys)
+same_base [] [] = some refl
+same_base (x ∷ xs) (y ∷ ys) = elim (same x y) [ none ↦ none | some p ↦ elim (same_base xs ys) [ none ↦ none | some q ↦ some (λ i. p i ∷ q i) ] ]
+same_base _ _ = none
+
+-- Whether a fact says that a place is no more than a number, and this one is only so far from it that it's no more than b.
+abbrev says_near : Facts → Place → ℕ → Exp × ℕ → Bool
+says_near f q b p = eqb p.1 0 && elim (numbered (right p.0)) [ none ↦ false
+  | some m ↦ (leb m.0 (b + 2 ^ 32) && ltb m.0 W) && elim (same p.0 (duo 17 (left p.0) (num m.0))) [ none ↦ false
+    | some _ ↦ elim (place_of f (left p.0)) [ none ↦ false | some y ↦ leb (m.0 + q.off) (b + y.off) && elim (same_base q.base y.base) [ none ↦ false | some _ ↦ true ] ] ] ]
+abbrev pub near_by : Facts → Facts → Place → ℕ → Bool
+near_by f [] q b = false
+near_by f (p ∷ g) q b = cond (says_near f q b p) true (near_by f g q b)
+
+abbrev in_bounds : Facts → Option Place → ℕ → Bool
+in_bounds f none b = false
+in_bounds f (some p) b = ltb b W && cond (near_by f f p b) true (cond (leb (p.off + most_of f p.base) b) true (elim (one_word p.base) [ none ↦ false | some x ↦ bounded_by f f x p.off b ]))
+
+-- Whether the answer to `is this place more than that` is no for one of these reasons.
+abbrev pub paced : Facts → Exp → Bool
+paced f e = elim (numbered (right e)) [
+    some b ↦ elim (same e (duo 17 (left e) (num b.0))) [ none ↦ false | some _ ↦ in_bounds f (place_of f (left e)) b.0 ]
+  | none ↦ elim (numbered (left (right e))) [ none ↦ false
+    | some k ↦ elim (same e (pace (left e) k.0 (right (right (right e))))) [ none ↦ false
+      | some _ ↦ on_from f (place_of f (left e)) (place_of f (right (right (right e)))) k.0 ] ] ]
+
+at_most : (k y : ℕ) → binary 1 (k % W) (binary 2 (32 % W) y) ≤ k + 32 * y
+unfolding binary
+at_most k y = omega (mod-le (k % W + 32 % W * y % W) W, mod-le (32 % W * y) W, mod-le k W)
+
+just : (k y : ℕ) → k < ROOM → y < ROOM → binary 1 (k % W) (binary 2 (32 % W) y) ≡ k + 32 * y
+unfolding binary
+just k y a b = omega (a, b)
+
+not-more : (a b : ℕ) → a ≤ b → binary 17 a b ≡ 0
+unfolding binary
+not-more a b l = ap lifter.World.bit ((ltb-eq-false_iff b a).1 l)
+
+mod _ {Rest : Type 0} (G : Scene Rest) (fair : Fair G) (f : Facts) (kn : Known G f) where
+  abbrev va : Exp → ℕ
+  va = eval G
+
+  one_word-is : (xs : List Exp) → (x : Exp) → one_word xs ≡ some x → lifter.Places.sums G xs ≡ va x
+  one_word-is [] x h = absurd (grind_qf h)
+  one_word-is (y ∷ []) x h = omega (ap va (lifter.Places.some-is y x h))
+  one_word-is (y ∷ z ∷ zs) x h = absurd (grind_qf h)
+
+  on_from-is : (e i : Exp) → (k : ℕ) → (p q : Option Place) → place_of f e ≡ p → place_of f i ≡ q → on_from f p q k ≡ true → va (pace e k i) ≡ 0
+  on_from-is e i k none q u v h = absurd (grind_qf h)
+  on_from-is e i k (some p) none u v h = absurd (grind_qf h)
+  on_from-is e i k (some p) (some q) u v h = first (one_word p.base) refl h
+    where
+      done : (x y : Exp) → one_word p.base ≡ some x → one_word q.base ≡ some y → (denied f (pace x k y) && (leb p.off (32 * q.off) && ltb k ROOM)) ≡ true → va (pace e k i) ≡ 0
+      done x y s t h = let a : _ = both_true _ _ h in let b : _ = both_true _ _ (a.1) in
+        let m : _ = place-is G fair f kn e p u in let n : _ = place-is G fair f kn i q v in
+        let l : va x ≤ k + 32 * va y = omega (more-not _ _ (denied-is G fair f kn (pace x k y) (a.0)), at_most k (va y)) in
+        not-more (va e) _ (omega (l, m.0, n.0, one_word-is p.base x s, one_word-is q.base y t, (leb-eq-true_iff _ _).0 (b.0),
+          just k (va i) ((ltb-eq-true_iff _ _).0 (b.1)) (omega (n.0, good-small G q (n.1)))))
+      second : (x : Exp) → one_word p.base ≡ some x → (o : Option Exp) → one_word q.base ≡ o →
+        elim o [ none ↦ false | some y ↦ denied f (pace x k y) && (leb p.off (32 * q.off) && ltb k ROOM) ] ≡ true → va (pace e k i) ≡ 0
+      second x s none t h = absurd (grind_qf h)
+      second x s (some y) t h = done x y s t h
+      first : (o : Option Exp) → one_word p.base ≡ o → elim o [ none ↦ false | some x ↦ elim (one_word q.base) [ none ↦ false
+        | some y ↦ denied f (pace x k y) && (leb p.off (32 * q.off) && ltb k ROOM) ] ] ≡ true → va (pace e k i) ≡ 0
+      first none s h = absurd (grind_qf h)
+      first (some x) s h = second x s (one_word q.base) refl h
+
+  counts_less-is : (p : Exp × ℕ) → va p.0 ≡ p.1 % W → (x : Exp) → (a b : ℕ) → counts_less f p x a b ≡ true → a + va x ≤ b
+  counts_less-is p kp x a b h = go (numbered (left (right p.0))) h
+    where
+      Y : Exp
+      Y = right (right (right p.0))
+      it : (k : ℕ) → (o : Option (p.0 ≡ pace x k Y)) → elim o [ none ↦ false | some _ ↦ (eqb p.1 0 && leb (a + k + 2 ^ 48) b) && broad f 43 Y ] ≡ true → a + va x ≤ b
+      it k none h = absurd (grind_qf h)
+      it k (some q) h = let u : _ = both_true _ _ h in let v : _ = both_true _ _ (u.0) in
+        omega (more-not _ _ (sym (ap va q) ∙ kp ∙ ap (λ t. t % W) ((eqb-eq-true_iff _ _).0 (v.0))), at_most k (va Y), (leb-eq-true_iff _ _).0 (v.1), broad-is G fair f kn 43 Y (u.1))
+      go : (o : Option ((v : ℕ) × (left (right p.0) ≡ num v))) → elim o [ none ↦ false
+        | some k ↦ elim (same p.0 (pace x k.0 Y)) [ none ↦ false | some _ ↦ (eqb p.1 0 && leb (a + k.0 + 2 ^ 48) b) && broad f 43 Y ] ] ≡ true → a + va x ≤ b
+      go none h = absurd (grind_qf h)
+      go (some k) h = it k.0 (same p.0 (pace x k.0 Y)) h
+
+  bounded_by-is : (g : Facts) → Known G g → (x : Exp) → (a b : ℕ) → bounded_by f g x a b ≡ true → a + va x ≤ b
+  bounded_by-is [] kg x a b h = absurd (grind_qf h)
+  bounded_by-is (p ∷ g) kg x a b h = go (either_true _ _ h) (bounded_by-is g (kg.1) x a b)
+    where
+      go : (counts_less f p x a b ≡ true) ⊎ (bounded_by f g x a b ≡ true) → (bounded_by f g x a b ≡ true → a + va x ≤ b) → a + va x ≤ b
+      go (inl r) k = counts_less-is p (kg.0) x a b r
+      go (inr r) k = k r
+
+  says_near-is : (q : Place) → (b : ℕ) → (p : Exp × ℕ) → va p.0 ≡ p.1 % W → says_near f q b p ≡ true → q.off + lifter.Places.sums G q.base ≤ b
+  says_near-is q b p kp h = let u : _ = both_true _ _ h in go (numbered (right p.0)) ((eqb-eq-true_iff _ _).0 (u.0)) (u.1)
+    where
+      L : Exp
+      L = left p.0
+      last : (m : ℕ) → m < W → va p.0 ≡ 0 → p.0 ≡ duo 17 L (num m) → (y : Place) → place_of f L ≡ some y → leb (m + q.off) (b + y.off) ≡ true → (o : Option (q.base ≡ y.base)) →
+        elim o [ none ↦ false | some _ ↦ true ] ≡ true → q.off + lifter.Places.sums G q.base ≤ b
+      last m l z e y py c none h = absurd (grind_qf h)
+      last m l z e y py c (some s) h =
+        omega (more-not (va L) (m % W) (sym (ap va e) ∙ z), mod-eq_of_lt {n = m} {m = W} l, (place-is G fair f kn L y py).0, ap (lifter.Places.sums G) s, (leb-eq-true_iff _ _).0 c)
+      placed : (m : ℕ) → m < W → va p.0 ≡ 0 → p.0 ≡ duo 17 L (num m) → (o : Option Place) → place_of f L ≡ o →
+        elim o [ none ↦ false | some y ↦ leb (m + q.off) (b + y.off) && elim (same_base q.base y.base) [ none ↦ false | some _ ↦ true ] ] ≡ true → q.off + lifter.Places.sums G q.base ≤ b
+      placed m l z e none py h = absurd (grind_qf h)
+      placed m l z e (some y) py h = let v : _ = both_true _ _ h in last m l z e y py (v.0) (same_base q.base y.base) (v.1)
+      it : (m : ℕ) → m < W → va p.0 ≡ 0 → (o : Option (p.0 ≡ duo 17 L (num m))) → elim o [ none ↦ false
+        | some _ ↦ elim (place_of f L) [ none ↦ false | some y ↦ leb (m + q.off) (b + y.off) && elim (same_base q.base y.base) [ none ↦ false | some _ ↦ true ] ] ] ≡ true → q.off + lifter.Places.sums G q.base ≤ b
+      it m l z none h = absurd (grind_qf h)
+      it m l z (some e) h = placed m l z e (place_of f L) refl h
+      go : (o : Option ((v : ℕ) × (right p.0 ≡ num v))) → p.1 ≡ 0 → elim o [ none ↦ false
+        | some m ↦ (leb m.0 (b + 2 ^ 32) && ltb m.0 W) && elim (same p.0 (duo 17 L (num m.0))) [ none ↦ false
+          | some _ ↦ elim (place_of f L) [ none ↦ false | some y ↦ leb (m.0 + q.off) (b + y.off) && elim (same_base q.base y.base) [ none ↦ false | some _ ↦ true ] ] ] ] ≡ true → q.off + lifter.Places.sums G q.base ≤ b
+      go none z h = absurd (grind_qf h)
+      go (some m) z h = let v : _ = both_true _ _ h in let w : _ = both_true _ _ (v.0) in
+        it m.0 ((ltb-eq-true_iff _ _).0 (w.1)) (kp ∙ ap (λ t. t % W) z) (same p.0 (duo 17 L (num m.0))) (v.1)
+
+  near_by-is : (g : Facts) → Known G g → (q : Place) → (b : ℕ) → near_by f g q b ≡ true → q.off + lifter.Places.sums G q.base ≤ b
+  near_by-is [] kg q b h = absurd (grind_qf h)
+  near_by-is (p ∷ g) kg q b h = go (either_true _ _ h) (near_by-is g (kg.1) q b)
+    where
+      go : (says_near f q b p ≡ true) ⊎ (near_by f g q b ≡ true) → (near_by f g q b ≡ true → q.off + lifter.Places.sums G q.base ≤ b) → q.off + lifter.Places.sums G q.base ≤ b
+      go (inl r) k = says_near-is q b p (kg.0) r
+      go (inr r) k = k r
+
+  in_bounds-is : (e : Exp) → (b : ℕ) → (p : Option Place) → place_of f e ≡ p → in_bounds f p b ≡ true → va (duo 17 e (num b)) ≡ 0
+  in_bounds-is e b none u h = absurd (grind_qf h)
+  in_bounds-is e b (some p) u h = let v : _ = both_true _ _ h in first (either_true _ _ (v.1)) ((ltb-eq-true_iff _ _).0 (v.0))
+    where
+      done : p.off + lifter.Places.sums G p.base ≤ b → b < W → va (duo 17 e (num b)) ≡ 0
+      done m l = not-more (va e) (b % W) (omega ((place-is G fair f kn e p u).0, m, mod-eq_of_lt {n = b} {m = W} l))
+      go : (o : Option Exp) → one_word p.base ≡ o → elim o [ none ↦ false | some x ↦ bounded_by f f x p.off b ] ≡ true → b < W → va (duo 17 e (num b)) ≡ 0
+      go none s h l = absurd (grind_qf h)
+      go (some x) s h l = done (omega (one_word-is p.base x s, bounded_by-is f kn x p.off b h)) l
+      Counts : Bool
+      Counts = elim (one_word p.base) [ none ↦ false | some x ↦ bounded_by f f x p.off b ]
+      second : (leb (p.off + most_of f p.base) b ≡ true) ⊎ (Counts ≡ true) → b < W → va (duo 17 e (num b)) ≡ 0
+      second (inl r) l = done (omega ((leb-eq-true_iff _ _).0 r, most_of-is G fair f kn p.base ((place-is G fair f kn e p u).1.0))) l
+      second (inr r) l = go (one_word p.base) refl r l
+      first : (near_by f f p b ≡ true) ⊎ (cond (leb (p.off + most_of f p.base) b) true Counts ≡ true) → b < W → va (duo 17 e (num b)) ≡ 0
+      first (inl r) l = done (near_by-is f kn p b r) l
+      first (inr r) l = second (either_true _ _ r) l
+
+  pub paced-is : (e : Exp) → paced f e ≡ true → va e ≡ 0
+  paced-is e h = go (numbered (right e)) h
+    where
+      R : Exp
+      R = right (right (right e))
+      Second : Option ((v : ℕ) × (left (right e) ≡ num v)) → Bool
+      Second o = elim o [ none ↦ false | some k ↦ elim (same e (pace (left e) k.0 R)) [ none ↦ false | some _ ↦ on_from f (place_of f (left e)) (place_of f R) k.0 ] ]
+      number : (b : ℕ) → (o : Option (e ≡ duo 17 (left e) (num b))) → elim o [ none ↦ false | some _ ↦ in_bounds f (place_of f (left e)) b ] ≡ true → va e ≡ 0
+      number b none h = absurd (grind_qf h)
+      number b (some q) h = ap va q ∙ in_bounds-is (left e) b (place_of f (left e)) refl h
+      counted : (k : ℕ) → (o : Option (e ≡ pace (left e) k R)) → elim o [ none ↦ false | some _ ↦ on_from f (place_of f (left e)) (place_of f R) k ] ≡ true → va e ≡ 0
+      counted k none h = absurd (grind_qf h)
+      counted k (some q) h = ap va q ∙ on_from-is (left e) R k (place_of f (left e)) (place_of f R) refl refl h
+      second : (o : Option ((v : ℕ) × (left (right e) ≡ num v))) → Second o ≡ true → va e ≡ 0
+      second none h = absurd (grind_qf h)
+      second (some k) h = counted k.0 (same e (pace (left e) k.0 R)) h
+      go : (o : Option ((v : ℕ) × (right e ≡ num v))) → elim o [
+          some b ↦ elim (same e (duo 17 (left e) (num b.0))) [ none ↦ false | some _ ↦ in_bounds f (place_of f (left e)) b.0 ]
+        | none ↦ Second (numbered (left (right e))) ] ≡ true → va e ≡ 0
+      go none h = second (numbered (left (right e))) h
+      go (some b) h = number b.0 (same e (duo 17 (left e) (num b.0))) h

@@ -1,0 +1,198 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- Programs without a stack, and how a block of bytecode becomes one.
+--
+-- A block starts with some words, its variables 0, 1, and so on. Each instruction that gives a word
+-- makes one more variable. Code is a list of blocks, given with each block's number of
+-- words and whether the address to return to is beneath them. If any of that is wrong, the block
+-- becomes `stuck`, about which nothing is proved.
+from Prim.Native.Nat use ℕ, suc, zero, ◌+◌
+from lifter.Machine use Instructions, Shape, len, nth, put, silent, take, unknown, valued
+from native.Bool use eqb, leb, ltb
+from std.Bool use Bool, cond, false, true
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Option use Option, none, some
+
+pub data Instr : Type 0 where
+  push : ℕ → ℕ → Instr
+  dup : ℕ → Instr
+  swap : ℕ → Instr
+  pop jump jumpi dest counter : Instr
+  op : ℕ → Instr
+
+pub data Operand : Type 0 where
+  var : ℕ → Operand
+  lit : ℕ → Operand
+
+pub data Body : Type 0 where
+  given : ℕ → List Operand → Body → Body
+  done : ℕ → List Operand → Body → Body
+  final : ℕ → List Operand → Body
+  goto : ℕ → List Operand → Body
+  branch : Operand → ℕ → List Operand → Body → Body
+  call : ℕ → List Operand → ℕ → List Operand → Body
+  return : List Operand → Body
+  -- To a block that ends the run, so what else is on the stack doesn't matter.
+  leave : ℕ → List Operand → Body
+  guard : Operand → ℕ → List Operand → Body → Body
+  stuck : Body
+
+-- `room` is how high the stack can get above what the caller has on it, before the function returns.
+pub record Block : Type 0 where
+  pub words : ℕ
+  pub inside : Bool
+  pub function : Bool
+  pub ending : Bool
+  pub room : ℕ
+  pub code : List Instr
+
+abbrev pub Table : Type 0
+Table = ℕ → Option Block
+
+-- What is known of a word on the stack.
+pub data Item : Type 0 where
+  val : Operand → Item
+  back : Item
+
+abbrev pub try {ℓ} : {A : Type ℓ} → Option A → (A → Body) → Body
+try none f = stuck
+try (some x) f = f x
+
+abbrev pub if : Bool → Body → Body
+if true b = b
+if false b = stuck
+
+abbrev pub also : Operand → Option (List Operand) → Option (List Operand)
+also x none = none
+also x (some xs) = some (x ∷ xs)
+
+-- The words of a stack that has to end with the address to return to, or has none.
+abbrev pub split : Bool → List Item → Option (List Operand)
+split true [] = none
+split false [] = some []
+split b (val x ∷ s) = also x (split b s)
+split true (back ∷ []) = some []
+split true (back ∷ x ∷ s) = none
+split false (back ∷ s) = none
+
+abbrev pub variables : ℕ → ℕ → List Item
+variables from zero = []
+variables from (suc n) = val (var from) ∷ variables (suc from) n
+
+abbrev pub beneath : {A : Type 0} → Bool → A → List A
+beneath true x = x ∷ []
+beneath false x = []
+
+abbrev pub start : Block → List Item
+start b = variables 0 b.words ++ beneath b.inside back
+
+mod _ (shape : ℕ → Shape) (T : Table) (room : ℕ) where
+  abbrev pub continue : ℕ → List Item → Body
+  continue l s = try (T l) λ b. cond b.function stuck
+    (if (leb b.room room) (try (split b.inside s) λ xs. goto l xs))
+
+  -- A call, to a function `f` whose arguments and the address to return to are on top.
+  abbrev pub enter : ℕ → Block → List Item × List Item → Body
+  enter f b (xs, val (lit k) ∷ s) = try (T k) λ c. try (split false xs) λ args.
+    try (split c.inside s) λ kept.
+      cond c.function stuck (if b.inside (if (ltb 0 k) (if (leb c.room room) (if (leb (len s + b.room) room) (call f args k kept)))))
+  enter f b _ = stuck
+
+  abbrev pub quit : Block → List Item × List Item → (List Operand → Body) → Body
+  quit b p f = try (split false p.0) λ xs. cond b.inside stuck (if (leb (len p.1 + b.room) room) (f xs))
+
+  abbrev pub leap : Item → List Item → Body
+  leap back s = try (split false s) return
+  leap (val (var i)) s = stuck
+  leap (val (lit l)) s = if (ltb 0 l) (try (T l) λ b. cond b.function (try (take b.words s) (enter l b))
+    (cond b.ending (try (take b.words s) λ p. quit b p (leave l)) (continue l s)))
+
+  abbrev pub maybe : Item → Item → List Item → Body → Body
+  maybe (val (lit l)) (val x) s next = if (ltb 0 l) (try (T l) λ b. cond b.function stuck
+    (cond b.ending (try (take b.words s) λ p. quit b p λ xs. guard x l xs next)
+      (if (leb b.room room) (try (split b.inside s) λ xs. branch x l xs next))))
+  maybe _ _ s next = stuck
+
+  abbrev pub acting : ℕ → Shape → ℕ → List Item → (ℕ → List Item → Body) → Body
+  acting o unknown n s next = stuck
+  acting o (valued k) n s next = try (take k s) λ p. try (split false p.0) λ xs.
+    if (ltb (len p.1) room) (given o xs (next (suc n) (val (var n) ∷ p.1)))
+  acting o (silent k) n s next = try (take k s) λ p. try (split false p.0) λ xs. done o xs (next n p.1)
+  acting o (Shape.final k) n s next = try (take k s) λ p. try (split false p.0) λ xs. Body.final o xs
+
+  abbrev pub lift : List Instr → ℕ → ℕ → List Item → Body
+  lift [] pc n s = continue pc s
+  lift (push k v ∷ is) pc n s = if (ltb (len s) room) (lift is (pc + suc k) n (val (lit v) ∷ s))
+  lift (dup i ∷ is) pc n s = if (ltb (len s) room) (try (nth i s) λ x. lift is (pc + 1) n (x ∷ s))
+  lift (swap i ∷ is) pc n [] = stuck
+  lift (swap i ∷ is) pc n (x ∷ s) = try (nth i s) λ y. lift is (pc + 1) n (y ∷ put i x s)
+  lift (pop ∷ is) pc n [] = stuck
+  lift (pop ∷ is) pc n (x ∷ s) = lift is (pc + 1) n s
+  lift (dest ∷ is) pc n s = lift is (pc + 1) n s
+  lift (counter ∷ is) pc n s = if (ltb (len s) room) (lift is (pc + 1) n (val (lit pc) ∷ s))
+  lift (jump ∷ is) pc n [] = stuck
+  lift (jump ∷ is) pc n (x ∷ s) = leap x s
+  lift (jumpi ∷ is) pc n [] = stuck
+  lift (jumpi ∷ is) pc n (x ∷ []) = stuck
+  lift (jumpi ∷ is) pc n (x ∷ y ∷ s) = maybe x y s (lift is (pc + 1) n s)
+  lift (op o ∷ is) pc n s = acting o (shape o) n s (λ m t. lift is (pc + 1) m t)
+
+-- How such a program runs. `nothing` is for a program that is stuck, or not done in time.
+pub data Result (V O : Type 0) : Type 0 where
+  returned : List ℕ → V → Result V O
+  halted : O → Result V O
+  nothing : Result V O
+
+abbrev pub Values : Type 0
+Values = ℕ → ℕ
+
+abbrev pub value : Values → Operand → ℕ
+value e (var i) = e i
+value e (lit n) = n
+
+abbrev pub values : Values → List Operand → List ℕ
+values e [] = []
+values e (x ∷ xs) = value e x ∷ values e xs
+
+abbrev pub word : List ℕ → Values
+word [] i = 0
+word (x ∷ xs) zero = x
+word (x ∷ xs) (suc i) = word xs i
+
+abbrev pub with_new : Values → ℕ → ℕ → Values
+with_new e n x i = cond (eqb i n) x (e i)
+
+abbrev pub after : {V O : Type 0} → Result V O → (List ℕ → V → Result V O) → Result V O
+after (returned xs v) f = f xs v
+after (halted o) f = halted o
+after nothing f = nothing
+
+abbrev pub only : {V O : Type 0} → Result V O → Result V O
+only (returned xs v) = nothing
+only (halted o) = halted o
+only nothing = nothing
+
+mod _ {V O : Type 0} (I : Instructions V O) where
+  abbrev pub play : (ℕ → List ℕ → V → Result V O) → Body → Values → ℕ → V → Result V O
+  play E (given o xs b) e n v = cond (I.allows o (values e xs) v)
+    (play E b (with_new e n (I.gives o (values e xs) v)) (suc n) (I.leaves o (values e xs) v)) (halted I.breaks)
+  play E (done o xs b) e n v = cond (I.allows o (values e xs) v) (play E b e n (I.leaves o (values e xs) v)) (halted I.breaks)
+  play E (Body.final o xs) e n v = cond (I.allows o (values e xs) v) (halted (I.ends o (values e xs) v)) (halted I.breaks)
+  play E (goto l xs) e n v = E l (values e xs) v
+  play E (branch x l xs b) e n v = cond (eqb (value e x) 0) (play E b e n v) (E l (values e xs) v)
+  play E (call f xs k ys) e n v = after (E f (values e xs) v) (λ r w. E k (r ++ values e ys) w)
+  play E (return xs) e n v = returned (values e xs) v
+  play E (leave l xs) e n v = only (E l (values e xs) v)
+  play E (guard x l xs b) e n v = cond (eqb (value e x) 0) (play E b e n v) (only (E l (values e xs) v))
+  play E stuck e n v = nothing
+
+  abbrev pub body_of : Table → ℕ → Block → Body
+  body_of T l b = lift I.shape T b.room b.code l b.words (start b)
+
+  abbrev pub begin : Table → ℕ → Option Block → (ℕ → List ℕ → V → Result V O) → List ℕ → V → Result V O
+  begin T l none E xs v = nothing
+  begin T l (some b) E xs v = cond (eqb (len xs) b.words) (play E (body_of T l b) (word xs) b.words v) nothing
+
+  -- Runs the block at `l` with these words.
+  abbrev pub execute : Table → ℕ → ℕ → List ℕ → V → Result V O
+  execute T zero l xs v = nothing
+  execute T (suc fuel) l xs v = begin T l (T l) (execute T fuel) xs v

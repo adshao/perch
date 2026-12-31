@@ -1,0 +1,32 @@
+// SPDX-License-Identifier: Apache-2.0
+//! Ends to a call that undo it, with the same data as Solidity's `Panic(uint256)`.
+
+/// EVM: REVERT with panic 0x11
+pub fn overflow() -> ! {
+    panic!("overflow")
+}
+
+/// EVM: REVERT with panic 0x12
+pub fn zero_division() -> ! {
+    panic!("division by zero")
+}
+
+/// EVM: REVERT with panic 0x31
+pub fn nothing_left() -> ! {
+    panic!("nothing left")
+}
+
+/// EVM: REVERT with panic 0x21
+pub fn no_variant() -> ! {
+    panic!("not a value of the enum")
+}
+
+/// EVM: REVERT with panic 0x32
+pub fn out_of_range() -> ! {
+    panic!("out of range")
+}
+
+/// EVM: REVERT with panic 0x41
+pub fn too_long() -> ! {
+    panic!("too much memory")
+}

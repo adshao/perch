@@ -1,0 +1,73 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- Whether a word is at least some number: a fact says so, or it is a sum that didn't go over with such a word in it.
+from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌%◌, ◌<◌, ◌≤◌
+from lifter.Places use Facts, Known, both_true, denied, denied-is, either_true, less-not, more-not
+from lifter.Sums use adds, adds-is, is, is-is
+from lifter.Terms use Exp, Fair, Scene, asked, atom, code_at, recalled, duo, eval, eval-small, got, hashed, held, input, kept, long, named, num, reply, trio, uno
+from lifter.World use W, binary
+from native.Bool use eqb, eqb-eq-true_iff
+from native.Nat use mod-eq_of_lt
+from std.Bool use Bool, cond, true, ◌&&◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, subst, sym, ◌≡◌
+
+abbrev pub at_least : Facts → ℕ → Exp → Bool
+at_least f n e = cond (is e (num n)) true (denied f (duo 16 e (num n)))
+
+abbrev pub reaches : Facts → ℕ → Exp → Bool
+reaches f n (duo o x y) =
+  cond (eqb o 1 && cond (is x (num n) && denied f (duo 17 y (num (W - 1 - n)))) true (cond (reaches f n x) true (reaches f n y) && adds f x y)) true (at_least f n (duo o x y))
+reaches f n e = at_least f n e
+
+mod _ {Rest : Type 0} (G : Scene Rest) (fair : Fair G) (f : Facts) (kn : Known G f) (n : ℕ) (fits : n < W) where
+  abbrev va : Exp → ℕ
+  va = eval G
+
+  at_least-is : (e : Exp) → at_least f n e ≡ true → n ≤ va e
+  unfolding binary
+  at_least-is e h = go (either_true _ _ h)
+    where
+      go : (is e (num n) ≡ true) ⊎ (denied f (duo 16 e (num n)) ≡ true) → n ≤ va e
+      go (inl q) = omega (ap va (is-is e (num n) q), mod-eq_of_lt {n = n} {m = W} fits)
+      go (inr q) = omega (less-not (va e) (n % W) (denied-is G fair f kn _ q), mod-eq_of_lt {n = n} {m = W} fits)
+
+  front : (y : ℕ) → y < W → y ≤ W - 1 - n → n ≤ binary 1 (n % W) y
+  unfolding binary
+  front y l m = omega (l, m, fits)
+
+  pub reaches-is : (e : Exp) → reaches f n e ≡ true → n ≤ va e
+  reaches-is (duo o x y) h = whole (reaches-is x) (reaches-is y) (either_true _ _ h)
+    where
+      Sum : Bool
+      Sum = cond (is x (num n) && denied f (duo 17 y (num (W - 1 - n)))) true (cond (reaches f n x) true (reaches f n y) && adds f x y)
+      whole : (reaches f n x ≡ true → n ≤ va x) → (reaches f n y ≡ true → n ≤ va y) → (eqb o 1 && Sum ≡ true) ⊎ (at_least f n (duo o x y) ≡ true) → n ≤ va (duo o x y)
+      whole hx hy (inr q) = at_least-is (duo o x y) q
+      whole hx hy (inl q) = let u : _ = both_true _ _ q in
+          subst (λ t. n ≤ t) (sym (ap (λ o. binary o (va x) (va y)) ((eqb-eq-true_iff o 1).0 (u.0)))) (on (either_true _ _ (u.1)))
+        where
+          on : (is x (num n) && denied f (duo 17 y (num (W - 1 - n))) ≡ true) ⊎ (cond (reaches f n x) true (reaches f n y) && adds f x y ≡ true) → n ≤ va (duo 1 x y)
+          on (inl h) = let v : _ = both_true _ _ h in subst (λ t. n ≤ binary 1 t (va y)) (sym (ap va (is-is x (num n) (v.0))))
+            (front (va y) (eval-small G fair y) (more (more-not (va y) ((W - 1 - n) % W) (denied-is G fair f kn _ (v.1)))))
+            where
+              more : va y ≤ (W - 1 - n) % W → va y ≤ W - 1 - n
+              more l = omega (l, mod-eq_of_lt {n = W - 1 - n} {m = W} omega)
+          on (inr h) = let v : _ = both_true _ _ h in either (either_true _ _ (v.0)) (adds-is G fair f kn x y (v.1))
+            where
+              either : (reaches f n x ≡ true) ⊎ (reaches f n y ≡ true) → va (duo 1 x y) ≡ va x + va y → n ≤ va (duo 1 x y)
+              either (inl p) e = omega (hx p, e)
+              either (inr p) e = omega (hy p, e)
+  reaches-is (num m) h = at_least-is (num m) h
+  reaches-is (atom i) h = at_least-is (atom i) h
+  reaches-is (input e) h = at_least-is (input e) h
+  reaches-is (code_at e) h = at_least-is (code_at e) h
+  reaches-is (recalled e) h = at_least-is (recalled e) h
+  reaches-is (held m e) h = at_least-is (held m e) h
+  reaches-is (kept m e) h = at_least-is (kept m e) h
+  reaches-is (got i) h = at_least-is (got i) h
+  reaches-is (long i) h = at_least-is (long i) h
+  reaches-is (reply i m) h = at_least-is (reply i m) h
+  reaches-is (uno o e) h = at_least-is (uno o e) h
+  reaches-is (trio o x y m) h = at_least-is (trio o x y m) h
+  reaches-is (hashed d) h = at_least-is (hashed d) h
+  reaches-is (asked o e i j) h = at_least-is (asked o e i j) h
+  reaches-is (named k e) h = at_least-is (named k e) h

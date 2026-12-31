@@ -1,0 +1,88 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- Invariants of every program that meets Vault, over all holders and calls.
+transferBacked : (c : Call) → (db : Store) → Env c → c.arg < 2 ^ 160 → c.other ≤ db (slot c c.caller) →
+  Backed c.keccak db → Backed c.keccak (transferTo c db)
+transferBacked c db env to small all people ok =
+  let k = slot c c.caller in
+  let j = slot c c.arg in
+  let mid : Store = debited c db in
+  let x = mid j + c.other in
+  let paid : sum (shares c.keccak mid) people + c.other ≤ db 1 =
+    lost c.caller (db 1) c.other (shares c.keccak db) (shares c.keccak mid) env.1
+      (elsewhere c.keccak env.0 db c.caller (db k - c.other) env.1) small (set-same db k (db k - c.other)) all people ok in
+  let got : sum (shares c.keccak (transferTo c db)) people ≤ sum (shares c.keccak mid) people + c.other =
+    gained c.arg (sum (shares c.keccak mid) people) c.other (shares c.keccak mid) (shares c.keccak (transferTo c db))
+      (elsewhere c.keccak env.0 mid c.arg x to) (set-same mid j x) people ok omega in
+  let supply : transferTo c db 1 ≡ db 1 =
+    clear c.keccak env.0 mid c.arg 1 x to omega ∙ clear c.keccak env.0 db c.caller 1 (db k - c.other) env.1 omega in
+  omega (paid, got, supply)
+
+-- One rule for every call, by the four cases of the statement.
+byCases : {A B C : Type 0} → (P : Outcome → Type 0) → {x u v w z : Outcome} →
+  A ⊎ (A → ⊥) → B ⊎ (B → ⊥) → C ⊎ (C → ⊥) →
+  (A → x ≡ u) × (B → x ≡ v) × (C → x ≡ w) × ((A → ⊥) → (B → ⊥) → (C → ⊥) → x ≡ z) →
+  (A → P u) → (B → P v) → (C → P w) → P z → P x
+byCases P (inl a) q r f pu pv pw pz = subst P (sym (f.0 a)) (pu a)
+byCases P (inr i) (inl b) r f pu pv pw pz = subst P (sym (f.1 b)) (pv b)
+byCases P (inr i) (inr j) (inl k) f pu pv pw pz = subst P (sym (f.2 k)) (pw k)
+byCases P (inr i) (inr j) (inr k) f pu pv pw pz = subst P (sym (f.3 i j k)) pz
+
+pub staysBacked : (c : Call) → (db : Store) → (o : Outcome) → Env c → Vault c db o →
+  Backed c.keccak db → Backed c.keccak (after o db)
+staysBacked c db o env meets all =
+  byCases (λ z. Backed c.keccak (after z db)) (deposits? c db) (redeems? c db) (transfers? c db) meets
+    (λ d. depositBacked c db env all)
+    (λ r. redeemBacked c db env (omega r) all)
+    (λ t. transferBacked c db env (omega t) (omega t) all)
+    all
+
+-- The value of a share never falls.
+pub keepsPrice : (c : Call) → (db : Store) → (o : Outcome) → Env c → Vault c db o →
+  Fair (db 0) (db 1) (after o db 0) (after o db 1)
+keepsPrice c db o env meets =
+  let k = slot c c.caller in
+  byCases (λ z. Fair (db 0) (db 1) (after z db 0) (after z db 1)) (deposits? c db) (redeems? c db) (transfers? c db) meets
+    (λ d. depositFair c db env)
+    (λ r. redeemFair c db env (omega r))
+    (λ t.
+      let to : c.arg < 2 ^ 160 = omega t in
+      let mid : Store = debited c db in
+      let x = mid (slot c c.arg) + c.other in
+      let same : (i : ℕ) → i ≤ 1 → transferTo c db i ≡ db i =
+        λ i low. clear c.keccak env.0 mid c.arg i x to omega ∙ clear c.keccak env.0 db c.caller i (db k - c.other) env.1 omega in
+      subst (λ a. Fair (db 0) (db 1) a (transferTo c db 1)) (sym (same 0 omega))
+        (subst (λ s. Fair (db 0) (db 1) (db 0) s) (sym (same 1 omega)) omega))
+    omega
+
+keepsBacked : (code : ℕ) → (hash : ℕ → ℕ → ℕ) → (self : ℕ) → Separate hash →
+  ((c : Call) → (db : Store) → Separate c.keccak → c.size < 2 ^ 64 → c.caller < 2 ^ 160 → Vault c db (invoke code c db)) →
+  (calls : Calls) → (db : Store) → Backed hash db → Backed hash (play code hash self calls db)
+keepsBacked code hash self sep meets none db all = all
+keepsBacked code hash self sep meets (next z s a o p w hz hw rest) db all =
+  let c : Call = record { size = z; sig = s; arg = a; other = o; payment = p; caller = w; self = self; keccak = hash } in
+  keepsBacked code hash self sep meets rest (after (invoke code c db) db)
+    (staysBacked c db (invoke code c db) (sep, hw) (meets c db sep hz hw) all)
+
+emptySum : (people : Stack) → sum (λ a. 0) people ≡ 0
+emptySum nil = refl
+emptySum (push a rest) = omega (emptySum rest)
+abbrev pub empty : Store
+empty = λ k. 0
+emptyBacked : (hash : ℕ → ℕ → ℕ) → Backed hash empty
+emptyBacked hash people ok = omega (emptySum people)
+
+-- From an empty vault, no history lets holders own more than exists.
+pub rattleSolvent : (hash : ℕ → ℕ → ℕ) → (self : ℕ) → Separate hash → (calls : Calls) → Backed hash (play rattleImage hash self calls empty)
+rattleSolvent hash self sep calls =
+  keepsBacked rattleImage hash self sep rattleMeets calls empty (emptyBacked hash)
+pub soliditySolvent : (hash : ℕ → ℕ → ℕ) → (self : ℕ) → Separate hash → (calls : Calls) → Backed hash (play solidityImage hash self calls empty)
+soliditySolvent hash self sep calls =
+  keepsBacked solidityImage hash self sep (λ c db s. solidityMeets c db) calls empty (emptyBacked hash)
+
+pub sameHistory : (hash : ℕ → ℕ → ℕ) → (self : ℕ) → Separate hash → (calls : Calls) → (db : Store) →
+  play rattleImage hash self calls db ≡ play solidityImage hash self calls db
+sameHistory hash self sep none db = refl
+sameHistory hash self sep (next z s a o p w hz hw rest) db =
+  let c : Call = record { size = z; sig = s; arg = a; other = o; payment = p; caller = w; self = self; keccak = hash } in
+  ap (λ x. play rattleImage hash self rest (after x db)) (equivalent c db sep hz hw)
+  ∙ sameHistory hash self sep rest (after (invoke solidityImage c db) db)

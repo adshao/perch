@@ -1,0 +1,26 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- Facts about writes to storage.
+setWhen : (o : Ordering) → (f : Store) → (k v j : ℕ) → Order j k o → k ≢ j → isEq o v (f j) ≡ f j
+setWhen lt f k v j h n = refl
+setWhen eq f k v j h n = absurd (n (sym h))
+setWhen gt f k v j h n = refl
+pub set-other : (f : Store) → (k v j : ℕ) → k ≢ j → set f k v j ≡ f j
+set-other f k v j n = setWhen (compare j k) f k v j (order j k) n
+
+atWhen : (o : Ordering) → (v w j : ℕ) → Order j j o → isEq o v w ≡ v
+atWhen lt v w j h = absurd omega
+atWhen eq v w j h = refl
+atWhen gt v w j h = absurd omega
+pub set-same : (f : Store) → (k v : ℕ) → set f k v k ≡ v
+set-same f k v = atWhen (compare k k) v (f k) k (order k k)
+
+-- Writes to different slots may trade places.
+swapWhen : (o p : Ordering) → (k v j w i f : ℕ) → Order i j o → Order i k p → k ≢ j →
+  isEq o w (isEq p v f) ≡ isEq p v (isEq o w f)
+swapWhen eq eq k v j w i f h g n = absurd omega
+swapWhen lt p k v j w i f h g n = refl
+swapWhen gt p k v j w i f h g n = refl
+swapWhen eq lt k v j w i f h g n = refl
+swapWhen eq gt k v j w i f h g n = refl
+pub set-swap : (f : Store) → (k v j w : ℕ) → k ≢ j → set (set f k v) j w ≡ set (set f j w) k v
+set-swap f k v j w n = λ t i. swapWhen (compare i j) (compare i k) k v j w i (f i) (order i j) (order i k) n t

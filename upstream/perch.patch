@@ -1,0 +1,2194 @@
+diff --git a/antt/Cargo.lock b/antt/Cargo.lock
+index ea385ff15..29ca3ab16 100644
+--- a/antt/Cargo.lock
++++ b/antt/Cargo.lock
+@@ -176,6 +176,9 @@ dependencies = [
+ [[package]]
+ name = "antt-proved-store"
+ version = "0.0.0"
++dependencies = [
++ "libc",
++]
+ 
+ [[package]]
+ name = "antt-proved-wide"
+diff --git a/antt/DOWNSTREAM.md b/antt/DOWNSTREAM.md
+new file mode 100644
+index 000000000..9a13078cb
+--- /dev/null
++++ b/antt/DOWNSTREAM.md
+@@ -0,0 +1,8 @@
++# Changes to AnTT in this fork
++
++* AnTT builds and runs on Apple Silicon. The store of the `proved` kernel uses private anonymous mappings there. It leaves out Linux's advice on huge pages and on unused pages, so it can hold memory for longer.
++* AnTT keeps a cache on macOS too. It tells builds apart by the UUID that Apple's linker writes into the program, as it does on Linux by the build id. See [artifact.rs](crates/antt-elab/src/artifact.rs).
++* [tests.rs](kernels/proved/store/src/life/tests.rs) covers the reuse of memory and the size limits.
++* `make -C antt dev` builds AnTT and checks a small library with the `new` kernel. `make -C antt release-check` tests the store and runs both kernels.
++
++The theorem that the `proved` kernel is sound assumes Linux system calls. It says nothing about the store on macOS. See [the kernel's limits](docs/kernel/proved.md). For a result that matters, check the core file again on Linux.
+diff --git a/antt/Makefile b/antt/Makefile
+new file mode 100644
+index 000000000..5c13f33ee
+--- /dev/null
++++ b/antt/Makefile
+@@ -0,0 +1,14 @@
++# SPDX-License-Identifier: Apache-2.0
++.DEFAULT_GOAL := dev
++.PHONY: dev release-check build
++build:
++	cargo build --locked -p antt -p antt-core
++
++dev: build
++	target/debug/antt print --no-cache smoke/src/Lib.antt > target/smoke.core.antt
++	target/debug/antt-core --kernel new target/smoke.core.antt
++
++release-check: build
++	cargo test --locked -p antt-proved-store --lib
++	target/debug/antt print --no-cache smoke/src/Lib.antt > target/smoke.core.antt
++	target/debug/antt-core --kernel both target/smoke.core.antt
+diff --git a/antt/README.md b/antt/README.md
+index e4bd253a3..4b101a05e 100644
+--- a/antt/README.md
++++ b/antt/README.md
+@@ -1,5 +1,7 @@
+ # AnTT
+ 
++Modified by this fork, 2026-12-21. See [the changes](DOWNSTREAM.md).
++
+ Research preview. Not maintained and not accepting contributions.
+ 
+ Copyright 2026 Anthropic PBC
+diff --git a/antt/crates/antt-core/src/lib.rs b/antt/crates/antt-core/src/lib.rs
+index 6094230de..9becdaba8 100644
+--- a/antt/crates/antt-core/src/lib.rs
++++ b/antt/crates/antt-core/src/lib.rs
+@@ -1,5 +1,6 @@
+ // Copyright 2026 Anthropic PBC
+ // SPDX-License-Identifier: Apache-2.0
++// Modified by this fork, 2026-12-21. See CHANGES.md in the root.
+ 
+ //! A checker with no elaborator (docs/core-checker.md). The proved kernel, the new one or each in turn checks, from nothing, the items of core texts (`.core.antt`) and of the whole checked files in folders
+ //! and `ar` archives (`.a`). An input must follow those that it uses.
+@@ -240,8 +241,10 @@ fn begin(asked: &Asked, stack: StackBudget, kernel: &str, more: More) -> Result<
+         let set = NativeRegistry::new(antt_native::ALL).select(natives);
+         g = g.with_natives(set.map_err(|e| (2, in_words(&e).to_string()))?);
+     }
+-    if kernel == "proved" && !cfg!(target_os = "linux") {
+-        let why = "the proved kernel runs on Linux alone; use --kernel new";
++    if kernel == "proved"
++        && !cfg!(any(target_os = "linux", all(target_os = "macos", target_arch = "aarch64")))
++    {
++        let why = "the proved kernel requires Linux or macOS arm64; use --kernel new";
+         return Err((2, why.into()));
+     }
+     // (the kernels bind operations by their numbers)
+diff --git a/antt/crates/antt-elab/src/artifact.rs b/antt/crates/antt-elab/src/artifact.rs
+index 49c11bc7a..bbc201f06 100644
+--- a/antt/crates/antt-elab/src/artifact.rs
++++ b/antt/crates/antt-elab/src/artifact.rs
+@@ -452,6 +452,7 @@ fn build_stamp() -> &'static (String, Option<String>) {
+ /// a note inside the file ([`build_id_of`]). Read from the file the process was started from:
+ /// `/proc/self/exe` opens that file even after a rebuild has put another at its path. `Err`: why
+ /// there is none to read, and what to do about it.
++#[cfg(not(target_os = "macos"))]
+ fn linker_build_id() -> Result<String, String> {
+     let mut exe = std::fs::File::open("/proc/self/exe").map_err(|e| {
+         format!("it cannot open its own executable to read the build id (/proc/self/exe: {e}). antt finds its executable through /proc, as on Linux: on a system without it there is no cache")
+@@ -461,10 +462,61 @@ fn linker_build_id() -> Result<String, String> {
+     })
+ }
+ 
++/// The running executable's UUID, in hex: what Apple's linker makes of the file it writes, as others make a build id.
++/// macOS has no `/proc`, so the file is opened by its path. Were another put there since the process began, the stamp of
++/// the sources, which is compiled in, still tells a build of other sources of this crate from this one.
++#[cfg(target_os = "macos")]
++fn linker_build_id() -> Result<String, String> {
++    let mut exe = std::env::current_exe().and_then(std::fs::File::open).map_err(|e| {
++        format!("it cannot open its own executable to read the UUID that the linker wrote ({e})")
++    })?;
++    uuid_of(&mut exe).ok_or_else(|| {
++        "its executable has no UUID that antt can read, which is the one a linker writes into a 64-bit little-endian Mach-O file unless it is given -no_uuid".to_string()
++    })
++}
++
++/// The UUID of a 64-bit little-endian Mach-O file, in hex; `None` for any other file, for one linked without a UUID, and
++/// for one whose headers do not hold together. The load commands follow the file's header of 32 bytes. Each begins with
++/// its kind and its length, four bytes each.
++#[cfg(any(test, target_os = "macos"))]
++fn uuid_of(file: &mut (impl std::io::Read + std::io::Seek)) -> Option<String> {
++    const LC_UUID: u32 = 0x1b;
++    let u32_at =
++        |b: &[u8], at: usize| Some(u32::from_le_bytes(b.get(at..at + 4)?.try_into().ok()?));
++    let mut head = [0u8; 32];
++    file.seek(std::io::SeekFrom::Start(0)).ok()?;
++    file.read_exact(&mut head).ok()?;
++    if head[..4] != [0xcf, 0xfa, 0xed, 0xfe] {
++        return None;
++    }
++    let (count, size) = (u32_at(&head, 16)?, u32_at(&head, 20)?);
++    // (the commands are a few KB; a longer table is not read)
++    if size > 1 << 20 {
++        return None;
++    }
++    let mut commands = vec![0u8; size as usize];
++    file.read_exact(&mut commands).ok()?;
++    let mut rest = &commands[..];
++    for _ in 0..count {
++        let (kind, len) = (u32_at(rest, 0)?, u32_at(rest, 4)? as usize);
++        if len < 8 {
++            return None;
++        }
++        let command = rest.get(..len)?;
++        if kind == LC_UUID {
++            let id = command.get(8..24)?;
++            return Some(id.iter().map(|b| format!("{b:02x}")).collect());
++        }
++        rest = &rest[len..];
++    }
++    None
++}
++
+ /// The GNU build id of a 64-bit little-endian ELF file, in hex; `None` for any other file, for one
+ /// linked without a build id, and for one whose headers do not hold together. It is the note
+ /// named `GNU` of type 3 in a `PT_NOTE` segment. Three reads where the first such segment holds it:
+ /// the file header, the table of program headers, the segment.
++#[cfg(any(test, not(target_os = "macos")))]
+ fn build_id_of(file: &mut (impl std::io::Read + std::io::Seek)) -> Option<String> {
+     use std::io::SeekFrom;
+     let u16_at =
+@@ -519,6 +571,7 @@ fn build_id_of(file: &mut (impl std::io::Read + std::io::Seek)) -> Option<String
+ 
+ /// The build id among `notes`. Each note has the lengths of its name and its contents and its type, four bytes each,
+ /// then the name and the contents, each followed by padding up to an offset that is a multiple of `to`.
++#[cfg(any(test, not(target_os = "macos")))]
+ fn build_id_among(notes: &[u8], to: usize) -> Option<String> {
+     const NT_GNU_BUILD_ID: usize = 3;
+     let u32_at =
+@@ -6488,10 +6541,55 @@ mod header_tests {
+         assert_eq!(read(b"#!/bin/sh\n".to_vec()), None);
+     }
+ 
++    /// The UUID is the contents of the load command that has one, wherever among the commands it stands; a file that has
++    /// none, or does not hold together, gives none.
++    #[test]
++    fn a_uuid_is_read_from_its_load_command_and_from_nothing_else() {
++        let file = |commands: &[(u32, &[u8])]| -> Vec<u8> {
++            let mut all = Vec::new();
++            for (kind, contents) in commands {
++                all.extend(kind.to_le_bytes());
++                all.extend((8 + contents.len() as u32).to_le_bytes());
++                all.extend(*contents);
++            }
++            let mut f = vec![0u8; 32];
++            f[..4].copy_from_slice(&[0xcf, 0xfa, 0xed, 0xfe]);
++            f[16..20].copy_from_slice(&(commands.len() as u32).to_le_bytes());
++            f[20..24].copy_from_slice(&(all.len() as u32).to_le_bytes());
++            f.extend(all);
++            f
++        };
++        let read = |bytes: Vec<u8>| uuid_of(&mut std::io::Cursor::new(bytes));
++        let id: Vec<u8> = (0..16).collect();
++        let want = Some("000102030405060708090a0b0c0d0e0f");
++        let whole = file(&[(0x19, &[7; 64]), (0x1b, &id), (2, &[0; 16])]);
++        assert_eq!(read(whole.clone()).as_deref(), want);
++        assert_eq!(read(file(&[(0x1b, &id)])).as_deref(), want);
++        // no such command, one that is too short, no commands
++        assert_eq!(read(file(&[(0x19, &[7; 64])])), None);
++        assert_eq!(read(file(&[(0x1b, &id[..15])])), None);
++        assert_eq!(read(file(&[])), None);
++        // a command of no length, one that runs past the table, more commands than there are, a cut file, another kind
++        for len in [0u32, 4, 1 << 16] {
++            let mut bad = whole.clone();
++            bad[36..40].copy_from_slice(&len.to_le_bytes());
++            assert_eq!(read(bad), None, "{len}");
++        }
++        let mut more = file(&[(0x19, &[7; 64])]);
++        more[16..20].copy_from_slice(&9u32.to_le_bytes());
++        assert_eq!(read(more), None);
++        for cut in [0, 10, 32, 60, whole.len() - 1] {
++            assert_eq!(read(whole[..cut].to_vec()), None, "{cut}");
++        }
++        let mut other = whole.clone();
++        other[0] = 0xce; // (32-bit)
++        assert_eq!(read(other), None);
++    }
++
+     /// The build's stamp joins a hash of the sources with the executable's build id, and
+     /// the hash covers this crate and the workspace crates it depends on, as `build.rs` reads
+     /// them off the manifests: a new one changes this list, to be renewed knowingly.
+-    #[cfg(target_os = "linux")]
++    #[cfg(any(target_os = "linux", target_os = "macos"))]
+     #[test]
+     fn the_build_stamp_names_sources_and_executable() {
+         let (stamp, unidentified) = build_stamp();
+diff --git a/antt/kernels/proved/store/Cargo.toml b/antt/kernels/proved/store/Cargo.toml
+index 407c3c5ae..c722e4d34 100644
+--- a/antt/kernels/proved/store/Cargo.toml
++++ b/antt/kernels/proved/store/Cargo.toml
+@@ -1,5 +1,6 @@
+ # Copyright 2026 Anthropic PBC
+ # SPDX-License-Identifier: Apache-2.0
++# Modified by this fork, 2026-12-21. See CHANGES.md in the root.
+ 
+ # The trees and memo tables of the proved kernel (docs/kernel/proved.md).
+ [package]
+@@ -9,3 +10,6 @@ publish.workspace = true
+ 
+ [lints]
+ workspace = true
++
++[target.'cfg(target_os = "macos")'.dependencies]
++libc.workspace = true
+diff --git a/antt/kernels/proved/store/src/life/tests.rs b/antt/kernels/proved/store/src/life/tests.rs
+index 15f232a13..57dc113f8 100644
+--- a/antt/kernels/proved/store/src/life/tests.rs
++++ b/antt/kernels/proved/store/src/life/tests.rs
+@@ -1,5 +1,6 @@
+ // Copyright 2026 Anthropic PBC
+ // SPDX-License-Identifier: Apache-2.0
++// Modified by this fork, 2026-12-21. See CHANGES.md in the root.
+ 
+ //! The proof leaves out raw.rs, and that equal trees are one word. Both are tested here against plain data.
+ 
+@@ -185,6 +186,7 @@ fn the_limit_unwinds() {
+ }
+ 
+ /// If not, it has run the test again in a process of its own, under a limit of 1 GiB.
++#[cfg(target_os = "linux")]
+ fn is_limited(test: &str) -> bool {
+     let inner = std::env::var("LIMITED").is_ok();
+     for flag in ["-v", "-d"].into_iter().filter(|_| !inner) {
+@@ -201,6 +203,7 @@ fn is_limited(test: &str) -> bool {
+ }
+ 
+ /// Makes a chain of nodes until there is no room, and reads it back.
++#[cfg(target_os = "linux")]
+ fn fill(h: &mut Heap) -> usize {
+     let (mut t, mut count) = (none(), 0);
+     let grow = std::panic::AssertUnwindSafe(|| {
+@@ -219,6 +222,7 @@ fn fill(h: &mut Heap) -> usize {
+ 
+ #[test]
+ #[cfg_attr(miri, ignore = "it starts a process")]
++#[cfg(target_os = "linux")]
+ fn heaps_take_what_they_need_and_give_it_back() {
+     if is_limited("life::tests::heaps_take_what_they_need_and_give_it_back") {
+         // SAFETY: no tree outlives `fill`.
+@@ -232,3 +236,27 @@ fn heaps_take_what_they_need_and_give_it_back() {
+         assert!(fill(&mut lasting) > 1 << 29);
+     }
+ }
++
++// Darwin does not implement Linux /proc limits. Exercise reset above KEPT,
++// the new logical limit, and reuse of the same arena without Linux advice.
++#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
++#[test]
++fn darwin_reuses_a_large_arena_with_a_smaller_limit() {
++    // SAFETY: no tree survives a reset.
++    let (mut h, mut memo) = unsafe { new(false, 0, 1 << 25) };
++    for _ in 0..2 {
++        reset(&mut h, &mut memo, 1 << 25);
++        let mut t = none();
++        for k in 0..130_000 {
++            t = mk(&mut h, 24, k % 2, &[t; 16]);
++        }
++        assert!(used(&h) > 1 << 24);
++        assert!(same((0..130_000).fold(t, |v, _| kid(v, 15)), none()));
++        reset(&mut h, &mut memo, 1 << 12);
++        assert_eq!(used(&h), 0);
++        let end = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
++            (0..4096).fold(none(), |v, _| mk(&mut h, 20, 0, &[v]))
++        }));
++        assert!(end.is_err_and(|e| e.is::<Full>()) && used(&h) <= 4096);
++    }
++}
+diff --git a/antt/kernels/proved/store/src/raw.rs b/antt/kernels/proved/store/src/raw.rs
+index 352763ab5..9c430aacd 100644
+--- a/antt/kernels/proved/store/src/raw.rs
++++ b/antt/kernels/proved/store/src/raw.rs
+@@ -1,5 +1,6 @@
+ // Copyright 2026 Anthropic PBC
+ // SPDX-License-Identifier: Apache-2.0
++// Modified by this fork, 2026-12-21. See CHANGES.md in the root.
+ 
+ //! TRUSTED: nodes in memory. The proof's class `Raw` states what it assumes of this file:
+ //! a node reads back as it was made, and a link or a cell holds only what was put there.
+@@ -60,14 +61,19 @@ pub struct Cells {
+ unsafe extern "C" {
+     fn mmap(at: usize, len: usize, prot: i32, flags: i32, fd: i32, offset: i64) -> usize;
+     fn munmap(at: usize, len: usize) -> i32;
++    #[cfg(not(target_os = "macos"))]
+     fn madvise(at: usize, len: usize, advice: i32) -> i32;
+ }
+ 
+ /// Fresh memory at that address, or anywhere if it is 0. It replaces no mapping.
+ fn map(at: usize, len: usize) -> Option<usize> {
+-    // read and write; private, anonymous, not reserved
++    // Darwin has different mmap flags. Never use MAP_FIXED.
++    #[cfg(target_os = "macos")]
++    let flags = libc::MAP_PRIVATE | libc::MAP_ANON;
++    #[cfg(not(target_os = "macos"))]
++    let flags = 0x4022;
+     // SAFETY: the address is a hint, so nothing that is mapped moves.
+-    let base = unsafe { mmap(at, len, 3, 0x4022, -1, 0) };
++    let base = unsafe { mmap(at, len, 3, flags, -1, 0) };
+     if base != usize::MAX && (at != 0 && base != at || (base + len) >> 48 != 0) {
+         // SAFETY: it was made just now.
+         unsafe { munmap(base, len) };
+@@ -76,6 +82,12 @@ fn map(at: usize, len: usize) -> Option<usize> {
+     (base != usize::MAX).then_some(base)
+ }
+ 
++// Linux huge-page and discard advice have no role in the proof.
++// On Darwin keep the mapping until the arena is dropped.
++#[cfg(target_os = "macos")]
++fn large_pages(_: &Arena) {}
++
++#[cfg(not(target_os = "macos"))]
+ /// Asks for large pages past the first 8 MiB.
+ fn large_pages(a: &Arena) {
+     // SAFETY: the range is within the mapping, or empty, and this advice changes no byte.
+@@ -149,6 +161,7 @@ pub fn reset(a: &mut Arena, c: &mut Cells, bytes: usize) {
+         a.size = KEPT;
+     } else if used(a) > KEPT {
+         // SAFETY: the same.
++        #[cfg(not(target_os = "macos"))]
+         unsafe { madvise(a.base + KEPT, used(a) - KEPT, 4) };
+     }
+     a.limit = bytes.min(a.most);
+diff --git a/antt/smoke/antt-project.json b/antt/smoke/antt-project.json
+new file mode 100644
+index 000000000..07e4886d4
+--- /dev/null
++++ b/antt/smoke/antt-project.json
+@@ -0,0 +1 @@
++{"name":"smoke"}
+diff --git a/antt/smoke/src/Lib.antt b/antt/smoke/src/Lib.antt
+new file mode 100644
+index 000000000..24dadabfc
+--- /dev/null
++++ b/antt/smoke/src/Lib.antt
+@@ -0,0 +1,10 @@
++-- SPDX-License-Identifier: Apache-2.0
++pub data Bit : Type 0 where
++  off on : Bit
++
++abbrev flip : Bit → Bit
++flip off = on
++flip on = off
++
++pub checkFlip : (i : 𝕀) → Bit [ i = 0 ↦ flip on | i = 1 ↦ off ]
++checkFlip i = off
+diff --git a/rattle/compiler/backend/abi/ffi/foreign/src/rust.rt b/rattle/compiler/backend/abi/ffi/foreign/src/rust.rt
+index 6178ff541..bef396a9a 100644
+--- a/rattle/compiler/backend/abi/ffi/foreign/src/rust.rt
++++ b/rattle/compiler/backend/abi/ffi/foreign/src/rust.rt
+@@ -1,5 +1,6 @@
+ // Copyright 2026 Anthropic PBC
+ // SPDX-License-Identifier: Apache-2.0
++// Modified by this fork, 2026-12-21. See CHANGES.md in the root.
+ 
+ //! What a function of an `extern "Rust"` block can take and return.
+ 
+@@ -211,12 +212,14 @@ fn primitive(head: Head) -> Option<&'static str> {
+         Scalar::Int(IntTy::U32) => "u32",
+         Scalar::Int(IntTy::U64) => "u64",
+         Scalar::Int(IntTy::U128) => "u128",
++        Scalar::Int(IntTy::U256) => "u256",
+         Scalar::Int(IntTy::Usize) => "usize",
+         Scalar::Int(IntTy::I8) => "i8",
+         Scalar::Int(IntTy::I16) => "i16",
+         Scalar::Int(IntTy::I32) => "i32",
+         Scalar::Int(IntTy::I64) => "i64",
+         Scalar::Int(IntTy::I128) => "i128",
++        Scalar::Int(IntTy::I256) => "i256",
+         Scalar::Int(IntTy::Isize) => "isize",
+         Scalar::Float(FloatTy::Binary32) => "f32",
+         Scalar::Float(FloatTy::Binary64) => "f64",
+diff --git a/rattle/compiler/backend/abi/layout/src/concrete.rt b/rattle/compiler/backend/abi/layout/src/concrete.rt
+index c0fc6e0c6..03757ddc6 100644
+--- a/rattle/compiler/backend/abi/layout/src/concrete.rt
++++ b/rattle/compiler/backend/abi/layout/src/concrete.rt
+@@ -1,5 +1,6 @@
+ // Copyright 2026 Anthropic PBC
+ // SPDX-License-Identifier: Apache-2.0
++// Modified by this fork, 2026-12-21. See CHANGES.md in the root.
+ 
+ //! Handles for types, const arguments and witnesses.
+ 
+@@ -100,6 +101,7 @@ impl Concrete {
+             Ty::Int(IntTy::U64) | Ty::Usize => 14,
+             Ty::Int(IntTy::I64) | Ty::Isize => 15,
+             Ty::Int(IntTy::U128) => 16,
++            Ty::Int(IntTy::U256 | IntTy::I256) => panic!("256-bit integer requires the EVM target"),
+             Ty::Int(IntTy::I128) => 17,
+             Ty::Term(_) => unreachable!(),
+         };
+diff --git a/rattle/compiler/backend/abi/layout/src/layout.rt b/rattle/compiler/backend/abi/layout/src/layout.rt
+index 52421719e..fd0ca0bf2 100644
+--- a/rattle/compiler/backend/abi/layout/src/layout.rt
++++ b/rattle/compiler/backend/abi/layout/src/layout.rt
+@@ -1,5 +1,6 @@
+ // Copyright 2026 Anthropic PBC
+ // SPDX-License-Identifier: Apache-2.0
++// Modified by this fork, 2026-12-21. See CHANGES.md in the root.
+ 
+ //! Sizes, alignments and niches.
+ 
+@@ -170,6 +171,7 @@ pub(crate) fn int_size(int: IntTy) -> u64
+         IntTy::U32 | IntTy::I32 => 4,
+         IntTy::U64 | IntTy::I64 => 8,
+         IntTy::U128 | IntTy::I128 => 16,
++        IntTy::U256 | IntTy::I256 => panic!("256-bit integer requires the EVM target"),
+     }
+ }
+ 
+diff --git a/rattle/compiler/backend/abi/tables/recipes/src/format.rt b/rattle/compiler/backend/abi/tables/recipes/src/format.rt
+index b8d448995..7850ad331 100644
+--- a/rattle/compiler/backend/abi/tables/recipes/src/format.rt
++++ b/rattle/compiler/backend/abi/tables/recipes/src/format.rt
+@@ -1,5 +1,6 @@
+ // Copyright 2026 Anthropic PBC
+ // SPDX-License-Identifier: Apache-2.0
++// Modified by this fork, 2026-12-21. See CHANGES.md in the root.
+ 
+ //! Where things are in a table and in a recipe. See `model/src/Format.antt`.
+ 
+@@ -251,6 +252,7 @@ pub fn scalar_index(ty: Ty) -> u16
+         Ty::MaybeNan(Format::Binary32) => 14,
+         Ty::MaybeNan(Format::Binary64) => 15,
+         Ty::Int(IntTy::U128) => 16,
++        Ty::Int(IntTy::U256 | IntTy::I256) => panic!("256-bit integer requires the EVM target"),
+         Ty::Int(IntTy::I128) => 17,
+         Ty::Term(_) => unreachable!(),
+     }
+diff --git a/rattle/compiler/backend/codegen/baseline/src/frame.rt b/rattle/compiler/backend/codegen/baseline/src/frame.rt
+index f060fab61..66a94e979 100644
+--- a/rattle/compiler/backend/codegen/baseline/src/frame.rt
++++ b/rattle/compiler/backend/codegen/baseline/src/frame.rt
+@@ -1,5 +1,6 @@
+ // Copyright 2026 Anthropic PBC
+ // SPDX-License-Identifier: Apache-2.0
++// Modified by this fork, 2026-12-21. See CHANGES.md in the root.
+ 
+ //! Where a function keeps its locals.
+ //!
+@@ -491,6 +492,7 @@ impl Repr {
+             Ty::Usize | Ty::RawPointer | Ty::NonNull => Repr::Scalar(Scalar::Int(IntTy::U64)),
+             Ty::Isize => Repr::Scalar(Scalar::Int(IntTy::I64)),
+             Ty::Int(IntTy::U128 | IntTy::I128) => Repr::Fixed(16, scalar_shape(ty, layouts)),
++            Ty::Int(IntTy::U256 | IntTy::I256) => panic!("256-bit integer requires the EVM target"),
+             Ty::Int(ty) => Repr::Scalar(Scalar::Int(ty)),
+             Ty::Float(format) | Ty::MaybeNan(format) => Repr::Scalar(Scalar::Float(format)),
+             Ty::Term(_) => unreachable!(),
+diff --git a/rattle/compiler/backend/codegen/optimizing/lowering/src/scalar.rt b/rattle/compiler/backend/codegen/optimizing/lowering/src/scalar.rt
+index 46347ad15..8169d2e27 100644
+--- a/rattle/compiler/backend/codegen/optimizing/lowering/src/scalar.rt
++++ b/rattle/compiler/backend/codegen/optimizing/lowering/src/scalar.rt
+@@ -1,5 +1,6 @@
+ // Copyright 2026 Anthropic PBC
+ // SPDX-License-Identifier: Apache-2.0
++// Modified by this fork, 2026-12-21. See CHANGES.md in the root.
+ 
+ //! The types that operators work on.
+ 
+@@ -61,6 +62,7 @@ impl Scalar {
+             IntTy::U32 | IntTy::I32 => Width::W32,
+             IntTy::U64 | IntTy::I64 => Width::W64,
+             IntTy::U128 | IntTy::I128 => return Scalar::Long(signed),
++            IntTy::U256 | IntTy::I256 => panic!("256-bit integer requires the EVM target"),
+         };
+         Scalar::Int(Int { width, signed })
+     }
+diff --git a/rattle/compiler/backend/codegen/quick/src/data.rt b/rattle/compiler/backend/codegen/quick/src/data.rt
+index 698e45df8..60ccd3c42 100644
+--- a/rattle/compiler/backend/codegen/quick/src/data.rt
++++ b/rattle/compiler/backend/codegen/quick/src/data.rt
+@@ -1,5 +1,6 @@
+ // Copyright 2026 Anthropic PBC
+ // SPDX-License-Identifier: Apache-2.0
++// Modified by this fork, 2026-12-21. See CHANGES.md in the root.
+ 
+ //! Values of any type, as words. Both readers are built on this.
+ 
+@@ -308,6 +309,7 @@ impl Lowerer {
+             Ty::Int(IntTy::I32) => (Form::Signed, 4),
+             Ty::Int(IntTy::I64) | Ty::Isize => (Form::Signed, 8),
+             Ty::Int(IntTy::U128 | IntTy::I128) => (Form::Words, 16),
++            Ty::Int(IntTy::U256 | IntTy::I256) => panic!("256-bit integer requires the EVM target"),
+             Ty::Float(Format::Binary32) | Ty::MaybeNan(Format::Binary32) => (Form::Float, 4),
+             Ty::Float(Format::Binary64) | Ty::MaybeNan(Format::Binary64) => (Form::Float, 8),
+             _ => {
+diff --git a/rattle/compiler/backend/codegen/src/code/reprs.rt b/rattle/compiler/backend/codegen/src/code/reprs.rt
+index 71067a510..e9db2d3e9 100644
+--- a/rattle/compiler/backend/codegen/src/code/reprs.rt
++++ b/rattle/compiler/backend/codegen/src/code/reprs.rt
+@@ -1,5 +1,6 @@
+ // Copyright 2026 Anthropic PBC
+ // SPDX-License-Identifier: Apache-2.0
++// Modified by this fork, 2026-12-21. See CHANGES.md in the root.
+ 
+ //! The types that the one-pass backend has a form for.
+ 
+@@ -52,6 +53,7 @@ fn covers_scalar(ty: Ty, layouts: &Layouts<'_>) -> bool
+     ensures { IsTrue result → ¬ (repr_of_known (shapes_of layouts.now) (ty_of ty) ≡ no_repr) }
+ {
+     match ty {
++        Ty::Int(IntTy::U256 | IntTy::I256) => false,
+         Ty::Int(IntTy::U128 | IntTy::I128) => layouts.shape(ty).is_some(),
+         Ty::Term(_) => false,
+         _ => true,
+diff --git a/rattle/compiler/backend/passes/optimize/src/heuristics/vectors.rt b/rattle/compiler/backend/passes/optimize/src/heuristics/vectors.rt
+index 68a6ab4a5..248b129ee 100644
+--- a/rattle/compiler/backend/passes/optimize/src/heuristics/vectors.rt
++++ b/rattle/compiler/backend/passes/optimize/src/heuristics/vectors.rt
+@@ -1,5 +1,6 @@
+ // Copyright 2026 Anthropic PBC
+ // SPDX-License-Identifier: Apache-2.0
++// Modified by this fork, 2026-12-21. See CHANGES.md in the root.
+ 
+ //! The work on vectors that the optimizing backends leave alone. Inlining it would cost the whole
+ //! caller its optimized code.
+@@ -69,7 +70,7 @@ fn has_rare_type<'a>(mut terms: List<'a, Term<'a>>) -> bool {
+ fn is_rare_lane(lane: Ty) -> bool {
+     matches!(
+         lane,
+-        Ty::Bool | Ty::RawPointer | Ty::NonNull | Ty::Int(IntTy::U128 | IntTy::I128)
++        Ty::Bool | Ty::RawPointer | Ty::NonNull | Ty::Int(IntTy::U128 | IntTy::I128 | IntTy::U256 | IntTy::I256)
+     )
+ }
+ 
+diff --git a/rattle/compiler/backend/passes/optimize/src/passes/control/answers.rt b/rattle/compiler/backend/passes/optimize/src/passes/control/answers.rt
+index feb3b38e7..5daaea256 100644
+--- a/rattle/compiler/backend/passes/optimize/src/passes/control/answers.rt
++++ b/rattle/compiler/backend/passes/optimize/src/passes/control/answers.rt
+@@ -1,5 +1,6 @@
+ // Copyright 2026 Anthropic PBC
+ // SPDX-License-Identifier: Apache-2.0
++// Modified by this fork, 2026-12-21. See CHANGES.md in the root.
+ 
+ //! A return follows the call that gives its value, so that the call can be a jump. Lowering cuts a
+ //! narrow result to its width where anything else comes between.
+@@ -12,7 +13,7 @@ const MAX_EDGES: u32 = 8;
+ pub fn is_narrow(ty: Ty) -> bool {
+     match ty {
+         Ty::Bool => true,
+-        Ty::Int(int) => !matches!(int, IntTy::U64 | IntTy::I64 | IntTy::U128 | IntTy::I128),
++        Ty::Int(int) => !matches!(int, IntTy::U64 | IntTy::I64 | IntTy::U128 | IntTy::I128 | IntTy::U256 | IntTy::I256),
+         _ => false,
+     }
+ }
+diff --git a/rattle/compiler/backend/passes/quick-specialize/src/terms/own.rt b/rattle/compiler/backend/passes/quick-specialize/src/terms/own.rt
+index eec76c7d1..f59a7c6ea 100644
+--- a/rattle/compiler/backend/passes/quick-specialize/src/terms/own.rt
++++ b/rattle/compiler/backend/passes/quick-specialize/src/terms/own.rt
+@@ -1,5 +1,6 @@
+ // Copyright 2026 Anthropic PBC
+ // SPDX-License-Identifier: Apache-2.0
++// Modified by this fork, 2026-12-21. See CHANGES.md in the root.
+ 
+ //! Reads an item's terms.
+ 
+@@ -149,6 +150,7 @@ pub(crate) fn type_in(own: &Table<TermId>, ty: Ty) -> TermId
+         Ty::Int(IntTy::U64) => 12,
+         Ty::Int(IntTy::I64) => 13,
+         Ty::Int(IntTy::U128) => 14,
++        Ty::Int(IntTy::U256 | IntTy::I256) => panic!("256-bit integer requires the EVM target"),
+         Ty::Int(IntTy::I128) => 15,
+         Ty::Float(Format::Binary32) => 16,
+         Ty::Float(Format::Binary64) => 17,
+diff --git a/rattle/compiler/backend/passes/recursion/pass/src/turn.rt b/rattle/compiler/backend/passes/recursion/pass/src/turn.rt
+index e7e4d2ec4..2ac5e21c7 100644
+--- a/rattle/compiler/backend/passes/recursion/pass/src/turn.rt
++++ b/rattle/compiler/backend/passes/recursion/pass/src/turn.rt
+@@ -1,5 +1,6 @@
+ // Copyright 2026 Anthropic PBC
+ // SPDX-License-Identifier: Apache-2.0
++// Modified by this fork, 2026-12-21. See CHANGES.md in the root.
+ 
+ //! Writes one round of the loop.
+ 
+@@ -197,6 +198,7 @@ fn is_constant_of(word: Word, bits: u128) -> bool
+         Word::Sized(IntTy::U32 | IntTy::I32) => bits <= u32::MAX as u128,
+         Word::Sized(IntTy::U64 | IntTy::I64) => bits <= u64::MAX as u128,
+         Word::Sized(IntTy::U128 | IntTy::I128) => true,
++        Word::Sized(IntTy::U256 | IntTy::I256) => true,
+         Word::Usize | Word::Isize => bits <= i32::MAX as u128,
+     }
+ }
+diff --git a/rattle/compiler/elaborate/src/frame/sizes.rt b/rattle/compiler/elaborate/src/frame/sizes.rt
+index 50db7c421..1f64dfe21 100644
+--- a/rattle/compiler/elaborate/src/frame/sizes.rt
++++ b/rattle/compiler/elaborate/src/frame/sizes.rt
+@@ -1,5 +1,6 @@
+ // Copyright 2026 Anthropic PBC
+ // SPDX-License-Identifier: Apache-2.0
++// Modified by this fork, 2026-12-21. See CHANGES.md in the root.
+ 
+ //! Roughly how large a type is. A wrong guess only wastes memory or time.
+ 
+@@ -49,7 +50,7 @@ fn own_size(cx: &Context<'_>, ty: Ty) -> u32
+     requires known { HasTy cx.now.types ty }
+ {
+     match cx.types.head(ty) {
+-        Head::Scalar(Scalar::Int(int)) => int.mask().count_ones() / 8,
++        Head::Scalar(Scalar::Int(int)) => int.target_width() / 8,
+         Head::Scalar(Scalar::Bool) => 1,
+         Head::Scalar(Scalar::Unit) | Head::Never => 0,
+         Head::Scalar(_) | Head::Reference(_) | Head::Pointer { .. } | Head::Function { .. } => WORD,
+diff --git a/rattle/compiler/interpreter/src/language/wide.rt b/rattle/compiler/interpreter/src/language/wide.rt
+index ca82af8c0..bca9b34a8 100644
+--- a/rattle/compiler/interpreter/src/language/wide.rt
++++ b/rattle/compiler/interpreter/src/language/wide.rt
+@@ -1,5 +1,6 @@
+ // Copyright 2026 Anthropic PBC
+ // SPDX-License-Identifier: Apache-2.0
++// Modified by this fork, 2026-12-21. See CHANGES.md in the root.
+ 
+ //! Integer arithmetic with two results, or on two halves. See `Operators.antt`.
+ 
+@@ -21,6 +22,7 @@ fn unsigned_of(ty: IntTy) -> IntTy {
+         IntTy::U32 | IntTy::I32 => IntTy::U32,
+         IntTy::U64 | IntTy::I64 => IntTy::U64,
+         IntTy::U128 | IntTy::I128 => IntTy::U128,
++        IntTy::U256 | IntTy::I256 => IntTy::U256,
+     }
+ }
+ 
+diff --git a/rattle/compiler/lower/order/src/simple.rt b/rattle/compiler/lower/order/src/simple.rt
+index dc8fdd2dc..95ade4090 100644
+--- a/rattle/compiler/lower/order/src/simple.rt
++++ b/rattle/compiler/lower/order/src/simple.rt
+@@ -1,5 +1,6 @@
+ // Copyright 2026 Anthropic PBC
+ // SPDX-License-Identifier: Apache-2.0
++// Modified by this fork, 2026-12-21. See CHANGES.md in the root.
+ 
+ //! Lays out the simple types that one type holds.
+ 
+@@ -450,6 +451,7 @@ fn as_wide_as(int: IntTy) -> mir::IntTy {
+         IntTy::U32 | IntTy::I32 => mir::IntTy::U32,
+         IntTy::U64 | IntTy::I64 | IntTy::Usize | IntTy::Isize => mir::IntTy::U64,
+         IntTy::U128 | IntTy::I128 => mir::IntTy::U128,
++        IntTy::U256 | IntTy::I256 => mir::IntTy::U256,
+     }
+ }
+ 
+diff --git a/rattle/compiler/lower/src/constants.rt b/rattle/compiler/lower/src/constants.rt
+index 10f2d3a98..10efbb291 100644
+--- a/rattle/compiler/lower/src/constants.rt
++++ b/rattle/compiler/lower/src/constants.rt
+@@ -1,5 +1,6 @@
+ // Copyright 2026 Anthropic PBC
+ // SPDX-License-Identifier: Apache-2.0
++// Modified by this fork, 2026-12-21. See CHANGES.md in the root.
+ 
+ //! Lowers constants, strings and discriminants.
+ //!
+@@ -371,10 +372,12 @@ pub(crate) fn tag_for(int: types::IntTy) -> IntTy
+         types::IntTy::U32 => IntTy::U32,
+         types::IntTy::U64 | types::IntTy::Usize => IntTy::U64,
+         types::IntTy::U128 => IntTy::U128,
++        types::IntTy::U256 => IntTy::U256,
+         types::IntTy::I8 => IntTy::I8,
+         types::IntTy::I16 => IntTy::I16,
+         types::IntTy::I32 => IntTy::I32,
+         types::IntTy::I64 | types::IntTy::Isize => IntTy::I64,
+         types::IntTy::I128 => IntTy::I128,
++        types::IntTy::I256 => IntTy::I256,
+     }
+ }
+diff --git a/rattle/compiler/lower/src/emitter/calls.rt b/rattle/compiler/lower/src/emitter/calls.rt
+index 303dee429..162f1f253 100644
+--- a/rattle/compiler/lower/src/emitter/calls.rt
++++ b/rattle/compiler/lower/src/emitter/calls.rt
+@@ -1,5 +1,6 @@
+ // Copyright 2026 Anthropic PBC
+ // SPDX-License-Identifier: Apache-2.0
++// Modified by this fork, 2026-12-21. See CHANGES.md in the root.
+ 
+ //! Lowers calls, and intrinsics as in `Intrinsics.antt`.
+ 
+@@ -721,7 +722,7 @@ fn has_atomics(ty: mir::Ty) -> bool
+ {
+     match ty {
+         mir::Ty::Unit | mir::Ty::Float(_) | mir::Ty::MaybeNan(_) | mir::Ty::Term(_) => false,
+-        mir::Ty::Int(mir::IntTy::U128 | mir::IntTy::I128) => false,
++        mir::Ty::Int(mir::IntTy::U128 | mir::IntTy::I128 | mir::IntTy::U256 | mir::IntTy::I256) => false,
+         _ => true,
+     }
+ }
+diff --git a/rattle/compiler/lower/src/erasure/forms.rt b/rattle/compiler/lower/src/erasure/forms.rt
+index 731f3cf2d..00de185d7 100644
+--- a/rattle/compiler/lower/src/erasure/forms.rt
++++ b/rattle/compiler/lower/src/erasure/forms.rt
+@@ -1,5 +1,6 @@
+ // Copyright 2026 Anthropic PBC
+ // SPDX-License-Identifier: Apache-2.0
++// Modified by this fork, 2026-12-21. See CHANGES.md in the root.
+ 
+ //! What a head alone says of an entry's term.
+ 
+@@ -248,11 +249,13 @@ fn erase_scalar(scalar: Scalar) -> mir::Ty
+         Scalar::Int(IntTy::U32) => mir::Ty::Int(mir::IntTy::U32),
+         Scalar::Int(IntTy::U64) => mir::Ty::Int(mir::IntTy::U64),
+         Scalar::Int(IntTy::U128) => mir::Ty::Int(mir::IntTy::U128),
++        Scalar::Int(IntTy::U256) => mir::Ty::Int(mir::IntTy::U256),
+         Scalar::Int(IntTy::I8) => mir::Ty::Int(mir::IntTy::I8),
+         Scalar::Int(IntTy::I16) => mir::Ty::Int(mir::IntTy::I16),
+         Scalar::Int(IntTy::I32) => mir::Ty::Int(mir::IntTy::I32),
+         Scalar::Int(IntTy::I64) => mir::Ty::Int(mir::IntTy::I64),
+         Scalar::Int(IntTy::I128) => mir::Ty::Int(mir::IntTy::I128),
++        Scalar::Int(IntTy::I256) => mir::Ty::Int(mir::IntTy::I256),
+         Scalar::Float(format) => mir::Ty::Float(erase_format(format)),
+         Scalar::MaybeNan(format) => mir::Ty::MaybeNan(erase_format(format)),
+     }
+diff --git a/rattle/compiler/mir/proofs/Answers/Ty.antt b/rattle/compiler/mir/proofs/Answers/Ty.antt
+index e08752753..9ce272842 100644
+--- a/rattle/compiler/mir/proofs/Answers/Ty.antt
++++ b/rattle/compiler/mir/proofs/Answers/Ty.antt
+@@ -1,5 +1,6 @@
+ -- Copyright 2026 Anthropic PBC
+ -- SPDX-License-Identifier: Apache-2.0
++-- Modified by this fork, 2026-12-21. See CHANGES.md in the root.
+ 
+ from RattleGenerated.Prelude use ThisTarget
+ mod Ty {𝓁} ⦃this_target : ThisTarget⦄ where
+@@ -102,7 +103,9 @@ ty-impl-crate-pack-Pack-a-for-IntTy-write-returns known = record {
+     | inr (inr (inr (inr (inr (inr (inl way)))))) ↦ search writing depth 12
+     | inr (inr (inr (inr (inr (inr (inr (inl way))))))) ↦ search writing depth 12
+     | inr (inr (inr (inr (inr (inr (inr (inr (inl way)))))))) ↦ search writing depth 12
+-    | inr (inr (inr (inr (inr (inr (inr (inr (inr way)))))))) ↦ search writing depth 12
++    | inr (inr (inr (inr (inr (inr (inr (inr (inr (inl way))))))))) ↦ search writing depth 15
++    | inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inl way)))))))))) ↦ search writing depth 15
++    | inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr way)))))))))) ↦ search writing depth 15
+   ];
+   shape = elim known.match-self!.branch [
+     | inl way ↦ search spelling depth 12
+@@ -114,7 +117,9 @@ ty-impl-crate-pack-Pack-a-for-IntTy-write-returns known = record {
+     | inr (inr (inr (inr (inr (inr (inl way)))))) ↦ search spelling depth 12
+     | inr (inr (inr (inr (inr (inr (inr (inl way))))))) ↦ search spelling depth 12
+     | inr (inr (inr (inr (inr (inr (inr (inr (inl way)))))))) ↦ search spelling depth 12
+-    | inr (inr (inr (inr (inr (inr (inr (inr (inr way)))))))) ↦ search spelling depth 12
++    | inr (inr (inr (inr (inr (inr (inr (inr (inr (inl way))))))))) ↦ search spelling depth 15
++    | inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inl way)))))))))) ↦ search spelling depth 15
++    | inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr way)))))))))) ↦ search spelling depth 15
+   ];
+ }
+ 
+diff --git a/rattle/compiler/mir/specs/Internal/Grammar.antt b/rattle/compiler/mir/specs/Internal/Grammar.antt
+index 4be99b782..9121a8805 100644
+--- a/rattle/compiler/mir/specs/Internal/Grammar.antt
++++ b/rattle/compiler/mir/specs/Internal/Grammar.antt
+@@ -1,5 +1,6 @@
+ -- Copyright 2026 Anthropic PBC
+ -- SPDX-License-Identifier: Apache-2.0
++-- Modified by this fork, 2026-12-21. See CHANGES.md in the root.
+ 
+ -- The reference parser of each enum and struct. They follow the order of its declaration.
+ 
+@@ -41,7 +42,7 @@ from std.List use [], ◌∷◌
+ unfoldable pub int_ty : Parser IntTy
+ int_ty = one_of (return IntTy.U8) [ return IntTy.U16, return IntTy.U32, return IntTy.U64,
+     return IntTy.U128, return IntTy.I8, return IntTy.I16, return IntTy.I32, return IntTy.I64,
+-    return IntTy.I128 ]
++    return IntTy.I128, return IntTy.U256, return IntTy.I256 ]
+ 
+ unfoldable pub format : Parser Format
+ format = one_of (return Format.Binary32) [ return Format.Binary64 ]
+diff --git a/rattle/compiler/mir/specs/Internal/Shapes.antt b/rattle/compiler/mir/specs/Internal/Shapes.antt
+index cd2b61b08..35b3cf696 100644
+--- a/rattle/compiler/mir/specs/Internal/Shapes.antt
++++ b/rattle/compiler/mir/specs/Internal/Shapes.antt
+@@ -1,5 +1,6 @@
+ -- Copyright 2026 Anthropic PBC
+ -- SPDX-License-Identifier: Apache-2.0
++-- Modified by this fork, 2026-12-21. See CHANGES.md in the root.
+ 
+ -- The shape of each enum and struct, in the order of `Grammar`.
+ 
+@@ -9,7 +10,7 @@ from Rattle.mir.specs.Internal.Shape use
+ from std.List use [], ◌∷◌
+ 
+ unfoldable pub int_ty : Shape
+-int_ty = one_of [ [], [], [], [], [], [], [], [], [], [] ]
++int_ty = one_of [ [], [], [], [], [], [], [], [], [], [], [], [] ]
+ 
+ unfoldable pub format : Shape
+ format = one_of [ [], [] ]
+diff --git a/rattle/compiler/mir/specs/Meaning.antt b/rattle/compiler/mir/specs/Meaning.antt
+index d124fb389..81154f847 100644
+--- a/rattle/compiler/mir/specs/Meaning.antt
++++ b/rattle/compiler/mir/specs/Meaning.antt
+@@ -1,5 +1,6 @@
+ -- Copyright 2026 Anthropic PBC
+ -- SPDX-License-Identifier: Apache-2.0
++-- Modified by this fork, 2026-12-21. See CHANGES.md in the root.
+ 
+ -- The syntax that each of this crate's types stands for. They correspond one for one, with three
+ -- exceptions. A compound type is always a term, a place lists its projections, and a constant
+@@ -46,6 +47,8 @@ int_ty_of IntTy.I16 = Syntax.i16
+ int_ty_of IntTy.I32 = Syntax.i32
+ int_ty_of IntTy.I64 = Syntax.i64
+ int_ty_of IntTy.I128 = Syntax.i128
++int_ty_of IntTy.U256 = Syntax.u256
++int_ty_of IntTy.I256 = Syntax.i256
+ 
+ abbrev pub format_of : Format → Float.Format
+ format_of Format.Binary32 = Float.binary32
+diff --git a/rattle/compiler/mir/src/ty.rt b/rattle/compiler/mir/src/ty.rt
+index be44e1cec..eae82a8a9 100644
+--- a/rattle/compiler/mir/src/ty.rt
++++ b/rattle/compiler/mir/src/ty.rt
+@@ -1,5 +1,6 @@
+ // Copyright 2026 Anthropic PBC
+ // SPDX-License-Identifier: Apache-2.0
++// Modified by this fork, 2026-12-21. See CHANGES.md in the root.
+ 
+ //! Types and terms.
+ 
+@@ -22,6 +23,8 @@ pub enum IntTy {
+     I32,
+     I64,
+     I128,
++    U256,
++    I256,
+ }
+ 
+ impl IntTy {
+@@ -39,6 +42,7 @@ impl IntTy {
+             IntTy::U32 | IntTy::I32 => 32,
+             IntTy::U64 | IntTy::I64 => 64,
+             IntTy::U128 | IntTy::I128 => 128,
++            IntTy::U256 | IntTy::I256 => 256,
+         }
+     }
+ 
+@@ -48,7 +52,7 @@ impl IntTy {
+     {
+         matches!(
+             self,
+-            IntTy::I8 | IntTy::I16 | IntTy::I32 | IntTy::I64 | IntTy::I128
++            IntTy::I8 | IntTy::I16 | IntTy::I32 | IntTy::I64 | IntTy::I128 | IntTy::I256
+         )
+     }
+ }
+diff --git a/rattle/compiler/proving/descriptions/src/assembly.rt b/rattle/compiler/proving/descriptions/src/assembly.rt
+index a3c80db85..d2e9b30c9 100644
+--- a/rattle/compiler/proving/descriptions/src/assembly.rt
++++ b/rattle/compiler/proving/descriptions/src/assembly.rt
+@@ -1,5 +1,6 @@
+ // Copyright 2026 Anthropic PBC
+ // SPDX-License-Identifier: Apache-2.0
++// Modified by this fork, 2026-12-21. See CHANGES.md in the root.
+ 
+ //! States what the code of each `asm fn` has to do, in the words of `logic/assembly`.
+ //!
+@@ -438,7 +439,7 @@ fn size(ty: IntTy) -> Result<Term, Error> {
+         IntTy::U16 | IntTy::I16 => "size16",
+         IntTy::U32 | IntTy::I32 => "size32",
+         IntTy::U64 | IntTy::I64 | IntTy::Usize | IntTy::Isize => "size64",
+-        IntTy::U128 | IntTy::I128 => return Err(Error::NoPlace),
++        IntTy::U128 | IntTy::I128 | IntTy::U256 | IntTy::I256 => return Err(Error::NoPlace),
+     };
+     Ok(cite("RattleAssembly", "State", name))
+ }
+diff --git a/rattle/compiler/proving/descriptions/src/values.rt b/rattle/compiler/proving/descriptions/src/values.rt
+index a219ba7ed..e759875ee 100644
+--- a/rattle/compiler/proving/descriptions/src/values.rt
++++ b/rattle/compiler/proving/descriptions/src/values.rt
+@@ -1,5 +1,6 @@
+ // Copyright 2026 Anthropic PBC
+ // SPDX-License-Identifier: Apache-2.0
++// Modified by this fork, 2026-12-21. See CHANGES.md in the root.
+ 
+ //! Types, constants and witnesses, with every associated type resolved.
+ 
+@@ -580,11 +581,13 @@ fn describe_scalar(scalar: Scalar) -> Term {
+         Scalar::Int(IntTy::U32) => ("unsigned", "u32"),
+         Scalar::Int(IntTy::U64) => ("unsigned", "u64"),
+         Scalar::Int(IntTy::U128) => ("unsigned", "u128"),
++        Scalar::Int(IntTy::U256) => ("unsigned", "u256"),
+         Scalar::Int(IntTy::I8) => ("signed", "i8"),
+         Scalar::Int(IntTy::I16) => ("signed", "i16"),
+         Scalar::Int(IntTy::I32) => ("signed", "i32"),
+         Scalar::Int(IntTy::I64) => ("signed", "i64"),
+         Scalar::Int(IntTy::I128) => ("signed", "i128"),
++        Scalar::Int(IntTy::I256) => ("signed", "i256"),
+     };
+     word(sign).apply(of_mir(size))
+ }
+diff --git a/rattle/compiler/proving/proof-terms/src/callees/statics/named.rt b/rattle/compiler/proving/proof-terms/src/callees/statics/named.rt
+index 2b431c46e..112310f1f 100644
+--- a/rattle/compiler/proving/proof-terms/src/callees/statics/named.rt
++++ b/rattle/compiler/proving/proof-terms/src/callees/statics/named.rt
+@@ -1,5 +1,6 @@
+ // Copyright 2026 Anthropic PBC
+ // SPDX-License-Identifier: Apache-2.0
++// Modified by this fork, 2026-12-21. See CHANGES.md in the root.
+ 
+ //! The types and witnesses that a static's MIR names.
+ 
+@@ -236,11 +237,13 @@ fn plain_or_earlier<'a>(ty: mir::Ty, earlier: &[Option<Type<'a>>]) -> Option<Typ
+         mir::Ty::Int(mir::IntTy::U16) => Scalar::Int(IntTy::U16),
+         mir::Ty::Int(mir::IntTy::U64) => Scalar::Int(IntTy::U64),
+         mir::Ty::Int(mir::IntTy::U128) => Scalar::Int(IntTy::U128),
++        mir::Ty::Int(mir::IntTy::U256) => Scalar::Int(IntTy::U256),
+         mir::Ty::Int(mir::IntTy::I8) => Scalar::Int(IntTy::I8),
+         mir::Ty::Int(mir::IntTy::I16) => Scalar::Int(IntTy::I16),
+         mir::Ty::Int(mir::IntTy::I32) => Scalar::Int(IntTy::I32),
+         mir::Ty::Int(mir::IntTy::I64) => Scalar::Int(IntTy::I64),
+         mir::Ty::Int(mir::IntTy::I128) => Scalar::Int(IntTy::I128),
++        mir::Ty::Int(mir::IntTy::I256) => Scalar::Int(IntTy::I256),
+         mir::Ty::Term(term) => return earlier.get(term as usize)?.clone(),
+         _ => return None,
+     }))
+diff --git a/rattle/compiler/proving/proof-terms/src/callees/statics/validity.rt b/rattle/compiler/proving/proof-terms/src/callees/statics/validity.rt
+index 69da52722..312199441 100644
+--- a/rattle/compiler/proving/proof-terms/src/callees/statics/validity.rt
++++ b/rattle/compiler/proving/proof-terms/src/callees/statics/validity.rt
+@@ -1,5 +1,6 @@
+ // Copyright 2026 Anthropic PBC
+ // SPDX-License-Identifier: Apache-2.0
++// Modified by this fork, 2026-12-21. See CHANGES.md in the root.
+ 
+ //! Values that unsafe code computed, and that their types do not allow. antt would refuse them with no word of why.
+ 
+@@ -85,7 +86,7 @@ fn is_other_number(scalar: Scalar, ty: mir::Ty) -> bool {
+             false,
+         (Scalar::Int(IntTy::Usize | IntTy::Isize) | Scalar::Bool, mir::Ty::Int(_)) => true,
+         (Scalar::Int(int), mir::Ty::Int(it)) => {
+-            int.is_signed() != it.is_signed() || int.mask().count_ones() != it.width()
++            int.is_signed() != it.is_signed() || int.target_width() != it.width()
+         }
+         (Scalar::Char, mir::Ty::Int(it)) => it.is_signed() || it.width() != 32,
+         (Scalar::Int(_) | Scalar::Char, mir::Ty::Bool | mir::Ty::Usize | mir::Ty::Isize) => true,
+diff --git a/rattle/compiler/proving/proof-terms/src/scalars.rt b/rattle/compiler/proving/proof-terms/src/scalars.rt
+index 5332c87a7..7689e6ecc 100644
+--- a/rattle/compiler/proving/proof-terms/src/scalars.rt
++++ b/rattle/compiler/proving/proof-terms/src/scalars.rt
+@@ -1,5 +1,6 @@
+ // Copyright 2026 Anthropic PBC
+ // SPDX-License-Identifier: Apache-2.0
++// Modified by this fork, 2026-12-21. See CHANGES.md in the root.
+ 
+ //! Scalar types, literals and constructors.
+ 
+@@ -20,6 +21,7 @@ pub(crate) fn fixed_width(int: IntTy) -> Option<u32> {
+         IntTy::U32 | IntTy::I32 => Some(32),
+         IntTy::U64 | IntTy::I64 => Some(64),
+         IntTy::U128 | IntTy::I128 => Some(128),
++        IntTy::U256 | IntTy::I256 => Some(256),
+         IntTy::Usize | IntTy::Isize => None,
+     }
+ }
+@@ -137,7 +139,9 @@ impl<'a> Builder<'a> {
+             IntTy::I32 => Some(x.library("i32")),
+             IntTy::I64 => Some(x.library("i64")),
+             IntTy::U128 => Some(self.import(&quote::constructor("u128"), &[])),
++            IntTy::U256 => Some(self.import(&quote::constructor("u256"), &[])),
+             IntTy::I128 => Some(self.import(&quote::constructor("i128"), &[])),
++            IntTy::I256 => Some(self.import(&quote::constructor("i256"), &[])),
+             IntTy::Usize | IntTy::Isize => None,
+         }
+     }
+diff --git a/rattle/compiler/proving/prover/src/constants/scalars.rt b/rattle/compiler/proving/prover/src/constants/scalars.rt
+index 166055b15..2ec753f14 100644
+--- a/rattle/compiler/proving/prover/src/constants/scalars.rt
++++ b/rattle/compiler/proving/prover/src/constants/scalars.rt
+@@ -1,5 +1,6 @@
+ // Copyright 2026 Anthropic PBC
+ // SPDX-License-Identifier: Apache-2.0
++// Modified by this fork, 2026-12-21. See CHANGES.md in the root.
+ 
+ //! A scalar constant is an item of its crate's `types`, so that a clause or a spec can name it.
+ //!
+@@ -444,7 +445,7 @@ fn signed(int: IntTy, bits: u128) -> Option<Term> {
+         return None;
+     }
+ 
+-    let complement = int.mask().checked_sub(bits)?;
++    let complement = int.mask()?.checked_sub(bits)?;
+     let (sign, number) = if complement < bits {
+         ("negsuc", complement)
+     } else {
+diff --git a/rattle/compiler/proving/prover/src/theorem/spelling.rt b/rattle/compiler/proving/prover/src/theorem/spelling.rt
+index bd7890a6f..d7c52cc13 100644
+--- a/rattle/compiler/proving/prover/src/theorem/spelling.rt
++++ b/rattle/compiler/proving/prover/src/theorem/spelling.rt
+@@ -1,5 +1,6 @@
+ // Copyright 2026 Anthropic PBC
+ // SPDX-License-Identifier: Apache-2.0
++// Modified by this fork, 2026-12-21. See CHANGES.md in the root.
+ 
+ //! Writes types and their definitions as the compiler resolved them, with no alias and each name in full.
+ 
+@@ -249,12 +250,14 @@ fn scalar_name(scalar: Scalar) -> &'static str {
+         Scalar::Int(IntTy::U32) => "u32",
+         Scalar::Int(IntTy::U64) => "u64",
+         Scalar::Int(IntTy::U128) => "u128",
++        Scalar::Int(IntTy::U256) => "u256",
+         Scalar::Int(IntTy::Usize) => "usize",
+         Scalar::Int(IntTy::I8) => "i8",
+         Scalar::Int(IntTy::I16) => "i16",
+         Scalar::Int(IntTy::I32) => "i32",
+         Scalar::Int(IntTy::I64) => "i64",
+         Scalar::Int(IntTy::I128) => "i128",
++        Scalar::Int(IntTy::I256) => "i256",
+         Scalar::Int(IntTy::Isize) => "isize",
+         Scalar::Float(FloatTy::Binary32) => "f32",
+         Scalar::Float(FloatTy::Binary64) => "f64",
+diff --git a/rattle/compiler/proving/quote/src/types.rt b/rattle/compiler/proving/quote/src/types.rt
+index 8590e6aa3..131e28ce3 100644
+--- a/rattle/compiler/proving/quote/src/types.rt
++++ b/rattle/compiler/proving/quote/src/types.rt
+@@ -1,5 +1,6 @@
+ // Copyright 2026 Anthropic PBC
+ // SPDX-License-Identifier: Apache-2.0
++// Modified by this fork, 2026-12-21. See CHANGES.md in the root.
+ 
+ //! Types and terms.
+ 
+@@ -24,11 +25,13 @@ pub fn quote_int_ty(ty: IntTy) -> Term
+         IntTy::U32 => constructor("u32"),
+         IntTy::U64 => constructor("u64"),
+         IntTy::U128 => constructor("u128"),
++        IntTy::U256 => constructor("u256"),
+         IntTy::I8 => constructor("i8"),
+         IntTy::I16 => constructor("i16"),
+         IntTy::I32 => constructor("i32"),
+         IntTy::I64 => constructor("i64"),
+         IntTy::I128 => constructor("i128"),
++        IntTy::I256 => constructor("i256"),
+     }
+ }
+ 
+diff --git a/rattle/compiler/proving/statements/src/sources.rt b/rattle/compiler/proving/statements/src/sources.rt
+index c8c502b03..077aa5353 100644
+--- a/rattle/compiler/proving/statements/src/sources.rt
++++ b/rattle/compiler/proving/statements/src/sources.rt
+@@ -1,5 +1,6 @@
+ // Copyright 2026 Anthropic PBC
+ // SPDX-License-Identifier: Apache-2.0
++// Modified by this fork, 2026-12-21. See CHANGES.md in the root.
+ 
+ //! Each form of type: what a clause sees of it, and its `SourceType` in the logic.
+ 
+@@ -197,7 +198,9 @@ impl<'a> Terms<'a> {
+             IntTy::Usize => return logic("unsigned_word").apply(self.target()),
+             IntTy::Isize => return logic("signed_word").apply(self.target()),
+             IntTy::U128 => return quote::constructor("u128"),
++            IntTy::U256 => return quote::constructor("u256"),
+             IntTy::I128 => return quote::constructor("i128"),
++            IntTy::I256 => return quote::constructor("i256"),
+             IntTy::U8 => "u8",
+             IntTy::U16 => "u16",
+             IntTy::U32 => "u32",
+diff --git a/rattle/compiler/resolve/src/constant.rt b/rattle/compiler/resolve/src/constant.rt
+index 835839659..97bd36201 100644
+--- a/rattle/compiler/resolve/src/constant.rt
++++ b/rattle/compiler/resolve/src/constant.rt
+@@ -1,5 +1,6 @@
+ // Copyright 2026 Anthropic PBC
+ // SPDX-License-Identifier: Apache-2.0
++// Modified by this fork, 2026-12-21. See CHANGES.md in the root.
+ 
+ //! The bits of numbers, and of the constants that are inlined.
+ 
+@@ -65,7 +66,7 @@ pub(crate) fn constant_bits(ty: Scalar, value: Expr<'_>) -> Option<u128> {
+ 
+ /// Two's complement at the type's width, if the number fits.
+ pub fn integer_bits(ty: IntTy, is_negative: bool, magnitude: u128) -> Option<u128> {
+-    let mask = ty.mask();
++    let mask = ty.mask()?;
+     match (ty.is_signed(), is_negative) {
+         (true, true) if magnitude <= mask / 2 + 1 => Some(magnitude.wrapping_neg() & mask),
+         (true, false) if magnitude <= mask / 2 => Some(magnitude),
+@@ -197,14 +198,14 @@ fn all_ones(ty: IntTy) -> Option<i128> {
+     match ty {
+         IntTy::Usize => None,
+         _ if ty.is_signed() => Some(-1),
+-        _ => i128::try_from(ty.mask()).ok(),
++        _ => i128::try_from(ty.mask()?).ok(),
+     }
+ }
+ 
+ /// If the amount is less than the type's width.
+ fn power_of_two(ty: IntTy, amount: u64) -> Option<i128> {
+     let power = 1u128.checked_shl(u32::try_from(amount).ok()?)?;
+-    if power <= ty.mask() {
++    if power <= ty.mask()? {
+         i128::try_from(power).ok()
+     } else {
+         None
+diff --git a/rattle/compiler/resolve/src/headers/asm_function.rt b/rattle/compiler/resolve/src/headers/asm_function.rt
+index d9feb8195..f0d1f3ada 100644
+--- a/rattle/compiler/resolve/src/headers/asm_function.rt
++++ b/rattle/compiler/resolve/src/headers/asm_function.rt
+@@ -1,5 +1,6 @@
+ // Copyright 2026 Anthropic PBC
+ // SPDX-License-Identifier: Apache-2.0
++// Modified by this fork, 2026-12-21. See CHANGES.md in the root.
+ 
+ //! `asm fn`, whose machine code has to give exactly what its body does.
+ 
+@@ -149,7 +150,7 @@ fn can_return(head: Head) -> bool {
+ 
+ fn is_scalar(head: Head) -> bool {
+     match head {
+-        Head::Scalar(Scalar::Int(int)) => !matches!(int, IntTy::U128 | IntTy::I128),
++        Head::Scalar(Scalar::Int(int)) => !matches!(int, IntTy::U128 | IntTy::I128 | IntTy::U256 | IntTy::I256),
+         Head::Scalar(Scalar::Bool | Scalar::Float(_)) => true,
+         _ => false,
+     }
+diff --git a/rattle/compiler/traits/src/solver/spelling/template.rt b/rattle/compiler/traits/src/solver/spelling/template.rt
+index e77a698ba..5598c05b5 100644
+--- a/rattle/compiler/traits/src/solver/spelling/template.rt
++++ b/rattle/compiler/traits/src/solver/spelling/template.rt
+@@ -1,5 +1,6 @@
+ // Copyright 2026 Anthropic PBC
+ // SPDX-License-Identifier: Apache-2.0
++// Modified by this fork, 2026-12-21. See CHANGES.md in the root.
+ 
+ //! A type's name, with a hole for each argument.
+ //!
+@@ -266,12 +267,14 @@ fn scalar_name(scalar: Scalar) -> &'static str {
+         Scalar::Int(IntTy::U32) => "u32",
+         Scalar::Int(IntTy::U64) => "u64",
+         Scalar::Int(IntTy::U128) => "u128",
++        Scalar::Int(IntTy::U256) => "u256",
+         Scalar::Int(IntTy::Usize) => "usize",
+         Scalar::Int(IntTy::I8) => "i8",
+         Scalar::Int(IntTy::I16) => "i16",
+         Scalar::Int(IntTy::I32) => "i32",
+         Scalar::Int(IntTy::I64) => "i64",
+         Scalar::Int(IntTy::I128) => "i128",
++        Scalar::Int(IntTy::I256) => "i256",
+         Scalar::Int(IntTy::Isize) => "isize",
+         Scalar::Float(FloatTy::Binary32) => "f32",
+         Scalar::Float(FloatTy::Binary64) => "f64",
+diff --git a/rattle/compiler/types/lang_items/src/outline.rt b/rattle/compiler/types/lang_items/src/outline.rt
+index b0c90a8f3..197536969 100644
+--- a/rattle/compiler/types/lang_items/src/outline.rt
++++ b/rattle/compiler/types/lang_items/src/outline.rt
+@@ -1,5 +1,6 @@
+ // Copyright 2026 Anthropic PBC
+ // SPDX-License-Identifier: Apache-2.0
++// Modified by this fork, 2026-12-21. See CHANGES.md in the root.
+ 
+ //! A declaration without the names that don't matter.
+ //!
+@@ -188,6 +189,7 @@ fn brackets(it: TypeRef<'_>) -> (String, Option<&'static str>) {
+         HeadRef::Plain(Head::Scalar(Scalar::Int(IntTy::U8))) => (String::from("u8"), None),
+         HeadRef::Plain(Head::Scalar(Scalar::Int(IntTy::U64))) => (String::from("u64"), None),
+         HeadRef::Plain(Head::Scalar(Scalar::Int(IntTy::U128))) => (String::from("u128"), None),
++        HeadRef::Plain(Head::Scalar(Scalar::Int(IntTy::U256))) => (String::from("u256"), None),
+         HeadRef::Plain(Head::Scalar(Scalar::Int(IntTy::Usize))) => (String::from("usize"), None),
+         HeadRef::Plain(Head::Reference(access)) => (
+             format!("&{} {}", lifetimes(it), keyword(*access)),
+diff --git a/rattle/compiler/types/specs/Discriminants.antt b/rattle/compiler/types/specs/Discriminants.antt
+index 8e7af30e4..1dda4eb9f 100644
+--- a/rattle/compiler/types/specs/Discriminants.antt
++++ b/rattle/compiler/types/specs/Discriminants.antt
+@@ -1,5 +1,6 @@
+ -- Copyright 2026 Anthropic PBC
+ -- SPDX-License-Identifier: Apache-2.0
++-- Modified by this fork, 2026-12-21. See CHANGES.md in the root.
+ 
+ -- The number that an enum's tag holds for each variant.
+ 
+@@ -20,12 +21,15 @@ is_signed IntTy.I16 = true
+ is_signed IntTy.I32 = true
+ is_signed IntTy.I64 = true
+ is_signed IntTy.I128 = true
++is_signed IntTy.I256 = true
+ is_signed IntTy.Isize = true
+ is_signed _ = false
+ 
+ abbrev pub is_wide : IntTy → Bool
+ is_wide IntTy.U128 = true
+ is_wide IntTy.I128 = true
++is_wide IntTy.U256 = true
++is_wide IntTy.I256 = true
+ is_wide _ = false
+ 
+ -- How many values it has as a tag, which isn't wide.
+diff --git a/rattle/compiler/types/specs/Formats/Heads/HeadIntTy.antt b/rattle/compiler/types/specs/Formats/Heads/HeadIntTy.antt
+index d9690155f..4f3075b8a 100644
+--- a/rattle/compiler/types/specs/Formats/Heads/HeadIntTy.antt
++++ b/rattle/compiler/types/specs/Formats/Heads/HeadIntTy.antt
+@@ -1,5 +1,6 @@
+ -- Copyright 2026 Anthropic PBC
+ -- SPDX-License-Identifier: Apache-2.0
++-- Modified by this fork, 2026-12-21. See CHANGES.md in the root.
+ 
+ from Rattle.encoding.specs.Format use Format, return
+ from Rattle.encoding.specs.Primitives use one_of
+@@ -9,4 +10,4 @@ from std.List use [], ◌∷◌
+ abbrev pub format : Format Of-IntTy
+ format = one_of [ return IntTy.U8, return IntTy.U16, return IntTy.U32, return IntTy.U64,
+     return IntTy.Usize, return IntTy.I8, return IntTy.I16, return IntTy.I32, return IntTy.I64,
+-    return IntTy.Isize, return IntTy.U128, return IntTy.I128 ]
++    return IntTy.Isize, return IntTy.U128, return IntTy.I128, return IntTy.U256, return IntTy.I256 ]
+diff --git a/rattle/compiler/types/specs/Internal/Fingerprint.antt b/rattle/compiler/types/specs/Internal/Fingerprint.antt
+index f1b826313..2bc29a14c 100644
+--- a/rattle/compiler/types/specs/Internal/Fingerprint.antt
++++ b/rattle/compiler/types/specs/Internal/Fingerprint.antt
+@@ -1,5 +1,6 @@
+ -- Copyright 2026 Anthropic PBC
+ -- SPDX-License-Identifier: Apache-2.0
++-- Modified by this fork, 2026-12-21. See CHANGES.md in the root.
+ 
+ -- A number that depends only on a head.
+ 
+@@ -15,7 +16,7 @@ scalar_index Scalar.Bool = 1
+ scalar_index (Scalar.Float format) = 2 + format_tag format
+ scalar_index (Scalar.MaybeNan format) = 4 + format_tag format
+ scalar_index (Scalar.Int int) = 6 + int_tag int
+-scalar_index Scalar.Char = 18
++scalar_index Scalar.Char = 20
+ 
+ abbrev pub bits_of : Head → ℕ
+ bits_of (Head.Named id) = id
+diff --git a/rattle/compiler/types/specs/Tags/HeadIntTy.antt b/rattle/compiler/types/specs/Tags/HeadIntTy.antt
+index 3aa36a27c..5db27dabe 100644
+--- a/rattle/compiler/types/specs/Tags/HeadIntTy.antt
++++ b/rattle/compiler/types/specs/Tags/HeadIntTy.antt
+@@ -1,5 +1,6 @@
+ -- Copyright 2026 Anthropic PBC
+ -- SPDX-License-Identifier: Apache-2.0
++-- Modified by this fork, 2026-12-21. See CHANGES.md in the root.
+ 
+ from Prim.Native.Nat use ℕ
+ from Rattle.std_lemmas.specs.Tagged use Tagged
+@@ -18,6 +19,8 @@ the_tag Own.I32 = 8
+ the_tag Own.I64 = 9
+ the_tag Own.I128 = 10
+ the_tag Own.Isize = 11
++the_tag Own.U256 = 12
++the_tag Own.I256 = 13
+ 
+ abbrev pub the_type {𝓁} : Tagged
+ the_type = record { Denot = Values; tag = the_tag }
+diff --git a/rattle/compiler/types/src/definition.rt b/rattle/compiler/types/src/definition.rt
+index 75356c20c..0605ecb46 100644
+--- a/rattle/compiler/types/src/definition.rt
++++ b/rattle/compiler/types/src/definition.rt
+@@ -1,5 +1,6 @@
+ // Copyright 2026 Anthropic PBC
+ // SPDX-License-Identifier: Apache-2.0
++// Modified by this fork, 2026-12-21. See CHANGES.md in the root.
+ 
+ //! Structs and enums.
+ 
+@@ -337,7 +338,7 @@ impl Definition {
+             return None;
+         }
+         match self.tag {
+-            Some(IntTy::Usize | IntTy::Isize | IntTy::U128 | IntTy::I128) => None,
++            Some(IntTy::Usize | IntTy::Isize | IntTy::U128 | IntTy::I128 | IntTy::U256 | IntTy::I256) => None,
+             Some(written) => Some(written),
+             None => narrowest(discriminants),
+         }
+diff --git a/rattle/compiler/types/src/head.rt b/rattle/compiler/types/src/head.rt
+index 65342d489..e4edd57a0 100644
+--- a/rattle/compiler/types/src/head.rt
++++ b/rattle/compiler/types/src/head.rt
+@@ -1,5 +1,6 @@
+ // Copyright 2026 Anthropic PBC
+ // SPDX-License-Identifier: Apache-2.0
++// Modified by this fork, 2026-12-21. See CHANGES.md in the root.
+ 
+ //! What a type is, apart from its children and lifetimes.
+ 
+@@ -40,9 +41,18 @@ pub enum IntTy {
+     I64,
+     I128,
+     Isize,
++    U256,
++    I256,
+ }
+ 
+ impl IntTy {
++    pub fn target_width(self) -> u32 {
++        match self.mask() {
++            Some(mask) => mask.count_ones(),
++            None => 256,
++        }
++    }
++
+     /// How many values it has as an enum's tag, which has at most 64 bits.
+     fn modulus(self) -> i128
+         ensures { result ≡ pos (modulus self) }
+@@ -89,26 +99,27 @@ impl IntTy {
+     {
+         matches!(
+             self,
+-            IntTy::I8 | IntTy::I16 | IntTy::I32 | IntTy::I64 | IntTy::I128 | IntTy::Isize
++            IntTy::I8 | IntTy::I16 | IntTy::I32 | IntTy::I64 | IntTy::I128 | IntTy::I256 | IntTy::Isize
+         )
+     }
+ 
+     pub fn is_wide(self) -> bool
+         ensures { result ≡ is_wide self }
+     {
+-        matches!(self, IntTy::U128 | IntTy::I128)
++        matches!(self, IntTy::U128 | IntTy::I128 | IntTy::U256 | IntTy::I256)
+     }
+ 
+-    /// All of its bits. A word counts as having 64.
++    /// The mask when representable in host constant evaluation.
+     #[inline]
+-    pub fn mask(self) -> u128 {
+-        match self {
++    pub fn mask(self) -> Option<u128> {
++        Some(match self {
+             IntTy::U8 | IntTy::I8 => u8::MAX as u128,
+             IntTy::U16 | IntTy::I16 => u16::MAX as u128,
+             IntTy::U32 | IntTy::I32 => u32::MAX as u128,
+             IntTy::U64 | IntTy::I64 | IntTy::Usize | IntTy::Isize => u64::MAX as u128,
+             IntTy::U128 | IntTy::I128 => u128::MAX,
+-        }
++            IntTy::U256 | IntTy::I256 => return None,
++        })
+     }
+ }
+ 
+@@ -130,6 +141,8 @@ impl Encode for IntTy {
+             IntTy::Isize => 9u8.encode(out),
+             IntTy::U128 => 10u8.encode(out),
+             IntTy::I128 => 11u8.encode(out),
++            IntTy::U256 => 12u8.encode(out),
++            IntTy::I256 => 13u8.encode(out),
+         }
+     }
+ 
+@@ -148,6 +161,8 @@ impl Encode for IntTy {
+             9 => Ok(IntTy::Isize),
+             10 => Ok(IntTy::U128),
+             11 => Ok(IntTy::I128),
++            12 => Ok(IntTy::U256),
++            13 => Ok(IntTy::I256),
+             _ => Err(input.error(DecodeErrorKind::InvalidValue)),
+         }
+     }
+@@ -191,7 +206,7 @@ pub enum Scalar {
+ }
+ 
+ impl Scalar {
+-    pub(crate) const COUNT: usize = 19;
++    pub(crate) const COUNT: usize = 21;
+ 
+     /// It is different for each scalar.
+     #[inline]
+@@ -205,7 +220,7 @@ impl Scalar {
+             Scalar::Float(format) => 2 + format as usize,
+             Scalar::MaybeNan(format) => 4 + format as usize,
+             Scalar::Int(int) => 6 + int as usize,
+-            Scalar::Char => 18,
++            Scalar::Char => 20,
+         }
+     }
+ }
+@@ -718,3 +733,30 @@ impl Encode for Head {
+         }
+     }
+ }
++
++impl Scalar {
++    /// Resolve primitive names before applying target-specific ABI restrictions.
++    pub fn primitive(name: &str) -> Option<Scalar> {
++        Some(match name {
++            "bool" => Scalar::Bool,
++            "char" => Scalar::Char,
++            "u8" => Scalar::Int(IntTy::U8),
++            "u16" => Scalar::Int(IntTy::U16),
++            "u32" => Scalar::Int(IntTy::U32),
++            "u64" => Scalar::Int(IntTy::U64),
++            "u128" => Scalar::Int(IntTy::U128),
++            "u256" => Scalar::Int(IntTy::U256),
++            "i256" => Scalar::Int(IntTy::I256),
++            "usize" => Scalar::Int(IntTy::Usize),
++            "i8" => Scalar::Int(IntTy::I8),
++            "i16" => Scalar::Int(IntTy::I16),
++            "i32" => Scalar::Int(IntTy::I32),
++            "i64" => Scalar::Int(IntTy::I64),
++            "i128" => Scalar::Int(IntTy::I128),
++            "isize" => Scalar::Int(IntTy::Isize),
++            "f32" => Scalar::Float(FloatTy::Binary32),
++            "f64" => Scalar::Float(FloatTy::Binary64),
++            _ => return None,
++        })
++    }
++}
+diff --git a/rattle/library/core/proofs/Numbers/Integers/Types.antt b/rattle/library/core/proofs/Numbers/Integers/Types.antt
+index 0d4398f36..d60b94dbd 100644
+--- a/rattle/library/core/proofs/Numbers/Integers/Types.antt
++++ b/rattle/library/core/proofs/Numbers/Integers/Types.antt
+@@ -1,5 +1,6 @@
+ -- Copyright 2026 Anthropic PBC
+ -- SPDX-License-Identifier: Apache-2.0
++-- Modified by this fork, 2026-12-21. See CHANGES.md in the root.
+ 
+ -- What each integer type's operations on bits give, with `bits` for its width as a clause names it.
+ 
+@@ -10,7 +11,7 @@ from Rattle.core.specs.Numbers.Int use signed, unsigned
+ from Rattle.core.specs.Numbers.BitOrder use ReversesBits, SwapsBytes, complement
+ from RattleIntegers.Integer use difference, modulo, neg_ℤ, negsuc, pos, ℤ
+ from RattleLanguage.Bits use bits_reversed, bytes_swapped, rotated_right
+-from RattleLanguage.Syntax use IntTy, i128, i16, i32, i64, i8, u128, u16, u32, u64, u8
++from RattleLanguage.Syntax use IntTy, i256, u256, i128, i16, i32, i64, i8, u128, u16, u32, u64, u8
+ from RattleLanguage.Value use fits, from_bits, is_signed, to_bits, width
+ from RattleSep.Proofs.Operators use from_places-lt
+ from native.Bits use bit_not, bit_not_of_lt, test_bit-bit_not, test_bit_def, two-pow-pos
+@@ -21,17 +22,19 @@ from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+ 
+ -- ---- Widths
+ 
+-pub sized : (t : IntTy) → 0 < width t × width t ≤ 128 × (8 * (width t / 8) ≡ width t)
++pub sized : (t : IntTy) → 0 < width t × width t ≤ 256 × (8 * (width t / 8) ≡ width t)
+ sized u8 = omega only
+ sized u16 = omega only
+ sized u32 = omega only
+ sized u64 = omega only
+ sized u128 = omega only
++sized u256 = omega only
+ sized i8 = omega only
+ sized i16 = omega only
+ sized i32 = omega only
+ sized i64 = omega only
+ sized i128 = omega only
++sized i256 = omega only
+ 
+ backward : (t : IntTy) (amount : ℕ) → modulo (neg_ℤ (pos amount)) (width t) ≡ (width t - amount % width t) % width t
+ backward u8 _ = grind_qf only
+@@ -39,11 +42,13 @@ backward u16 _ = grind_qf only
+ backward u32 _ = grind_qf only
+ backward u64 _ = grind_qf only
+ backward u128 _ = grind_qf only
++backward u256 _ = grind_qf only
+ backward i8 _ = grind_qf only
+ backward i16 _ = grind_qf only
+ backward i32 _ = grind_qf only
+ backward i64 _ = grind_qf only
+ backward i128 _ = grind_qf only
++backward i256 _ = grind_qf only
+ 
+ sign_test : (t : IntTy) → is_signed t ≡ true → (n : ℕ) → fits t (pos n) ≡ ltb n (2 ^ (width t - 1))
+ sign_test u8 never _ = absurd (grind_qf only never)
+@@ -51,11 +56,13 @@ sign_test u16 never _ = absurd (grind_qf only never)
+ sign_test u32 never _ = absurd (grind_qf only never)
+ sign_test u64 never _ = absurd (grind_qf only never)
+ sign_test u128 never _ = absurd (grind_qf only never)
++sign_test u256 never _ = absurd (grind_qf only never)
+ sign_test i8 _ _ = grind_qf only
+ sign_test i16 _ _ = grind_qf only
+ sign_test i32 _ _ = grind_qf only
+ sign_test i64 _ _ = grind_qf only
+ sign_test i128 _ _ = grind_qf only
++sign_test i256 _ _ = grind_qf only
+ 
+ -- ---- Two's complement
+ 
+diff --git a/rattle/library/core/specs/Lemmas/Objects/TypeCodes.antt b/rattle/library/core/specs/Lemmas/Objects/TypeCodes.antt
+index 4d5d7e78a..d5049d620 100644
+--- a/rattle/library/core/specs/Lemmas/Objects/TypeCodes.antt
++++ b/rattle/library/core/specs/Lemmas/Objects/TypeCodes.antt
+@@ -1,5 +1,6 @@
+ -- Copyright 2026 Anthropic PBC
+ -- SPDX-License-Identifier: Apache-2.0
++-- Modified by this fork, 2026-12-21. See CHANGES.md in the root.
+ 
+ -- A MIR type or witness as a model, which can be read back.
+ 
+@@ -19,7 +20,7 @@ scalars = [ Ty.unit, Ty.bool, Ty.usize, Ty.isize, Ty.raw_pointer, Ty.non_null, T
+     Ty.int IntTy.u16, Ty.int IntTy.u32, Ty.int IntTy.u64, Ty.int IntTy.u128, Ty.int IntTy.i8,
+     Ty.int IntTy.i16, Ty.int IntTy.i32, Ty.int IntTy.i64, Ty.int IntTy.i128,
+     Ty.float Format.binary32, Ty.float Format.binary64, Ty.maybe_nan Format.binary32,
+-    Ty.maybe_nan Format.binary64 ]
++    Ty.maybe_nan Format.binary64, Ty.int IntTy.u256, Ty.int IntTy.i256 ]
+ 
+ abbrev ty_code : Ty → Model
+ ty_code Ty.unit = number 0
+@@ -42,6 +43,8 @@ ty_code (Ty.float Format.binary32) = number 16
+ ty_code (Ty.float Format.binary64) = number 17
+ ty_code (Ty.maybe_nan Format.binary32) = number 18
+ ty_code (Ty.maybe_nan Format.binary64) = number 19
++ty_code (Ty.int IntTy.u256) = number 20
++ty_code (Ty.int IntTy.i256) = number 21
+ ty_code (Ty.array ty n) = pair (pair (number 0) (number n)) (ty_code ty)
+ ty_code (Ty.simd ty n) = pair (pair (number 1) (number n)) (ty_code ty)
+ ty_code (Ty.maybe_uninit ty) = pair (pair (number 2) (number 0)) (ty_code ty)
+@@ -72,6 +75,8 @@ ty_in_code (Ty.int IntTy.i16) = refl
+ ty_in_code (Ty.int IntTy.i32) = refl
+ ty_in_code (Ty.int IntTy.i64) = refl
+ ty_in_code (Ty.int IntTy.i128) = refl
++ty_in_code (Ty.int IntTy.u256) = refl
++ty_in_code (Ty.int IntTy.i256) = refl
+ ty_in_code (Ty.float Format.binary32) = refl
+ ty_in_code (Ty.float Format.binary64) = refl
+ ty_in_code (Ty.maybe_nan Format.binary32) = refl
+diff --git a/rattle/logic/semantics/language/src/Proofs/Value.antt b/rattle/logic/semantics/language/src/Proofs/Value.antt
+index 2cae13200..d733292d2 100644
+--- a/rattle/logic/semantics/language/src/Proofs/Value.antt
++++ b/rattle/logic/semantics/language/src/Proofs/Value.antt
+@@ -1,5 +1,6 @@
+ -- Copyright 2026 Anthropic PBC
+ -- SPDX-License-Identifier: Apache-2.0
++-- Modified by this fork, 2026-12-21. See CHANGES.md in the root.
+ 
+ -- Integer types, and the round trip through two's complement.
+ --
+@@ -8,7 +9,7 @@
+ from Prim.Native.Nat use ℕ, ◌<◌, ◌^◌, ◌≤◌
+ from RattleIntegers.Integer use leb_ℤ, negative_part, negsuc, pos, positive_part, ℤ
+ from RattleIntegers.Proofs.Modulo use modulo-lt
+-from RattleLanguage.Syntax use IntTy, i128, i16, i32, i64, i8, u128, u16, u32, u64, u8
++from RattleLanguage.Syntax use IntTy, i128, i16, i32, i64, i8, i256, u128, u256, u16, u32, u64, u8
+ from RattleLanguage.Target use PointerSize, Target, address_space, bits32, bits64
+ from RattleLanguage.Types use fits_usize
+ from RattleLanguage.Value use eqb_IntTy, fits, from_bits, max_value, min_value, to_bits, width
+@@ -33,6 +34,8 @@ eq_of_eqb_IntTy i16 i16 _ = refl
+ eq_of_eqb_IntTy i32 i32 _ = refl
+ eq_of_eqb_IntTy i64 i64 _ = refl
+ eq_of_eqb_IntTy i128 i128 _ = refl
++eq_of_eqb_IntTy u256 u256 _ = refl
++eq_of_eqb_IntTy i256 i256 _ = refl
+ eq_of_eqb_IntTy _ _ same = absurd (false≢true same)
+ 
+ pub positive_part-min_value : (ty : IntTy) → positive_part (min_value ty) ≡ 0
+diff --git a/rattle/logic/semantics/language/src/Syntax.antt b/rattle/logic/semantics/language/src/Syntax.antt
+index 37757c92a..5c63c3ae3 100644
+--- a/rattle/logic/semantics/language/src/Syntax.antt
++++ b/rattle/logic/semantics/language/src/Syntax.antt
+@@ -1,5 +1,6 @@
+ -- Copyright 2026 Anthropic PBC
+ -- SPDX-License-Identifier: Apache-2.0
++-- Modified by this fork, 2026-12-21. See CHANGES.md in the root.
+ 
+ -- The syntax of MIR, the language that source is lowered to, proved in and compiled from.
+ --
+@@ -39,7 +40,7 @@ abbrev pub Local : Type 0
+ Local = ℕ
+ 
+ pub data IntTy : Type 0 where
+-  u8 u16 u32 u64 u128 i8 i16 i32 i64 i128 : IntTy
++  u8 u16 u32 u64 u128 i8 i16 i32 i64 i128 u256 i256 : IntTy
+ 
+ -- A pointer's type doesn't say what it points to. References and function pointers are `non_null`.
+ pub data Ty : Type 0 where
+diff --git a/rattle/logic/semantics/language/src/Value.antt b/rattle/logic/semantics/language/src/Value.antt
+index 5d95d9930..1107e13c6 100644
+--- a/rattle/logic/semantics/language/src/Value.antt
++++ b/rattle/logic/semantics/language/src/Value.antt
+@@ -1,12 +1,13 @@
+ -- Copyright 2026 Anthropic PBC
+ -- SPDX-License-Identifier: Apache-2.0
++-- Modified by this fork, 2026-12-21. See CHANGES.md in the root.
+ 
+ -- The values that a program computes with.
+ 
+ from Prim.Native.Nat use ℕ, ◌-◌, ◌^◌
+ from RattleIeee.Float use Format, binary32, binary64
+ from RattleIntegers.Integer use difference, leb_ℤ, modulo, negative, pos, ℤ
+-from RattleLanguage.Syntax use FunctionId, IntTy, i128, i16, i32, i64, i8, u128, u16, u32, u64, u8
++from RattleLanguage.Syntax use FunctionId, IntTy, i128, i16, i32, i64, i8, i256, u128, u256, u16, u32, u64, u8
+ from RattleLanguage.Types use Concrete, same_type, to_args, witness_of
+ from native.Bool use eqb
+ from std.Bool use Bool, beq, cond, false, true, ◌&&◌, ◌||◌
+@@ -24,6 +25,8 @@ width i16 = 16
+ width i32 = 32
+ width i64 = 64
+ width i128 = 128
++width u256 = 256
++width i256 = 256
+ 
+ abbrev pub is_signed : IntTy → Bool
+ is_signed u8 = false
+@@ -31,6 +34,7 @@ is_signed u16 = false
+ is_signed u32 = false
+ is_signed u64 = false
+ is_signed u128 = false
++is_signed u256 = false
+ is_signed _ = true
+ 
+ abbrev pub unsigned_of : IntTy → IntTy
+@@ -44,6 +48,8 @@ unsigned_of i16 = u16
+ unsigned_of i32 = u32
+ unsigned_of i64 = u64
+ unsigned_of i128 = u128
++unsigned_of i256 = u256
++unsigned_of u256 = u256
+ 
+ abbrev pub min_value : IntTy → ℤ
+ min_value ty = cond (is_signed ty) (negative (2 ^ (width ty - 1))) (pos 0)
+diff --git a/rattle/logic/sep/src/Places/Aggregates.antt b/rattle/logic/sep/src/Places/Aggregates.antt
+index 66b9c4171..1f68e9490 100644
+--- a/rattle/logic/sep/src/Places/Aggregates.antt
++++ b/rattle/logic/sep/src/Places/Aggregates.antt
+@@ -1,5 +1,6 @@
+ -- Copyright 2026 Anthropic PBC
+ -- SPDX-License-Identifier: Apache-2.0
++-- Modified by this fork, 2026-12-21. See CHANGES.md in the root.
+ 
+ -- The shape of a struct, an enum or an array is well formed if its fields' layouts are.
+ 
+@@ -217,7 +218,7 @@ mod _ ⦃D : Declarations⦄ where
+ 
+   modest_int : (size : ℕ)
+       → IsAlignment size
+-      → size ≤ 16
++      → size ≤ 32
+       → IsValidTarget D.target
+       → IsModest (int_align D.target size)
+   modest_int _ aligned small valid =
+@@ -225,7 +226,7 @@ mod _ ⦃D : Declarations⦄ where
+ 
+   of_scalar : (layout : Layout)
+       → (IsValidTarget D.target → IsModest layout.align)
+-      → layout.size ≤ 16
++      → layout.size ≤ 32
+       → layout.inhabited ≡ true
+       → IsHarmless layout.niche
+       → Regular layout
+diff --git a/rattle/logic/sep/src/Places/Alignments.antt b/rattle/logic/sep/src/Places/Alignments.antt
+index 2a53a3998..2fe126f6f 100644
+--- a/rattle/logic/sep/src/Places/Alignments.antt
++++ b/rattle/logic/sep/src/Places/Alignments.antt
+@@ -1,12 +1,13 @@
+ -- Copyright 2026 Anthropic PBC
+ -- SPDX-License-Identifier: Apache-2.0
++-- Modified by this fork, 2026-12-21. See CHANGES.md in the root.
+ 
+ -- Lemmas about `ownership/src/Place/Alignments.antt`.
+ 
+ from Prim.Native.Nat use
+     bit_and, max, min, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌∣◌, ◌≤◌
+ from RattleLanguage.Layout.Rules use round_up
+-from RattleLanguage.Syntax use IntTy, i128, i16, i32, i64, i8, u128, u16, u32, u64, u8
++from RattleLanguage.Syntax use IntTy, u256, i256, i128, i16, i32, i64, i8, u128, u16, u32, u64, u8
+ from RattleLanguage.Value use width
+ from RattleOwnership.Place.Alignments use IsAlignment
+ from RattleOwnership.Values use IsPowerOfTwo
+@@ -44,6 +45,8 @@ int_alignment u64 = align_8
+ int_alignment i64 = align_8
+ int_alignment u128 = as_alignment (4, refl)
+ int_alignment i128 = as_alignment (4, refl)
++int_alignment u256 = as_alignment (5, refl)
++int_alignment i256 = as_alignment (5, refl)
+ 
+ pub alignment_bounds : {a : ℕ} → IsAlignment a → (1 ≤ a) × (0 % a ≡ 0) × (a % a ≡ 0)
+ alignment_bounds {a} it = (omega only (two-pow-pos it.exponent, it.is), zero-mod a, mod_self a)
+diff --git a/rattle/logic/sep/src/Places/BareTags.antt b/rattle/logic/sep/src/Places/BareTags.antt
+index b900852a0..607846cf9 100644
+--- a/rattle/logic/sep/src/Places/BareTags.antt
++++ b/rattle/logic/sep/src/Places/BareTags.antt
+@@ -1,5 +1,6 @@
+ -- Copyright 2026 Anthropic PBC
+ -- SPDX-License-Identifier: Apache-2.0
++-- Modified by this fork, 2026-12-21. See CHANGES.md in the root.
+ 
+ -- An enum with no fields can be just its tag, and then its bytes are an integer's.
+ from Prim.Native.Nat use max, min, suc, ℕ, ◌+◌, ◌/◌, ◌<◌, ◌^◌
+@@ -72,11 +73,11 @@ found_from (own ∷ rest) tag first k found =
+ 
+ is_aligned : (ty : IntTy) (j : ℕ)
+     → let size = width ty / 8 in round_up size (max (min size (2 ^ j)) 1) ≡ size
+-is_aligned ty (suc (suc (suc (suc j)))) =
+-    let large : min (width ty / 8) (2 ^ suc (suc (suc (suc j)))) ≡ width ty / 8 = at_most ty in
++is_aligned ty (suc (suc (suc (suc (suc j))))) =
++    let large : min (width ty / 8) (2 ^ suc (suc (suc (suc (suc j))))) ≡ width ty / 8 = at_most ty in
+     rw large (by_size ty)
+   where
+-    at_most : (ty : IntTy) → min (width ty / 8) (2 ^ suc (suc (suc (suc j)))) ≡ width ty / 8
++    at_most : (ty : IntTy) → min (width ty / 8) (2 ^ suc (suc (suc (suc (suc j))))) ≡ width ty / 8
+     at_most IntTy.u8 = omega only
+     at_most _ = omega only
+ 
+diff --git a/rattle/logic/sep/src/Statements/Aligned.antt b/rattle/logic/sep/src/Statements/Aligned.antt
+index 114dc19b2..cb6f6537e 100644
+--- a/rattle/logic/sep/src/Statements/Aligned.antt
++++ b/rattle/logic/sep/src/Statements/Aligned.antt
+@@ -1,8 +1,10 @@
+ -- Copyright 2026 Anthropic PBC
+ -- SPDX-License-Identifier: Apache-2.0
++-- Modified by this fork, 2026-12-21. See CHANGES.md in the root.
+ 
+ -- An address that is aligned for a type on every target, as a constant's dangling pointer has to be.
+ from Prim.Native.Nat use max, min, suc, zero, ℕ, ◌%◌, ◌+◌, ◌/◌, ◌^◌, ◌≤◌
++from RattleIeee.Float use Format, binary32, binary64
+ from RattleLanguage.Layout use
+     Layout, composite_layout, extent_of, if_small, layout_within, scalar_layout, shape_by,
+     shape_from
+@@ -33,14 +35,30 @@ abbrev pub passes : {A : Type 0} → (A → Bool) → Option A → Bool
+ passes test (some it) = test it
+ passes _ none = false
+ 
+--- Nothing in the type asks for more than `most`. Scalars and tags never ask for more than 16.
++-- A target may align an integer to all of its bytes, which is 32 for the widest.
++abbrev pub int_asks_at_most : (most : ℕ) → IntTy → Bool
++int_asks_at_most most ty = leb (width ty / 8) most
++
++abbrev pub scalar_asks_at_most : (most : ℕ) → Ty → Bool
++scalar_asks_at_most most (Ty.int ty) = int_asks_at_most most ty
++scalar_asks_at_most _ _ = true
++
++abbrev pub tag_asks_at_most : (most : ℕ) → Option IntTy → Bool
++tag_asks_at_most most (some ty) = int_asks_at_most most ty
++tag_asks_at_most _ none = true
++
++abbrev pub repr_asks_at_most : (most : ℕ) → Repr → Bool
++repr_asks_at_most most repr = leb repr.align most && tag_asks_at_most most repr.tag
++
++-- Nothing in the type asks for more than `most`, which is at least 16. Only 256-bit integers can ask for more
++-- than that without an alignment of their own.
+ abbrev pub asks_at_most : Declarations → (most depth : ℕ) → Concrete → Bool
+ asks_at_most _ _ zero _ = false
+-asks_at_most _ _ (suc _) (scalar _) = true
++asks_at_most _ most (suc _) (scalar ty) = scalar_asks_at_most most ty
+ asks_at_most D most (suc depth) (array_of element _) = asks_at_most D most depth element
+ asks_at_most D most (suc depth) (maybe_uninit_of inner) = asks_at_most D most depth inner
+ asks_at_most D most (suc depth) (instance_of id arguments) =
+-    passes (λ (it : TypeDefinition). leb it.repr.align most) (D.types id)
++    passes (λ (it : TypeDefinition). repr_asks_at_most most it.repr) (D.types id)
+     && passes (all (all λ field. asks_at_most D most depth field))
+         (variants_of D (instance_of id arguments))
+ asks_at_most _ _ _ _ = false
+@@ -113,17 +131,9 @@ within_16 _ small = omega only small
+ at_most_8 : (n room : ℕ) → n ≤ 8 → max n (min room 8) ≤ 16
+ at_most_8 _ _ small = omega only small
+ 
+-int_is_narrow : (ty : IntTy) → width ty / 8 ≤ 16
+-int_is_narrow IntTy.u8 = omega
+-int_is_narrow IntTy.u16 = omega
+-int_is_narrow IntTy.u32 = omega
+-int_is_narrow IntTy.u64 = omega
+-int_is_narrow IntTy.u128 = omega
+-int_is_narrow IntTy.i8 = omega
+-int_is_narrow IntTy.i16 = omega
+-int_is_narrow IntTy.i32 = omega
+-int_is_narrow IntTy.i64 = omega
+-int_is_narrow IntTy.i128 = omega
++float_is_narrow : (format : Format) → width (bits_type format) / 8 ≤ 16
++float_is_narrow binary32 = omega
++float_is_narrow binary64 = omega
+ 
+ mod _ (target : Target) (most : ℕ) (is_wide : 16 ≤ most) where
+   abbrev Fits : Layout → Type 0
+@@ -146,7 +156,7 @@ mod _ (target : Target) (most : ℕ) (is_wide : 16 ≤ most) where
+         (is_wide, asks, fields_fit fields fit.0, cases_fit repr asks (index + 1) rest fit.1)
+ 
+   mod _ (cases : List Case) (fit : cases_align target cases ≤ most) where
+-    in_front_fits : (size : ℕ) → size ≤ 16 → (with_tag_in_front target cases size).align ≤ most
++    in_front_fits : (size : ℕ) → size ≤ most → (with_tag_in_front target cases size).align ≤ most
+     in_front_fits size is_narrow = omega only (is_wide, fit, is_narrow)
+ 
+     best_fits : (best_plan target cases).align ≤ most
+@@ -157,40 +167,49 @@ mod _ (target : Target) (most : ℕ) (is_wide : 16 ≤ most) where
+             (within_16 _ (at_most_its_start _ 8 _)) in
+         let in_niche : IfAny P (with_tag_in_niche target cases) =
+           whatever {Q = P} (last_best (λ (it : Case). it.size) cases) λ _. if_kept P _ _ fit in
+-        let plain = in_front_fits (tag_size target cases) tag in
++        let plain = in_front_fits (tag_size target cases) (omega only (tag, is_wide)) in
+         either_way P _ fit (or_plain P (with_tag_in_niche target cases) in_niche plain)
+ 
++  int_within : (ty : IntTy) → int_asks_at_most most ty ≡ true → width ty / 8 ≤ most
++  int_within _ e = grind only e
++
++  tagged_fits : (cases : List Case)
++      → cases_align target cases ≤ most
++      → (tag : Option IntTy) → tag_asks_at_most most tag ≡ true
++      → let plan : Plan = elim tag [
++        | some ty ↦ with_tag_in_front target cases (width ty / 8)
++        | none ↦ best_plan target cases
++      ] in
++        plan.align ≤ most
++  tagged_fits cases fit (some ty) e = in_front_fits cases fit (width ty / 8) (int_within ty e)
++  tagged_fits cases fit none _ = best_fits cases fit
++
+   arranged_fits : (repr : Repr)
+       → repr.align ≤ most
++      → tag_asks_at_most most repr.tag ≡ true
+       → (variants : List (List Layout)) → Each (Each Fits) variants
+       → (arrangement_of target repr (map (map extent_of) variants)).extent.align ≤ most
+-  arranged_fits repr asks variants each =
++  arranged_fits repr asks tag variants each =
+       let cases = cases_from repr 0 (map (map extent_of) variants) in
+       let fit : cases_align target cases ≤ most =
+         omega only (is_wide, cases_fit repr asks 0 variants each) in
+-      elim repr.tag
+-        as (λ tag.
+-          let plan : Plan = elim tag [
+-            | some ty ↦ with_tag_in_front target cases (width ty / 8)
+-            | none ↦ best_plan target cases
+-          ] in
+-          plan.align ≤ most) [
+-            | some ty ↦ in_front_fits cases fit (width ty / 8) (int_is_narrow ty)
+-            | none ↦ best_fits cases fit
+-          ]
+-
+-  int_fits : (ty : IntTy) → int_align target (width ty / 8) ≤ most
+-  int_fits ty = omega only (is_wide, int_is_narrow ty)
+-
+-  scalar_fits : target.pointer_align ≤ 8 → (ty : Ty) → IfAny Fits (scalar_layout target ty)
+-  scalar_fits _ Ty.unit = omega
+-  scalar_fits _ Ty.bool = omega
+-  scalar_fits _ (Ty.int ty) = int_fits ty
+-  scalar_fits _ (Ty.float format) = int_fits (bits_type format)
+-  scalar_fits _ (Ty.maybe_nan format) = int_fits (bits_type format)
+-  scalar_fits small Ty.raw_pointer = omega only (small, is_wide)
+-  scalar_fits small Ty.non_null = omega only (small, is_wide)
+-  scalar_fits _ _ = tt
++      tagged_fits cases fit repr.tag tag
++
++  int_fits : (size : ℕ) → size ≤ most → int_align target size ≤ most
++  int_fits _ small = omega only small
++
++  scalar_fits :
++      target.pointer_align ≤ 8
++      → (ty : Ty) → scalar_asks_at_most most ty ≡ true
++      → IfAny Fits (scalar_layout target ty)
++  scalar_fits _ Ty.unit _ = omega
++  scalar_fits _ Ty.bool _ = omega
++  scalar_fits _ (Ty.int ty) e = int_fits _ (int_within ty e)
++  scalar_fits _ (Ty.float format) _ = int_fits _ (omega only (is_wide, float_is_narrow format))
++  scalar_fits _ (Ty.maybe_nan format) _ = int_fits _ (omega only (is_wide, float_is_narrow format))
++  scalar_fits small Ty.raw_pointer _ = omega only (small, is_wide)
++  scalar_fits small Ty.non_null _ = omega only (small, is_wide)
++  scalar_fits _ _ _ = tt
+ 
+   still_fits : (valid : Option (ℕ × ℕ)) (it : Layout) → Fits it → Fits (restricted target valid it)
+   still_fits (some _) _ fit = fit
+@@ -218,9 +237,9 @@ mod _ ⦃D : Declarations⦄ (K : Known) (valid : IsValidTarget D.target) (most
+       → IfAny IsWithin (layout_within D depth c)
+   layout_fits zero _ _ _ = tt
+   layout_fits (suc _) zero _ e = absurd (cc only e)
+-  layout_fits (suc _) (suc _) (scalar ty) _ =
++  layout_fits (suc _) (suc _) (scalar ty) e =
+       scalar_fits D.target most is_wide (omega only (valid.pointers_fit, (word_facts D.target).0))
+-        ty
++        ty e
+   layout_fits (suc depth) (suc known) (maybe_uninit_of inner) e =
+       by_bind IsWithin {Q = IsWithin} (layout_within D depth inner)
+         (layout_fits depth known inner e) λ _ it. it
+@@ -232,7 +251,7 @@ mod _ ⦃D : Declarations⦄ (K : Known) (valid : IsValidTarget D.target) (most
+       let c = instance_of id arguments in
+       let field = layout_within D depth in
+       let asks = asks_at_most (known_part K) most known in
+-      let is_modest = λ (it : TypeDefinition). leb it.repr.align most in
++      let is_modest = λ (it : TypeDefinition). repr_asks_at_most most it.repr in
+       let tests =
+         both_hold (passes is_modest (K.types id))
+           (passes (all (all asks)) (variants_of (known_part K) c)) e in
+@@ -252,8 +271,9 @@ mod _ ⦃D : Declarations⦄ (K : Known) (valid : IsValidTarget D.target) (most
+                       (shape_from
+                         (arrangement_of D.target definition.repr (map (map extent_of) layouts))
+                         layouts)
+-                      (arranged_fits D.target most is_wide definition.repr (grind only modest)
+-                        layouts fit) in
++                      (arranged_fits D.target most is_wide definition.repr
++                        (grind only (both_hold (leb definition.repr.align most) _ modest).0)
++                        (both_hold (leb definition.repr.align most) _ modest).1 layouts fit) in
+       whatever {Q = IsWithin} (D.types id) λ definition.
+         by_bind IsWithin {Q = IsWithin}
+           (bind (composite_layout D field c)
+diff --git a/rattle/logic/statements/src/Proofs/Tags.antt b/rattle/logic/statements/src/Proofs/Tags.antt
+index bb31e2156..5b033e6d3 100644
+--- a/rattle/logic/statements/src/Proofs/Tags.antt
++++ b/rattle/logic/statements/src/Proofs/Tags.antt
+@@ -1,5 +1,6 @@
+ -- Copyright 2026 Anthropic PBC
+ -- SPDX-License-Identifier: Apache-2.0
++-- Modified by this fork, 2026-12-21. See CHANGES.md in the root.
+ 
+ -- A tag names at most one function or witness.
+ 
+@@ -26,7 +27,7 @@ int_among n (first ∷ rest) = cond (eqb (int_number first) n) first (int_among
+ 
+ abbrev int_from : ℕ → IntTy
+ int_from n = int_among n [ IntTy.u16, IntTy.u32, IntTy.u64, IntTy.u128, IntTy.i8, IntTy.i16,
+-    IntTy.i32, IntTy.i64, IntTy.i128 ]
++    IntTy.i32, IntTy.i64, IntTy.i128, IntTy.u256, IntTy.i256 ]
+ 
+ int_back : (it : IntTy) → int_from (int_number it) ≡ it
+ int_back IntTy.u8 = refl
+@@ -39,6 +40,8 @@ int_back IntTy.i16 = refl
+ int_back IntTy.i32 = refl
+ int_back IntTy.i64 = refl
+ int_back IntTy.i128 = refl
++int_back IntTy.u256 = refl
++int_back IntTy.i256 = refl
+ 
+ abbrev format_from : ℕ → Format
+ format_from n = cond (eqb n (prec binary32)) binary32 binary64
+diff --git a/rattle/logic/typing/src/Proofs/Lanes.antt b/rattle/logic/typing/src/Proofs/Lanes.antt
+index d70c373ab..b3666fd74 100644
+--- a/rattle/logic/typing/src/Proofs/Lanes.antt
++++ b/rattle/logic/typing/src/Proofs/Lanes.antt
+@@ -1,5 +1,6 @@
+ -- Copyright 2026 Anthropic PBC
+ -- SPDX-License-Identifier: Apache-2.0
++-- Modified by this fork, 2026-12-21. See CHANGES.md in the root.
+ 
+ -- Which operations on vectors exist, and what they do to one lane and to a list of lanes.
+ mod Lanes {𝓁} where
+@@ -283,6 +284,7 @@ mod _ ⦃D : Declarations⦄ where
+       by_type Mir.u32 _ signed = absurd (cc only signed)
+       by_type Mir.u64 _ signed = absurd (cc only signed)
+       by_type Mir.u128 _ signed = absurd (cc only signed)
++      by_type Mir.u256 _ signed = absurd (cc only signed)
+       by_type _ true _ = (refl, refl)
+       by_type _ false _ = (refl, refl)
+ 
+diff --git a/rattle/logic/typing/src/Rules/Sequences.antt b/rattle/logic/typing/src/Rules/Sequences.antt
+index fe39d2456..636a010ec 100644
+--- a/rattle/logic/typing/src/Rules/Sequences.antt
++++ b/rattle/logic/typing/src/Rules/Sequences.antt
+@@ -1,5 +1,6 @@
+ -- Copyright 2026 Anthropic PBC
+ -- SPDX-License-Identifier: Apache-2.0
++-- Modified by this fork, 2026-12-21. See CHANGES.md in the root.
+ 
+ -- What owning an array or a slice says of it: its length, and the facts of each element.
+ mod Sequences {𝓁} where
+@@ -104,6 +105,8 @@ some_bytes IntTy.i16 = omega
+ some_bytes IntTy.i32 = omega
+ some_bytes IntTy.i64 = omega
+ some_bytes IntTy.i128 = omega
++some_bytes IntTy.u256 = omega
++some_bytes IntTy.i256 = omega
+ 
+ word_has_bytes :
+     (target : Target) (size : PointerSize) → 1 ≤ word_bytes (record target { pointer_size = size })
+diff --git a/rattle/logic/typing/tests/src/Aligned.antt b/rattle/logic/typing/tests/src/Aligned.antt
+new file mode 100644
+index 000000000..6a8b7bccb
+--- /dev/null
++++ b/rattle/logic/typing/tests/src/Aligned.antt
+@@ -0,0 +1,55 @@
++-- SPDX-License-Identifier: Apache-2.0
++
++-- An empty vector in a static points at 16, which has to do for every type without a 256-bit integer.
++-- Those ask for 32, as a scalar and as the tag of an enum.
++from Prim.Native.Nat use suc, ℕ
++from RattleIeee.Float use Format
++from RattleLanguage.Syntax use IntTy, Repr, Ty, default_repr
++from RattleLanguage.Types use Declarations, scalar
++from RattleSep.Statements.Aligned use dangles_for, repr_asks_at_most
++from std.Bool use Bool, false, true
++from std.Option use some
++from std.Path use refl, ◌≡◌
++
++mod _ (D : Declarations) (depth : ℕ) where
++  abbrev may_dangle : Ty → (address : ℕ) → Bool
++  may_dangle ty = dangles_for D (suc depth) (scalar ty)
++
++  word_at_16 : may_dangle (Ty.int IntTy.u64) 16 ≡ true
++  word_at_16 = refl
++
++  long_at_16 : may_dangle (Ty.int IntTy.u128) 16 ≡ true
++  long_at_16 = refl
++
++  float_at_16 : (format : Format) → may_dangle (Ty.float format) 16 ≡ true
++  float_at_16 _ = refl
++
++  pointer_at_16 : may_dangle Ty.non_null 16 ≡ true
++  pointer_at_16 = refl
++
++  word_at_8 : may_dangle (Ty.int IntTy.u64) 8 ≡ false
++  word_at_8 = refl
++
++  unsigned_at_16 : may_dangle (Ty.int IntTy.u256) 16 ≡ false
++  unsigned_at_16 = refl
++
++  signed_at_16 : may_dangle (Ty.int IntTy.i256) 16 ≡ false
++  signed_at_16 = refl
++
++  unsigned_at_32 : may_dangle (Ty.int IntTy.u256) 32 ≡ true
++  unsigned_at_32 = refl
++
++  signed_at_32 : may_dangle (Ty.int IntTy.i256) 32 ≡ true
++  signed_at_32 = refl
++
++abbrev tagged : IntTy → Repr
++tagged ty = record default_repr { tag = some ty }
++
++long_tag_at_16 : repr_asks_at_most 16 (tagged IntTy.u128) ≡ true
++long_tag_at_16 = refl
++
++wide_tag_at_16 : repr_asks_at_most 16 (tagged IntTy.u256) ≡ false
++wide_tag_at_16 = refl
++
++wide_tag_at_32 : repr_asks_at_most 32 (tagged IntTy.u256) ≡ true
++wide_tag_at_32 = refl
+diff --git a/rattle/logic/typing/tests/src/Lib.antt b/rattle/logic/typing/tests/src/Lib.antt
+index 225a9c961..3476d6a20 100644
+--- a/rattle/logic/typing/tests/src/Lib.antt
++++ b/rattle/logic/typing/tests/src/Lib.antt
+@@ -1,6 +1,8 @@
+ -- Copyright 2026 Anthropic PBC
+ -- SPDX-License-Identifier: Apache-2.0
++-- Modified by this fork, 2026-12-21. See CHANGES.md in the root.
+ 
++mod Aligned
+ pub mod ByRules
+ mod Casts
+ mod Instances
+diff --git a/rattle/third_party/rust/compiler/elaborate/src/emit/arithmetic.rt b/rattle/third_party/rust/compiler/elaborate/src/emit/arithmetic.rt
+index 1edc680b4..110713b46 100644
+--- a/rattle/third_party/rust/compiler/elaborate/src/emit/arithmetic.rt
++++ b/rattle/third_party/rust/compiler/elaborate/src/emit/arithmetic.rt
+@@ -1,4 +1,5 @@
+ // Modified by Anthropic, 2026-12-14
++// Modified by this fork, 2026-12-21. See CHANGES.md in the root.
+ 
+ //! Checked arithmetic, which is written in place.
+ //!
+@@ -226,7 +227,7 @@ impl Emitter {
+     {
+         if let Operand::Constant(_, bits) = both.1
+             && bits != 0
+-            && !(int.is_signed() && bits as u128 & int.mask() == int.mask())
++            && !(int.is_signed() && int.mask().is_some_and(|mask| bits as u128 & mask == mask))
+         {
+             return;
+         }
+@@ -454,6 +455,7 @@ fn width_of(int: IntTy) -> Option<u64> {
+         IntTy::U32 | IntTy::I32 => Some(32),
+         IntTy::U64 | IntTy::I64 => Some(64),
+         IntTy::U128 | IntTy::I128 => Some(128),
++        IntTy::U256 | IntTy::I256 => Some(256),
+         IntTy::Usize | IntTy::Isize => None,
+     }
+ }
+diff --git a/rattle/third_party/rust/compiler/elaborate/src/exhaustive.rt b/rattle/third_party/rust/compiler/elaborate/src/exhaustive.rt
+index 1412135b9..f46f94b30 100644
+--- a/rattle/third_party/rust/compiler/elaborate/src/exhaustive.rt
++++ b/rattle/third_party/rust/compiler/elaborate/src/exhaustive.rt
+@@ -1,4 +1,5 @@
+ // Modified by Anthropic, 2026-12-14
++// Modified by this fork, 2026-12-21. See CHANGES.md in the root.
+ 
+ //! Whether some patterns match every value, by Maranget's method.
+ 
+@@ -755,7 +756,7 @@ fn last_position(head: Head) -> Option<u128> {
+     match head {
+         Head::Scalar(Scalar::Bool) => Some(1),
+         Head::Scalar(Scalar::Char) => Some(char::MAX as u128),
+-        Head::Scalar(Scalar::Int(int)) => Some(int.mask()),
++        Head::Scalar(Scalar::Int(int)) => int.mask(),
+         _ => None,
+     }
+ }
+diff --git a/rattle/third_party/rust/compiler/resolve/src/scope/ty.rt b/rattle/third_party/rust/compiler/resolve/src/scope/ty.rt
+index b73390c53..c0fdd5afe 100644
+--- a/rattle/third_party/rust/compiler/resolve/src/scope/ty.rt
++++ b/rattle/third_party/rust/compiler/resolve/src/scope/ty.rt
+@@ -1,4 +1,5 @@
+ // Modified by Anthropic, 2026-12-14
++// Modified by this fork, 2026-12-21. See CHANGES.md in the root.
+ 
+ //! Written types.
+ 
+@@ -26,7 +27,7 @@ use syntax::{
+ };
+ use types::proved::Inference;
+ use types::{
+-    Access, FloatTy, Head, Initializer, IntTy, Item, ItemKind, LangItem, Lifetime, Scalar, Table,
++    Access, Head, Initializer, IntTy, Item, ItemKind, LangItem, Lifetime, Scalar, Table,
+     Ty, UnknownKind, Written,
+ };
+ 
+@@ -748,23 +749,9 @@ pub(crate) fn access_of(written: syntax::Access) -> Option<Access> {
+ }
+ 
+ pub(crate) fn primitive(name: &str) -> Option<Scalar> {
+-    Some(match name {
+-        "bool" => Scalar::Bool,
+-        "char" => Scalar::Char,
+-        "u8" => Scalar::Int(IntTy::U8),
+-        "u16" => Scalar::Int(IntTy::U16),
+-        "u32" => Scalar::Int(IntTy::U32),
+-        "u64" => Scalar::Int(IntTy::U64),
+-        "u128" => Scalar::Int(IntTy::U128),
+-        "usize" => Scalar::Int(IntTy::Usize),
+-        "i8" => Scalar::Int(IntTy::I8),
+-        "i16" => Scalar::Int(IntTy::I16),
+-        "i32" => Scalar::Int(IntTy::I32),
+-        "i64" => Scalar::Int(IntTy::I64),
+-        "i128" => Scalar::Int(IntTy::I128),
+-        "isize" => Scalar::Int(IntTy::Isize),
+-        "f32" => Scalar::Float(FloatTy::Binary32),
+-        "f64" => Scalar::Float(FloatTy::Binary64),
+-        _ => return None,
+-    })
++    // The CPU ABI has no 256-bit argument or return representation.
++    match Scalar::primitive(name)? {
++        Scalar::Int(IntTy::U256 | IntTy::I256) => None,
++        other => Some(other),
++    }
+ }
+diff --git a/rattle/third_party/rust/logic/checker/src/Goals/Checks.antt b/rattle/third_party/rust/logic/checker/src/Goals/Checks.antt
+index 707b3ce0b..cb1c86ef0 100644
+--- a/rattle/third_party/rust/logic/checker/src/Goals/Checks.antt
++++ b/rattle/third_party/rust/logic/checker/src/Goals/Checks.antt
+@@ -1,4 +1,5 @@
+ -- Modified by Anthropic, 2026-12-14
++-- Modified by this fork, 2026-12-21. See CHANGES.md in the root.
+ 
+ -- What a checked operator's tests show: why it panics, or else that it is defined and didn't wrap.
+ --
+@@ -78,6 +79,7 @@ signed_type _ (Ty.int Mir.u16) = Mir.i16
+ signed_type _ (Ty.int Mir.u32) = Mir.i32
+ signed_type _ (Ty.int Mir.u64) = Mir.i64
+ signed_type _ (Ty.int Mir.u128) = Mir.i128
++signed_type _ (Ty.int Mir.u256) = Mir.i256
+ signed_type _ (Ty.int t) = t
+ signed_type target _ = signed_word target
+ 
+diff --git a/rattle/third_party/rust/logic/sep/src/Places/Plans.antt b/rattle/third_party/rust/logic/sep/src/Places/Plans.antt
+index b5f7eae46..8d1ddcb7a 100644
+--- a/rattle/third_party/rust/logic/sep/src/Places/Plans.antt
++++ b/rattle/third_party/rust/logic/sep/src/Places/Plans.antt
+@@ -1,4 +1,5 @@
+ -- Modified by Anthropic, 2026-12-14
++-- Modified by this fork, 2026-12-21. See CHANGES.md in the root.
+ 
+ -- What the rules for a layout ensure, beyond what `is_usable` says: every variant with values can
+ -- be written, the tag is aligned, and the alignment is one of the parts'.
+@@ -182,7 +183,7 @@ mod _ (P : ℕ → Type 0) (repr : Repr) (one : P 1) (asked : P repr.align) wher
+ 
+ -- ---- Plans
+ 
+-pub int_small : (ty : IntTy) → (1 ≤ width ty / 8) × (width ty / 8 ≤ 16)
++pub int_small : (ty : IntTy) → (1 ≤ width ty / 8) × (width ty / 8 ≤ 32)
+ int_small IntTy.u8 = omega
+ int_small _ = omega
+ 
+@@ -196,7 +197,7 @@ mod _ (target : Target) (cases : List Case) (count : ℕ) where
+         → (no_niche ≡ plan.niche) ⊎ ((host : ℕ) × (host < count) × (plan.untagged ≡ some host))
+         → TagKind plan
+     in_front : (size : ℕ)
+-        → (1 ≤ size) × (size ≤ 16)
++        → (1 ≤ size) × (size ≤ 32)
+         → plan.tag ≡ plan.niche.bytes
+         → range 0 size ≡ plan.niche.bytes
+         → max (int_align target size) (cases_align target cases) ≡ plan.align
+@@ -280,7 +281,7 @@ mod _ (target : Target) (cases : List Case) (count : ℕ) where
+   all_anyway P h (first ∷ rest) = (h first, all_anyway P h rest)
+ 
+   front_is_good : (size : ℕ)
+-      → (1 ≤ size) × (size ≤ 16)
++      → (1 ≤ size) × (size ≤ 32)
+       → (All
+             (λ (case : Case). All (λ (extent : Extent). IsAlignment extent.align) case.extents)
+             cases
+@@ -397,7 +398,7 @@ mod _ (target : Target) (cases : List Case) (count : ℕ) where
+         ] in
+         let good =
+           front_is_good size
+-            (tag_size_of (λ n. (1 ≤ n) × (n ≤ 16)) (λ _. Unit {0}) omega omega omega omega tt
++            (tag_size_of (λ n. (1 ≤ n) × (n ≤ 32)) (λ _. Unit {0}) omega omega omega omega tt
+               (λ _ _ h _. omega only h)
+               (all_anyway _ (λ case. all_anyway _ (λ _. tt) case.extents) cases))
+             (tag_size_of IsAlignment IsAlignment align_1 align_2 align_4 align_8

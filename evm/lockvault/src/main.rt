@@ -1,0 +1,204 @@
+// SPDX-License-Identifier: Apache-2.0
+//! A share vault that goes on working after its token answers. Each function
+//! takes the lock first and gives it back last. In between, other code may run,
+//! and every function that it calls here refuses. So the exclusive borrow `&mut
+//! Vault` is still true of a deployed contract while its token runs.
+//!
+//! A run on the CPU logs a request to the token and takes it as agreed. The EVM
+//! backend calls the token, and undoes all if the token refuses or if the
+//! function returns false, also when it does so after the call.
+#![targets("x86_64-linux")]
+
+const CAP: u128 = 18446744073709551615;
+
+type Address = (u128, u32);
+
+#[derive(Drop)]
+pub struct Vault {
+    assets: u128,
+    supply: u128,
+    rows: Vec<(Address, u128)>,
+    asks: Vec<(u128, (Address, (u128, u128)))>,
+    lock: u128,
+}
+
+// The accessors below are the only code that looks inside the state or an address.
+#[total]
+fn same(x: Address, y: Address) -> bool
+    ensures { result ≡ specs.same x y }
+{ x.0 == y.0 && x.1 == y.1 }
+#[total]
+fn assets(v: &Vault) -> u128
+    ensures { result ≡ v.now.assets }
+{ v.assets }
+#[total]
+fn supply(v: &Vault) -> u128
+    ensures { result ≡ v.now.supply }
+{ v.supply }
+#[total]
+fn lock(v: &Vault) -> u128
+    ensures { result ≡ v.now.lock }
+{ v.lock }
+#[total]
+fn held(v: &Vault, who: Address) -> u128
+    ensures { result ≡ specs.at v.now.rows who }
+{
+    let mut found = 0;
+    for r in &v.rows {
+        if same(r.0, who) { found = r.1; }
+    }
+    found
+}
+#[total]
+fn set_assets(v: &mut Vault, x: u128)
+    ensures { (v.new.assets ≡ x) × (v.new.supply ≡ v.old.supply) × (v.new.rows ≡ v.old.rows) × (v.new.asks ≡ v.old.asks) × (v.new.lock ≡ v.old.lock) }
+{ v.assets = x; }
+#[total]
+fn set_supply(v: &mut Vault, x: u128)
+    ensures { (v.new.assets ≡ v.old.assets) × (v.new.supply ≡ x) × (v.new.rows ≡ v.old.rows) × (v.new.asks ≡ v.old.asks) × (v.new.lock ≡ v.old.lock) }
+{ v.supply = x; }
+#[total]
+fn set_lock(v: &mut Vault, x: u128)
+    ensures { (v.new.assets ≡ v.old.assets) × (v.new.supply ≡ v.old.supply) × (v.new.rows ≡ v.old.rows) × (v.new.asks ≡ v.old.asks) × (v.new.lock ≡ x) }
+{ v.lock = x; }
+#[total]
+fn set_held(v: &mut Vault, who: Address, x: u128)
+    ensures { (v.new.assets ≡ v.old.assets) × (v.new.supply ≡ v.old.supply) × (v.new.rows ≡ v.old.rows ++ (who, x) ∷ []) × (v.new.asks ≡ v.old.asks) × (v.new.lock ≡ v.old.lock) }
+{ v.rows.push((who, x)); }
+/// Ask the token to move `x` from `who` to the vault. Other code runs, so the
+/// caller has to hold the lock.
+#[total]
+fn pull(v: &mut Vault, who: Address, x: u128)
+    requires { v.old.lock ≡ 1 }
+    ensures { (v.new.assets ≡ v.old.assets) × (v.new.supply ≡ v.old.supply) × (v.new.rows ≡ v.old.rows) × (v.new.asks ≡ v.old.asks ++ (1, (who, (x, 0))) ∷ []) × (v.new.lock ≡ v.old.lock) }
+{ v.asks.push((1, (who, (x, 0)))); }
+/// Ask the token to move `x` from the vault to `who`, also behind the lock.
+#[total]
+fn pay(v: &mut Vault, who: Address, x: u128)
+    requires { v.old.lock ≡ 1 }
+    ensures { (v.new.assets ≡ v.old.assets) × (v.new.supply ≡ v.old.supply) × (v.new.rows ≡ v.old.rows) × (v.new.asks ≡ v.old.asks ++ (0, (who, (x, 0))) ∷ []) × (v.new.lock ≡ v.old.lock) }
+{ v.asks.push((0, (who, (x, 0)))); }
+/// Tell a borrower that it has `x` and owes `y` more. It may do anything, also
+/// behind the lock.
+#[total]
+fn tell(v: &mut Vault, who: Address, x: u128, y: u128)
+    requires { v.old.lock ≡ 1 }
+    ensures { (v.new.assets ≡ v.old.assets) × (v.new.supply ≡ v.old.supply) × (v.new.rows ≡ v.old.rows) × (v.new.asks ≡ v.old.asks ++ (2, (who, (x, y))) ∷ []) × (v.new.lock ≡ v.old.lock) }
+{ v.asks.push((2, (who, (x, y)))); }
+
+/// Collect the assets, and only then read the vault and mint shares.
+#[total]
+pub fn deposit(v: &mut Vault, caller: Address, amount: u128) -> bool
+    ensures fair { specs.Fair v.old.assets v.old.supply v.new.assets v.new.supply }
+    ensures paid { result ≡ true → v.new.assets ≡ v.old.assets + amount }
+    ensures minted { result ≡ true → v.new.supply ≡ v.old.supply + specs.quote amount v.old.supply v.old.assets }
+    ensures credit { result ≡ true → (who : specs.Address) → specs.at v.new.rows who ≡ specs.put (specs.at v.old.rows) caller (specs.at v.old.rows caller + specs.quote amount v.old.supply v.old.assets) who }
+    ensures asked { result ≡ true → v.new.asks ≡ v.old.asks ++ (1, (caller, (amount, 0))) ∷ [] }
+    ensures nonzero { result ≡ true → 0 < specs.quote amount v.old.supply v.old.assets }
+    ensures unlocked { result ≡ true → (v.old.lock ≡ 0) × (v.new.lock ≡ 0) }
+    ensures rejected { result ≡ false → (v.new.assets ≡ v.old.assets) × (v.new.supply ≡ v.old.supply) × (v.new.rows ≡ v.old.rows) }
+    ensures shut { 0 < v.old.lock → (result ≡ false) × (v.new.asks ≡ v.old.asks) × (v.new.lock ≡ v.old.lock) }
+{
+    let cap = CAP;
+    let l = lock(v);
+    if 0 < l { return false; }
+    set_lock(v, 1);
+    pull(v, caller, amount);
+    let a = assets(v);
+    let s = supply(v);
+    let h = held(v, caller);
+    if cap < a { return false; }
+    if cap < s { return false; }
+    if s < h { return false; }
+    if cap - a < amount { return false; }
+    let minted = amount * (s + 1) / (a + 1);
+    if minted < 1 { return false; }
+    if cap - s < minted { return false; }
+    set_assets(v, a + amount);
+    set_supply(v, s + minted);
+    set_held(v, caller, h + minted);
+    set_lock(v, 0);
+    true
+}
+
+/// Burn the caller's shares, pay the assets out, and then give the lock back.
+#[total]
+pub fn redeem(v: &mut Vault, caller: Address, shares: u128) -> bool
+    ensures fair { specs.Fair v.old.assets v.old.supply v.new.assets v.new.supply }
+    ensures paid { result ≡ true → v.new.assets + specs.quote shares v.old.assets v.old.supply ≡ v.old.assets }
+    ensures burned { result ≡ true → v.new.supply + shares ≡ v.old.supply }
+    ensures asked { result ≡ true → v.new.asks ≡ v.old.asks ++ (0, (caller, (specs.quote shares v.old.assets v.old.supply, 0))) ∷ [] }
+    ensures debit { result ≡ true → (who : specs.Address) → specs.at v.new.rows who ≡ specs.put (specs.at v.old.rows) caller (specs.at v.old.rows caller - shares) who }
+    ensures funded { result ≡ true → shares ≤ specs.at v.old.rows caller }
+    ensures unlocked { result ≡ true → (v.old.lock ≡ 0) × (v.new.lock ≡ 0) }
+    ensures rejected { result ≡ false → (v.new.assets ≡ v.old.assets) × (v.new.supply ≡ v.old.supply) × (v.new.rows ≡ v.old.rows) }
+    ensures shut { 0 < v.old.lock → (result ≡ false) × (v.new.asks ≡ v.old.asks) × (v.new.lock ≡ v.old.lock) }
+{
+    let cap = CAP;
+    let l = lock(v);
+    if 0 < l { return false; }
+    set_lock(v, 1);
+    let a = assets(v);
+    let s = supply(v);
+    let h = held(v, caller);
+    if cap < a { return false; }
+    if cap < s { return false; }
+    if s < h { return false; }
+    if h < shares { return false; }
+    let paid = shares * (a + 1) / (s + 1);
+    if paid < 1 { return false; }
+    set_assets(v, a - paid);
+    set_supply(v, s - shares);
+    set_held(v, caller, h - shares);
+    pay(v, caller, paid);
+    set_lock(v, 0);
+    true
+}
+
+/// Lend assets to the caller for as long as this call runs. The caller gets them,
+/// is told, and then has to give them back with a fee.
+#[total]
+pub fn lend(v: &mut Vault, caller: Address, amount: u128) -> bool
+    ensures fair { specs.Fair v.old.assets v.old.supply v.new.assets v.new.supply }
+    ensures earned { result ≡ true → v.new.assets ≡ v.old.assets + specs.fee amount }
+    ensures kept { (v.new.supply ≡ v.old.supply) × (v.new.rows ≡ v.old.rows) }
+    ensures asked { result ≡ true → v.new.asks ≡ ((v.old.asks ++ (0, (caller, (amount, 0))) ∷ []) ++ (2, (caller, (amount, specs.fee amount))) ∷ []) ++ (1, (caller, (amount + specs.fee amount, 0))) ∷ [] }
+    ensures funded { result ≡ true → amount ≤ v.old.assets }
+    ensures unlocked { result ≡ true → (v.old.lock ≡ 0) × (v.new.lock ≡ 0) }
+    ensures rejected { result ≡ false → v.new.assets ≡ v.old.assets }
+    ensures shut { 0 < v.old.lock → (result ≡ false) × (v.new.asks ≡ v.old.asks) × (v.new.lock ≡ v.old.lock) }
+{
+    let cap = CAP;
+    let l = lock(v);
+    if 0 < l { return false; }
+    set_lock(v, 1);
+    let a = assets(v);
+    if cap < a { return false; }
+    if a < amount { return false; }
+    let fee = amount / 1000 + 1;
+    if cap - a < fee { return false; }
+    let due = amount + fee;
+    pay(v, caller, amount);
+    tell(v, caller, amount, fee);
+    pull(v, caller, due);
+    set_assets(v, a + fee);
+    set_lock(v, 0);
+    true
+}
+
+fn main() -> u8 {
+    let mut v = Vault { assets: 0, supply: 0, rows: Vec::new(), asks: Vec::new(), lock: 0 };
+    let ann = (1, 0);
+    let bob = (2, 7);
+    if !deposit(&mut v, ann, 10) || held(&v, ann) != 10 { return 1; }
+    v.assets = 20;
+    if !deposit(&mut v, bob, 10) || held(&v, bob) != 5 || v.supply != 15 { return 2; }
+    if !redeem(&mut v, bob, 5) || held(&v, bob) != 0 || v.supply != 10 { return 3; }
+    if v.asks.len() != 3 || v.lock != 0 { return 4; }
+    if !lend(&mut v, bob, 12) || v.asks.len() != 6 { return 5; }
+    if lend(&mut v, bob, 1000) || v.supply != 10 { return 6; }
+    v.lock = 1;
+    if deposit(&mut v, ann, 10) || redeem(&mut v, ann, 1) || lend(&mut v, ann, 1) { return 7; }
+    if v.asks.len() != 6 { return 8; }
+    0
+}

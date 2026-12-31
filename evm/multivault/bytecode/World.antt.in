@@ -1,0 +1,69 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- The rules that a relation has to keep to hold of every run of this vault.
+-- What a relation needs to hold of every run.
+pub record Closed (hash : ℕ → ℕ → ℕ) (self : ℕ) (Own : Request → Reply → ℕ → ℕ → Type 0) (Else : ℕ → ℕ → Type 0)
+  (R : Store → ℕ → Store → ℕ → Type 0) : Type 0 where
+  idle : (s : Store) → (b : ℕ) → R s b s b
+  chain : (s s1 s2 : Store) → (b b1 b2 : ℕ) → R s b s1 b1 → R s1 b1 s2 b2 → R s b s2 b2
+  drift : (s : Store) → (b b1 : ℕ) → Else b b1 → R s b s b1
+  sending : (z g a o p w : ℕ) → z < 2 ^ 64 → w < 2 ^ 160 → (s : Store) → (b : ℕ) → let c = calling hash self z g a o p w in
+    transfers c s → R s b (transferTo c s) b
+  taking : (z g a o p w : ℕ) → z < 2 ^ 64 → w < 2 ^ 160 → w ≢ self → (s s1 s2 : Store) → (b b1 b2 b3 : ℕ) → (r : Reply) →
+    let c = calling hash self z g a o p w in deposits c s → Good r →
+    R (depositTo c s) b s1 b1 → Own (pull self w a (depositTo c s)) r b1 b2 → R s1 b2 s2 b3 → R s b s2 b3
+  paying : (z g a o p w : ℕ) → z < 2 ^ 64 → w < 2 ^ 160 → w ≢ self → (s s1 s2 : Store) → (b b1 b2 b3 : ℕ) → (r : Reply) →
+    let c = calling hash self z g a o p w in redeems c s → Good r →
+    R (redeemTo c s) b s1 b1 → Own (pay w (quote a (s 0) (s 1)) (redeemTo c s)) r b1 b2 → R s1 b2 s2 b3 → R s b s2 b3
+
+-- After the reply the call either gives everything back or ends as it should.
+replies : (Own : Request → Reply → ℕ → ℕ → Type 0) → (R : Store → ℕ → Store → ℕ → Type 0) → (old s2 : Store) → (before b3 : ℕ) → (r : Reply) →
+  (s4 : Store) → (b4 : ℕ) → Ended Own R (settle old r s2) old before b3 s4 b4 →
+  ((s4 ≡ old) × (b4 ≡ before)) ⊎ (Good r × ((s4 ≡ s2) × (b4 ≡ b3)))
+replies Own R old s2 before b3 r s4 b4 =
+  settles (λ o. Ended Own R o old before b3 s4 b4 → ((s4 ≡ old) × (b4 ≡ before)) ⊎ (Good r × ((s4 ≡ s2) × (b4 ≡ b3)))) old r s2
+    (λ x y e. inl e) (λ x y e. inl e) (λ x y e. inl e) (λ x y z e. inr ((x, y, z), e)) (λ x y z e. inl e)
+
+abbrev Meeting : ℕ → Type 0
+Meeting code = (c : Call) → (db : Store) → Separate c.keccak → c.size < 2 ^ 64 → c.caller < 2 ^ 160 → Vault c db (invoke code c db)
+
+one-call : (hash : ℕ → ℕ → ℕ) → (self : ℕ) → (Own : Request → Reply → ℕ → ℕ → Type 0) → (Else : ℕ → ℕ → Type 0) →
+  (R : Store → ℕ → Store → ℕ → Type 0) → Closed hash self Own Else R →
+  (z g a o p w : ℕ) → z < 2 ^ 64 → w < 2 ^ 160 → w ≢ self → (s s4 : Store) → (b b4 : ℕ) → (out : Outcome) →
+  Vault (calling hash self z g a o p w) s out → Ended Own R out s b b s4 b4 → R s b s4 b4
+one-call hash self Own Else R rules z g a o p w hz hw apart s s4 b b4 out meets =
+  let c = calling hash self z g a o p w in
+  byCases (λ x. Ended Own R x s b b s4 b4 → R s b s4 b4) (deposits? c s) (redeems? c s) (transfers? c s) meets
+    (λ d e. elim (replies Own R s e.1.0 b e.1.1.1.1.0 e.1.1.1.1.1.0 s4 b4 e.1.1.1.1.1.1.1.1.1) [
+      inl back ↦ landsOn R s s s4 b b b4 back (rules.idle s b)
+      | inr on ↦ landsOn R s e.1.0 s4 b e.1.1.1.1.0 b4 on.1
+          (rules.taking z g a o p w hz hw apart s e.0 e.1.0 b e.1.1.0 e.1.1.1.0 e.1.1.1.1.0 e.1.1.1.1.1.0 d on.0
+            e.1.1.1.1.1.1.0 e.1.1.1.1.1.1.1.0 e.1.1.1.1.1.1.1.1.0) ])
+    (λ d e. elim (replies Own R s e.1.0 b e.1.1.1.1.0 e.1.1.1.1.1.0 s4 b4 e.1.1.1.1.1.1.1.1.1) [
+      inl back ↦ landsOn R s s s4 b b b4 back (rules.idle s b)
+      | inr on ↦ landsOn R s e.1.0 s4 b e.1.1.1.1.0 b4 on.1
+          (rules.paying z g a o p w hz hw apart s e.0 e.1.0 b e.1.1.0 e.1.1.1.0 e.1.1.1.1.0 e.1.1.1.1.1.0 d on.0
+            e.1.1.1.1.1.1.0 e.1.1.1.1.1.1.1.0 e.1.1.1.1.1.1.1.1.0) ])
+    (λ t e. landsOn R s (transferTo c s) s4 b b b4 e (rules.sending z g a o p w hz hw s b t))
+    (λ e. landsOn R s s s4 b b b4 e (rules.idle s b))
+
+pub every-run : (code : ℕ) → (hash : ℕ → ℕ → ℕ) → (self : ℕ) → (Own : Request → Reply → ℕ → ℕ → Type 0) → (Else : ℕ → ℕ → Type 0) →
+  (R : Store → ℕ → Store → ℕ → Type 0) → Meeting code → Separate hash → Closed hash self Own Else R →
+  (j : Job) → (s s1 : Store) → (b b1 : ℕ) → Live code hash self Own Else j s b s1 b1 → Holds Own R j s b s1 b1
+every-run code hash self Own Else R meets sep rules _ _ _ _ _ (still s b) = rules.idle s b
+every-run code hash self Own Else R meets sep rules _ _ _ _ _ (shift s s1 b b1 b2 h more) =
+  rules.chain s s s1 b b1 b2 (rules.drift s b b1 h) (every-run code hash self Own Else R meets sep rules outside s s1 b1 b2 more)
+every-run code hash self Own Else R meets sep rules _ _ _ _ _ (enter z g a o p w hz hw apart s s1 s2 b b1 b2 body more) =
+  let c = calling hash self z g a o p w in
+  rules.chain s s1 s2 b b1 b2
+    (one-call hash self Own Else R rules z g a o p w hz hw apart s s1 b b1 (invoke code c s) (meets c s sep hz hw)
+      (every-run code hash self Own Else R meets sep rules (inside (invoke code c s) s b) s s1 b b1 body))
+    (every-run code hash self Own Else R meets sep rules outside s1 s2 b1 b2 more)
+every-run code hash self Own Else R meets sep rules _ _ _ _ _ (breaks old s before b) = (refl, refl)
+every-run code hash self Own Else R meets sep rules _ _ _ _ _ (reverts old s new before b) = (refl, refl)
+every-run code hash self Own Else R meets sep rules _ _ _ _ _ (forwards old s new before b) = (refl, refl)
+every-run code hash self Own Else R meets sep rules _ _ _ _ _ (returns old s new before b v) = (refl, refl)
+every-run code hash self Own Else R meets sep rules _ _ _ _ _ (token old s before b q here k s1 s2 s3 b1 b2 b3 b4 r first own second last) =
+  (s1, (s2, (b1, (b2, (b3, (r,
+    (every-run code hash self Own Else R meets sep rules outside here s1 b b1 first, (own,
+    (every-run code hash self Own Else R meets sep rules outside s1 s2 b2 b3 second,
+     every-run code hash self Own Else R meets sep rules (inside (k r s2) old before) s2 s3 b3 b4 last)))))))))

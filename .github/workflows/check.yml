@@ -1,0 +1,45 @@
+# SPDX-License-Identifier: Apache-2.0
+# Build the proof assistant and check the proofs that need no compiler of Rattle's.
+name: check
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  proofs:
+    strategy:
+      fail-fast: false
+      matrix:
+        system: [ubuntu-24.04, macos-15]
+        contract: [vault, multivault, lockvault]
+    runs-on: ${{ matrix.system }}
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: foundry-rs/foundry-toolchain@v1
+      - run: bash upstream/fetch.sh
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            antt/target
+          key: antt-${{ matrix.system }}-${{ hashFiles('upstream/**') }}
+      - run: make tools
+      - run: make check-${{ matrix.contract }}
+      - name: The example of a flaw is found
+        if: matrix.contract == 'vault'
+        run: |
+          cd examples/bank && forge build
+          ../../bin/perch rules out/Bank.sol/Bank.json | tee report.txt
+          grep -q 'maybe not in: withdrawAll()' report.txt
+          ../../bin/perch rules out/Fixed.sol/Fixed.json | tee fixed.txt
+          ! grep -q 'maybe not in' fixed.txt

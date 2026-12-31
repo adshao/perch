@@ -1,0 +1,5 @@
+#!/bin/sh
+# SPDX-License-Identifier: Apache-2.0
+# The perch command. Put this folder on your PATH, or link to this file from a folder that is.
+here=$(python3 -c 'import os, sys; print(os.path.dirname(os.path.realpath(sys.argv[1])))' "$0") || exit
+exec python3 "$here/../evm/tool/perch.py" "$@"

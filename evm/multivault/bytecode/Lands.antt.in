@@ -1,0 +1,195 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- Any program that meets Vault moves storage as main.rt's functions move the
+-- vault. proofs/Contracts.antt proves that each move meets its Rattle contract.
+abbrev who : Call → specs.Address
+who c = person c.caller
+abbrev to : Call → specs.Address
+to c = person c.arg
+
+-- What a call leaves and what it asks of the token.
+pub data Moves (c : Call) (v : ledger.Ledger) : Kept → Type 0 where
+  deposit : Asks c @deposit@ 36 → ledger.DepositFits v (who c) c.arg →
+    Moves c v (requests (ledger.deposited v (who c) c.arg) true (who c) c.arg)
+  redeem : Asks c @redeem@ 36 → ledger.RedeemFits v (who c) c.arg →
+    Moves c v (requests (ledger.redeemed v (who c) c.arg) false (who c) (quote c.arg v.assets v.supply))
+  transfer : Asks c @transfer@ 68 → c.arg < 2 ^ 160 → ledger.TransferFits v (who c) (to c) c.other →
+    Moves c v (kept (ledger.transferred v (who c) (to c) c.other) 1)
+  refuse : (Asks c @deposit@ 36 → ledger.DepositFits v (who c) c.arg → ⊥) → (Asks c @redeem@ 36 → ledger.RedeemFits v (who c) c.arg → ⊥) →
+    (Asks c @transfer@ 68 → c.arg < 2 ^ 160 → ledger.TransferFits v (who c) (to c) c.other → ⊥) → Moves c v (kept v 0)
+
+deposit-same : (c : Call) → (v : ledger.Ledger) → (db : Store) → Env c → Stored c.keccak v db →
+  depositOK c db ≡ ledger.DepositFits v (who c) c.arg
+deposit-same c v db env st =
+  let shape : ℕ → ℕ → ℕ → Type 0 = λ a s h. let m = quote c.arg s a in
+    (a ≤ cap) × (s ≤ cap) × (h ≤ s) × (a + c.arg ≤ cap) × (0 < m) × (s + m ≤ cap) in
+  let k : db (slot c c.caller) ≡ ledger.shares_of v (who c) = st.2 c.caller env.1 in
+  λ i. shape (st.0 i) (st.1 i) (k i)
+deposit-lands : (c : Call) → (v : ledger.Ledger) → (db : Store) → Env c → Stored c.keccak v db →
+  Stored c.keccak (ledger.deposited v (who c) c.arg) (depositTo c db)
+deposit-lands c v db env st =
+  let build : ℕ → ℕ → ℕ → ledger.Ledger = λ a s h. let m = quote c.arg s a in
+    ledger.with_ask (ledger.with_held (ledger.with_supply (ledger.with_assets v (a + c.arg)) (s + m)) (who c) (h + m)) true (who c) c.arg in
+  let k : db (slot c c.caller) ≡ ledger.shares_of v (who c) = st.2 c.caller env.1 in
+  let m = quote c.arg (db 1) (db 0) in
+  let one : Stored c.keccak (ledger.with_assets v (db 0 + c.arg)) (set db 0 (db 0 + c.arg)) =
+    stored-assets c.keccak env.0 v db (db 0 + c.arg) st in
+  let two : Stored c.keccak (ledger.with_supply (ledger.with_assets v (db 0 + c.arg)) (db 1 + m)) (set (set db 0 (db 0 + c.arg)) 1 (db 1 + m)) =
+    stored-supply c.keccak env.0 (ledger.with_assets v (db 0 + c.arg)) (set db 0 (db 0 + c.arg)) (db 1 + m) one in
+  let raw : Stored c.keccak (build (db 0) (db 1) (db (slot c c.caller))) (depositTo c db) =
+    stored-held c.keccak env.0 (ledger.with_supply (ledger.with_assets v (db 0 + c.arg)) (db 1 + m))
+      (set (set db 0 (db 0 + c.arg)) 1 (db 1 + m)) c.caller (db (slot c c.caller) + m) env.1 two in
+  transport (λ i. Stored c.keccak (build (st.0 i) (st.1 i) (k i)) (depositTo c db)) raw
+
+redeem-same : (c : Call) → (v : ledger.Ledger) → (db : Store) → Env c → Stored c.keccak v db →
+  redeemOK c db ≡ ledger.RedeemFits v (who c) c.arg
+redeem-same c v db env st =
+  let shape : ℕ → ℕ → ℕ → Type 0 = λ a s h.
+    (a ≤ cap) × (s ≤ cap) × (h ≤ s) × (c.arg ≤ h) × (0 < quote c.arg a s) in
+  let k : db (slot c c.caller) ≡ ledger.shares_of v (who c) = st.2 c.caller env.1 in
+  λ i. shape (st.0 i) (st.1 i) (k i)
+redeem-lands : (c : Call) → (v : ledger.Ledger) → (db : Store) → Env c → Stored c.keccak v db →
+  Stored c.keccak (ledger.redeemed v (who c) c.arg) (redeemTo c db)
+redeem-lands c v db env st =
+  let build : ℕ → ℕ → ℕ → ledger.Ledger = λ a s h.
+    ledger.with_ask (ledger.with_held (ledger.with_supply (ledger.with_assets v (a - quote c.arg a s)) (s - c.arg)) (who c) (h - c.arg))
+      false (who c) (quote c.arg a s) in
+  let k : db (slot c c.caller) ≡ ledger.shares_of v (who c) = st.2 c.caller env.1 in
+  let x = db 0 - quote c.arg (db 0) (db 1) in
+  let one : Stored c.keccak (ledger.with_assets v x) (set db 0 x) = stored-assets c.keccak env.0 v db x st in
+  let two : Stored c.keccak (ledger.with_supply (ledger.with_assets v x) (db 1 - c.arg)) (set (set db 0 x) 1 (db 1 - c.arg)) =
+    stored-supply c.keccak env.0 (ledger.with_assets v x) (set db 0 x) (db 1 - c.arg) one in
+  let raw : Stored c.keccak (build (db 0) (db 1) (db (slot c c.caller))) (redeemTo c db) =
+    stored-held c.keccak env.0 (ledger.with_supply (ledger.with_assets v x) (db 1 - c.arg))
+      (set (set db 0 x) 1 (db 1 - c.arg)) c.caller (db (slot c c.caller) - c.arg) env.1 two in
+  transport (λ i. Stored c.keccak (build (st.0 i) (st.1 i) (k i)) (redeemTo c db)) raw
+
+paid-lands : (c : Call) → (v : ledger.Ledger) → (db : Store) → Env c → Stored c.keccak v db →
+  Stored c.keccak (ledger.paid v (who c) c.other) (debited c db)
+paid-lands c v db env st =
+  let k : db (slot c c.caller) ≡ ledger.shares_of v (who c) = st.2 c.caller env.1 in
+  let raw : Stored c.keccak (ledger.with_held v (who c) (db (slot c c.caller) - c.other)) (debited c db) =
+    stored-held c.keccak env.0 v db c.caller (db (slot c c.caller) - c.other) env.1 st in
+  transport (λ i. Stored c.keccak (ledger.with_held v (who c) (k i - c.other)) (debited c db)) raw
+transfer-same : (c : Call) → (v : ledger.Ledger) → (db : Store) → Env c → c.arg < 2 ^ 160 → Stored c.keccak v db →
+  transferOK c db ≡ ledger.TransferFits v (who c) (to c) c.other
+transfer-same c v db env ha st =
+  let shape : ℕ → ℕ → ℕ → Type 0 = λ s h t. (s ≤ cap) × (h ≤ s) × (c.other ≤ h) × (t + c.other ≤ s) in
+  let k : db (slot c c.caller) ≡ ledger.shares_of v (who c) = st.2 c.caller env.1 in
+  let mid : Stored c.keccak (ledger.paid v (who c) c.other) (debited c db) = paid-lands c v db env st in
+  let t : debited c db (slot c c.arg) ≡ ledger.shares_of (ledger.paid v (who c) c.other) (to c) = mid.2 c.arg ha in
+  λ i. shape (st.1 i) (k i) (t i)
+transfer-lands : (c : Call) → (v : ledger.Ledger) → (db : Store) → Env c → c.arg < 2 ^ 160 → Stored c.keccak v db →
+  Stored c.keccak (ledger.transferred v (who c) (to c) c.other) (transferTo c db)
+transfer-lands c v db env ha st =
+  let mid : Stored c.keccak (ledger.paid v (who c) c.other) (debited c db) = paid-lands c v db env st in
+  let t : debited c db (slot c c.arg) ≡ ledger.shares_of (ledger.paid v (who c) c.other) (to c) = mid.2 c.arg ha in
+  let raw : Stored c.keccak (ledger.with_held (ledger.paid v (who c) c.other) (to c) (debited c db (slot c c.arg) + c.other)) (transferTo c db) =
+    stored-held c.keccak env.0 (ledger.paid v (who c) c.other) (debited c db) c.arg (debited c db (slot c c.arg) + c.other) ha mid in
+  transport (λ i. Stored c.keccak (ledger.with_held (ledger.paid v (who c) c.other) (to c) (t i + c.other)) (transferTo c db)) raw
+
+-- The vault's log grows by exactly the request that goes out.
+abbrev pub Logged : ledger.Ledger → Kept → Type 0
+Logged v broken = ⊥
+Logged v (kept w r) = w.asks ≡ v.asks
+Logged v (requests w take p n) = w.asks ≡ v.asks ++ (take, (p, n)) ∷ []
+
+-- One call. The program answers what main.rt's function returns, 1 for true,
+-- and storage then holds what that function leaves. If that function asks the
+-- token, so does the program, with the same request and the same storage.
+abbrev pub Follows : Call → ledger.Ledger → Store → Outcome → Type 0
+Follows c v db o = (w : Kept) × (Moves c v w × (Logged v w × Agrees c.keccak c.self db w o))
+
+follow : (c : Call) → (v : ledger.Ledger) → (db : Store) → (o : Outcome) → Env c → Stored c.keccak v db →
+  deposits c db ⊎ (deposits c db → ⊥) → redeems c db ⊎ (redeems c db → ⊥) → transfers c db ⊎ (transfers c db → ⊥) →
+  Vault c db o → Follows c v db o
+follow c v db o env st (inl d) q s f =
+  let ok : depositOK c db = omega d in
+  subst (Follows c v db) (sym (f.0 d))
+    (requests (ledger.deposited v (who c) c.arg) true (who c) c.arg, (deposit (omega d) (transport (deposit-same c v db env st) ok),
+      (refl, (ap (λ n. pull c.self n c.arg (depositTo c db)) (sym (number-person c.caller)), (deposit-lands c v db env st, λ r new. refl)))))
+follow c v db o env st (inr i) (inl d) s f =
+  let ok : redeemOK c db = omega d in
+  subst (Follows c v db) (sym (f.1 d))
+    (requests (ledger.redeemed v (who c) c.arg) false (who c) (quote c.arg v.assets v.supply), (redeem (omega d) (transport (redeem-same c v db env st) ok),
+      (refl, ((λ i. pay (sym (number-person c.caller) i) (quote c.arg (st.0 i) (st.1 i)) (redeemTo c db)), (redeem-lands c v db env st, λ r new. refl)))))
+follow c v db o env st (inr i) (inr j) (inl d) f =
+  let ok : transferOK c db = omega d in
+  let ha : c.arg < 2 ^ 160 = omega d in
+  subst (Follows c v db) (sym (f.2 d))
+    (kept (ledger.transferred v (who c) (to c) c.other) 1, (transfer (omega d) ha (transport (transfer-same c v db env ha st) ok),
+      (refl, (refl, (refl, transfer-lands c v db env ha st)))))
+follow c v db o env st (inr i) (inr j) (inr k) f =
+  subst (Follows c v db) (sym (f.3 i j k))
+    (kept v 0, (refuse
+      (λ a fit. let ok : depositOK c db = transport (sym (deposit-same c v db env st)) fit in i (omega (a, ok)))
+      (λ a fit. let ok : redeemOK c db = transport (sym (redeem-same c v db env st)) fit in j (omega (a, ok)))
+      (λ a ha fit. let ok : transferOK c db = transport (sym (transfer-same c v db env ha st)) fit in k (omega (a, ha, ok))),
+      (refl, (refl, refl))))
+pub follows : (c : Call) → (v : ledger.Ledger) → (db : Store) → (o : Outcome) → Env c → Stored c.keccak v db → Vault c db o → Follows c v db o
+follows c v db o env st f = follow c v db o env st (deposits? c db) (redeems? c db) (transfers? c db) f
+
+-- A list of ordinary calls moves the vault step by step.
+abbrev pub left : Kept → ledger.Ledger
+left (kept v r) = v
+left (requests v take who n) = v
+left broken = record { assets = 0; supply = 0; rows = []; asks = [] }
+pub data Trace (hash : ℕ → ℕ → ℕ) (self : ℕ) : Calls → ledger.Ledger → ledger.Ledger → Type 0 where
+  done : (v : ledger.Ledger) → Trace hash self none v v
+  then_ : (z s a o p w : ℕ) → (hz : z < 2 ^ 64) → (hw : w < 2 ^ 160) → (more : Calls) → (u x : ledger.Ledger) → (k : Kept) →
+    Moves (record { size = z; sig = s; arg = a; other = o; payment = p; caller = w; self = self; keccak = hash }) u k → Logged u k →
+    Trace hash self more (left k) x → Trace hash self (next z s a o p w hz hw more) u x
+
+landed : (c : Call) → (v : ledger.Ledger) → (k : Kept) → (o : Outcome) → (db : Store) → Stored c.keccak v db → Moves c v k →
+  Agrees c.keccak c.self db k o → Stored c.keccak (left k) (after o db)
+landed c v (kept w r) invalid db st m h = absurd h
+landed c v (kept w r) (passed new) db st m h = absurd h
+landed c v (kept w r) (asked q new k) db st m h = absurd h
+landed c v (kept w r) (delivered new x) db st m h = h.1.1
+landed c v (kept w r) (undone new) db st (transfer a b d) h = absurd omega
+landed c v (kept w r) (undone new) db st (refuse a b d) h = subst (Stored c.keccak v) (sym h.1) st
+landed c v broken o db st m h = elim m [ ]
+landed c v (requests w take p n) (asked q new k) db st m h =
+  subst (λ o. Stored c.keccak w (after o db)) (sym (h.1.1 agreed new)) h.1.0
+landed c v (requests w take p n) invalid db st m h = absurd h
+landed c v (requests w take p n) (undone new) db st m h = absurd h
+landed c v (requests w take p n) (passed new) db st m h = absurd h
+landed c v (requests w take p n) (delivered new x) db st m h = absurd h
+
+abbrev pub Mirrors : ℕ → Type 0
+Mirrors code = (hash : ℕ → ℕ → ℕ) → (self : ℕ) → Separate hash → (calls : Calls) → (v : ledger.Ledger) → (db : Store) → Stored hash v db →
+  (w : ledger.Ledger) × (Trace hash self calls v w × Stored hash w (play code hash self calls db))
+mirrors : (code : ℕ) →
+  ((c : Call) → (db : Store) → Separate c.keccak → c.size < 2 ^ 64 → c.caller < 2 ^ 160 → Vault c db (invoke code c db)) → Mirrors code
+mirrors code meets hash self sep none v db st = (v, (done v, st))
+mirrors code meets hash self sep (next z s a o p w hz hw more) v db st =
+  let c : Call = record { size = z; sig = s; arg = a; other = o; payment = p; caller = w; self = self; keccak = hash } in
+  let one : Follows c v db (invoke code c db) = follows c v db (invoke code c db) (sep, hw) st (meets c db sep hz hw) in
+  let new : Stored hash (left one.0) (after (invoke code c db) db) = landed c v one.0 (invoke code c db) db st one.1.0 one.1.1.1 in
+  let then : (x : ledger.Ledger) × (Trace hash self more (left one.0) x × Stored hash x (play code hash self more (after (invoke code c db) db))) =
+    mirrors code meets hash self sep more (left one.0) (after (invoke code c db) db) new in
+  (then.0, (then_ z s a o p w hz hw more v then.0 one.0 one.1.0 one.1.1.0 then.1.0, then.1.1))
+
+pub rattleMirrors : Mirrors rattleImage
+rattleMirrors = mirrors rattleImage rattleMeets
+pub solidityMirrors : Mirrors solidityImage
+solidityMirrors = mirrors solidityImage (λ c db s. solidityMeets c db)
+
+-- Empty storage holds the vault that main starts with.
+abbrev pub fresh : ledger.Ledger
+fresh = record { assets = 0; supply = 0; rows = []; asks = [] }
+pub freshStored : (hash : ℕ → ℕ → ℕ) → Stored hash fresh empty
+freshStored hash = (refl, refl, λ who h. refl)
+
+-- The checked source, read over the vault, ends as the runtime does.
+abbrev kinds : ℕ → Store
+kinds third = set (set (set (set (λ k. 0) 0 3) 1 2) 2 third) 3 1
+abbrev pub entry : Call → Store
+entry c = set (set (set (λ k. 0) 1 c.caller) 2 c.arg) 3 c.other
+sizedEntry : (c : Call) → (third : ℕ) → c.caller < 2 ^ 160 → (third ≡ 2 → c.arg < 2 ^ 160) → Sized (kinds third) (entry c)
+sizedEntry c third hc ha =
+  let base : Sized (set (λ k. 0) 0 3) (λ k. 0) = λ r e. omega in
+  let one : Sized (set (set (λ k. 0) 0 3) 1 2) (set (λ k. 0) 1 c.caller) =
+    sized-set (set (λ k. 0) 0 3) (λ k. 0) 1 2 c.caller base (λ e. hc) in
+  let two : Sized (set (set (set (λ k. 0) 0 3) 1 2) 2 third) (set (set (λ k. 0) 1 c.caller) 2 c.arg) =
+    sized-set (set (set (λ k. 0) 0 3) 1 2) (set (λ k. 0) 1 c.caller) 2 third c.arg one ha in
+  sized-set (set (set (set (λ k. 0) 0 3) 1 2) 2 third) (set (set (λ k. 0) 1 c.caller) 2 c.arg) 3 1 c.other two (λ e. absurd omega)

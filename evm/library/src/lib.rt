@@ -1,0 +1,23 @@
+// SPDX-License-Identifier: Apache-2.0
+//! The EVM as Rattle types. A contract that only uses these can run on a CPU,
+//! where its proofs are checked, and on the EVM.
+//!
+//! The compiler for the EVM gives a function that is marked `EVM: ..` that
+//! instruction in place of its body. Everything else here is compiled as it is.
+#![targets("x86_64-linux")]
+
+pub mod abi;
+pub mod bytes;
+pub mod env;
+pub mod hash;
+pub mod int;
+pub mod refuse;
+pub mod store;
+pub mod word;
+
+pub use abi::{Outcome, Words};
+pub use bytes::Bytes;
+pub use env::{Address, Answer, Block, Env, Log};
+pub use int::I256;
+pub use store::{Halves, List, Map, Row, Slot, Stored, Text};
+pub use word::U256;

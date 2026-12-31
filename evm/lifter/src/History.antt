@@ -1,0 +1,103 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- The calls to others that a run made on its way to a state, the last one first. Those that can change nothing aren't
+-- among them, but can be looked up: a contract asks others so, for what it has in a token.
+from Prim.Native.Nat use ℕ, suc
+from lifter.Cases use Step, Went, call, test, staged, worked
+from lifter.Facts use Stage_did, chain_of, request_of
+from lifter.Places use by_case, none-not, passes, some-is
+from lifter.Terms use Exp, Scene, chain_at
+from lifter.Walk use SChain, SRequest, Sym
+from native.Bool use eqb, eqb-eq-true_iff
+from std.Bool use Bool, cond, true
+from std.List use List, [], ◌∷◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, subst, ◌∙◌, ◌≡◌
+
+-- One of them: which answer it got, what it said, and the chain before it.
+pub record Past : Type 0 where
+  pub number : ℕ
+  pub asks : SRequest
+  pub before : SChain
+
+abbrev and_so : Past → Option (List Past) → Option (List Past)
+and_so h none = none
+and_so h (some hs) = some (h ∷ hs)
+
+abbrev pub past : List Step → SChain → Option (List Past)
+past [] s = cond (eqb s.epoch 0) (some []) none
+past (worked i n xs ∷ p) s = past p s
+past (staged i k xs t l g zs ∷ p) s = none
+past (test e b ∷ p) s = past p s
+past (call i q t ∷ p) s = cond (eqb s.epoch (suc i)) (and_so (record { number = i; asks = q; before = t }) (past p t)) (past p s)
+
+-- The first of the calls that this finds, on the way from the end.
+abbrev pub lookup : (ℕ → SRequest → SChain → Bool) → List Step → Option Past
+lookup right [] = none
+lookup right (worked i n xs ∷ p) = lookup right p
+lookup right (staged i k xs t l g zs ∷ p) = lookup right p
+lookup right (test e b ∷ p) = lookup right p
+lookup right (call i q t ∷ p) = cond (right i q t) (some (record { number = i; asks = q; before = t })) (lookup right p)
+
+-- What a stretch did that has a proof of its own, as the tree has it.
+pub record Turn : Type 0 where
+  pub number : ℕ
+  pub which : ℕ
+  pub finds : List Exp
+  pub before : Sym
+  pub goes_to : ℕ
+  pub many : ℕ
+  pub below : List Exp
+
+-- The first stretch, on the way from the end.
+abbrev pub turn : List Step → Option Turn
+turn [] = none
+turn (staged i k xs t l g zs ∷ p) = some (record { number = i; which = k; finds = xs; before = t; goes_to = l; many = g; below = zs })
+turn (_ ∷ p) = turn p
+
+mod _ {Rest : Type 0} (G : Scene Rest) where
+  pub turn-is : (p : List Step) → (h : Turn) → turn p ≡ some h → Went G p → Stage_did G h.number h.which h.finds h.before h.goes_to h.many h.below
+  turn-is [] h k w = absurd (none-not h k)
+  turn-is (worked i n xs ∷ p) h k w = turn-is p h k (w.1)
+  turn-is (test e b ∷ p) h k w = turn-is p h k (w.1)
+  turn-is (call i q t ∷ p) h k w = turn-is p h k (w.1)
+  turn-is (staged i n xs t l g zs ∷ p) h k w = subst (λ h. Stage_did G h.number h.which h.finds h.before h.goes_to h.many h.below) (some-is _ h k) (w.0)
+
+  -- That it was made so.
+  abbrev pub Made : Past → Type 0
+  Made h = G.answers h.number ≡ G.outside.calls (request_of G h.asks) (chain_of G h.before)
+
+  -- That these led to what was there after so many answers.
+  abbrev pub Led : List Past → ℕ → Type 0
+  Led [] n = n ≡ 0
+  Led (h ∷ hs) n = (n ≡ suc h.number) × (Made h × Led hs h.before.epoch)
+
+  pub past-is : (p : List Step) → (s : SChain) → (hs : List Past) → past p s ≡ some hs → Went G p → Led hs s.epoch
+  past-is [] s hs h w = let u : _ = passes (eqb s.epoch 0) (some []) hs h in subst (λ l. Led l s.epoch) (some-is [] hs (u.1)) ((eqb-eq-true_iff s.epoch 0).0 (u.0))
+  past-is (worked i n xs ∷ p) s hs h w = past-is p s hs h (w.1)
+  past-is (staged i k xs t l g zs ∷ p) s hs h w = absurd (none-not hs h)
+  past-is (test e b ∷ p) s hs h w = past-is p s hs h (w.1)
+  past-is (call i q t ∷ p) s hs h w = by_case _ (eqb s.epoch (suc i))
+    (λ e. go (past p t) (λ l k. past-is p t l k (w.1)) ((eqb-eq-true_iff _ _).0 e) (subst (λ b. cond b (and_so one (past p t)) (past p s) ≡ some hs) e h))
+    (λ e. past-is p s hs (subst (λ b. cond b (and_so one (past p t)) (past p s) ≡ some hs) e h) (w.1))
+    where
+      one : Past
+      one = record { number = i; asks = q; before = t }
+      go : (o : Option (List Past)) → ((l : List Past) → o ≡ some l → Led l t.epoch) → s.epoch ≡ suc i → and_so one o ≡ some hs → Led hs s.epoch
+      go none k e h = absurd (none-not hs h)
+      go (some l) k e h = subst (λ l. Led l s.epoch) (some-is (one ∷ l) hs h) (e, (w.0, k l refl))
+
+  -- What the chain is after the last of them.
+  pub after-last : (h : Past) → (hs : List Past) → (n : ℕ) → Led (h ∷ hs) n → chain_at G n ≡ (G.outside.calls (request_of G h.asks) (chain_of G h.before)).chain
+  after-last h hs n l = ap (chain_at G) (l.0) ∙ ap (λ a. a.chain) (l.1.0)
+
+  pub lookup-is : (right : ℕ → SRequest → SChain → Bool) → (p : List Step) → (h : Past) → lookup right p ≡ some h → Went G p → (right h.number h.asks h.before ≡ true) × Made h
+  lookup-is right [] h k w = absurd (none-not h k)
+  lookup-is right (worked i n xs ∷ p) h k w = lookup-is right p h k (w.1)
+  lookup-is right (staged i n xs t l g zs ∷ p) h k w = lookup-is right p h k (w.1)
+  lookup-is right (test e b ∷ p) h k w = lookup-is right p h k (w.1)
+  lookup-is right (call i q t ∷ p) h k w = by_case _ (right i q t)
+    (λ e. subst (λ g. (right g.number g.asks g.before ≡ true) × Made g) (some-is one h (subst (λ b. cond b (some one) (lookup right p) ≡ some h) e k)) (e, w.0))
+    (λ e. lookup-is right p h (subst (λ b. cond b (some one) (lookup right p) ≡ some h) e k) (w.1))
+    where
+      one : Past
+      one = record { number = i; asks = q; before = t }

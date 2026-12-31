@@ -1,0 +1,968 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- A run of a lifted program follows the tree that `Walk.antt` makes of it.
+from Prim.Native.Nat use ℕ, suc, zero, ◌*◌, ◌<◌, ◌≤◌, ◌+◌, ◌-◌, ◌/◌, ◌%◌, ◌^◌
+from lifter.Copies use holed-is, load-is, memory-bytes, shift-is, source-input, source-reply, store-copy, word_at-is, filled-is, on_some-is
+from lifter.Facts use Follows, binary-test, by_bool, by_option, bytes_of_last, chain_of, comes, comes-on, evals, fork-is, idle, is_zero-is, known-is, not-both, one-is, request_of, seek-is, size_of_last, two-is, world, by_leaving, did
+from lifter.Fronts use fronted, fronted-is
+from lifter.Machine use Instructions, len
+from lifter.Memory use Writes, chunk, chunk-is, cut-front, memory, put_at, spill
+from lifter.Places use Facts, Known, Place, both_true, by_case, exp_of, exp_of-is, left, merged, merged-is, numbered, right, spot, sum-of, sums, place_of, place-is, neat-is
+from lifter.Program use Block, Body, Operand, Result, Table, Values, after, begin, body_of, branch, call, done, execute, given, goto, guard, halted, leave, lit, nothing, only, play, return, returned, stuck, value, values, var, with_new, word
+from lifter.Terms use Data, Exp, Fair, Scene, Source, asked, atom, chain_at, code_at, duo, eval, eval-small, fetch-small, got, hashed, held, input, kept, long, named, num, same, sent, total, trio, width
+from lifter.Walk use acting, Acts, as_atom, ask, asking, asks, asks_into, asks_other, back, blank_chain, breaks, calls, choose, chosen, code_word, copy_code, copy_input, copy_reply, cut_at, Cuts, each, ending, Ends, enter, Env, explore, fails, finishes, follow, fork, from_input, from_own, from_reply, gap_at, unsure, makes, makes_salted, copy_theirs, destroys, Gives, give_name, gives, giving, hash, is_zero, learnt, load, load_input, load_passing, load_stored, logging, looks, lost, move, moving, multiply, newly, noted, noting, on_load, on_one, on_terms, on_three, on_two, pairs, pick, reply_size, save, save_byte, save_passing, save_stored, shift, split, SRequest, staging, stops, Sym, term, terms, then_on, Tree, two, undone, working, views, with_option, word_at, word_of, Deed, still, wrote, copied, moved, clouding, leaving, with_bytes, chunk_at, on_some, filled, sum_of, news_of, sized
+from lifter.World use Answer, Bytes, Ending, Request, W, World, allows_of, answered, arg, binary, copy, ends_of, evm, fetch, gives_back, gives_of, leaves_of, reverts, store, topics, unary, code_of, FAR
+from native.Bool use eqb, eqb-eq-false_iff, eqb-eq-true_iff, leb, leb-eq-false_iff, leb-eq-true_iff, ltb, ltb-eq-false_iff, ltb-eq-true_iff
+from native.Nat use mod-eq_of_lt
+from std.Bool use Bool, cond, false, true, ◌&&◌
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+from-some : (a b : Exp) → some a ≡ some b → a ≡ b
+from-some a b h = grind_qf h
+
+mod _ {Rest : Type 0} (G : Scene Rest) (fair : Fair G) where
+  abbrev va : Exp → ℕ
+  va = eval G
+  abbrev Fate : Type 0
+  Fate = Result (World Rest) (Ending Rest)
+  abbrev may : ℕ → List Exp → Sym → Bool
+  may o xs s = allows_of G.outside G.call o (evals G xs) (world G s)
+  -- What comes of an instruction that isn't allowed.
+  abbrev broken : Result (World Rest) (Ending Rest)
+  broken = halted (reverts 0 0)
+  abbrev gets : ℕ → List Exp → Sym → ℕ
+  gets o xs s = gives_of G.outside G.call o (evals G xs) (world G s)
+  abbrev then : ℕ → List Exp → Sym → World Rest
+  then o xs s = leaves_of G.outside G.call o (evals G xs) (world G s)
+
+  -- What a handler has to do, whatever comes after it.
+  abbrev pub Right_gives : ℕ → Gives → Type 0
+  Right_gives o h = (xs : List Exp) → (s : Sym) → (c : Sym → Exp → Tree) → (K : ℕ → World Rest → Fate) → Known G s.facts →
+    ((t : Sym) → (x : Exp) → Known G t.facts → Follows G (c t x) (K (va x) (world G t))) → Follows G (h xs s c) (cond (may o xs s) (K (gets o xs s) (then o xs s)) broken)
+  abbrev pub Right_acts : ℕ → Acts → Type 0
+  Right_acts o h = (xs : List Exp) → (s : Sym) → (c : Sym → Tree) → (K : World Rest → Fate) → Known G s.facts →
+    ((t : Sym) → Known G t.facts → Follows G (c t) (K (world G t))) → Follows G (h xs s c) (cond (may o xs s) (K (then o xs s)) broken)
+  abbrev pub Right_ends : ℕ → Ends → Type 0
+  Right_ends o h = (xs : List Exp) → (s : Sym) → Known G s.facts → Follows G (h xs s) (cond (may o xs s) (halted (ends_of G.outside G.call o (evals G xs) (world G s))) broken)
+
+  -- The call may write, so what is only refused to one that may not is allowed.
+  writes : (t : Tree) → (z : Bool) → (r : Fate) → Follows G t r → Follows G t (cond (cond G.call.reads z true) r broken)
+  writes t z r h = subst (λ b. Follows G t (cond (cond b z true) r broken)) (sym (fair.writes)) h
+
+  same_run : (t : Tree) → {a b : Fate} → a ≡ b → Follows G t a → Follows G t b
+  same_run t p h = subst (Follows G t) p h
+
+  -- One that only gives a word.
+  quiet : (o : ℕ) → (h : Gives) → (z : Bool) → (xs : List Exp) → (s : Sym) → (c : Sym → Exp → Tree) → (K : ℕ → World Rest → Fate) → Known G s.facts →
+    ((t : Sym) → (x : Exp) → Known G t.facts → Follows G (c t x) (K (va x) (world G t))) → (x : Exp) → (n : ℕ) → va x ≡ n → Follows G (c s x) (cond (cond G.call.reads z true) (K n (world G s)) broken)
+  quiet o h z xs s c K kn k x n e = writes (c s x) z _ (same_run (c s x) (ap (λ n. K n (world G s)) e) (k s x kn))
+
+  known_to : (s : Sym) → Known G s.facts → (x : Exp) → va (lifter.Walk.known s.facts x) ≡ va x
+  known_to s kn x = known-is G s.facts kn x
+
+  read-data : (s : Sym) → Known G s.facts → (p q : Place) → (d : Data) → chunk s.facts p q s.mem ≡ some d → (total G d 0 ≡ fetch (spot G q) (memory G s.mem) (spot G p)) × (width G d ≡ spot G q)
+  read-data s kn p q d h = chunk-is G fair s.facts kn p q s.mem d h
+
+  -- What is asked next is asked later.
+  later : (n : ℕ) → suc n + G.since ≡ suc (n + G.since)
+  later n = omega
+
+  -- The bytes that an instruction reads, as they are or out of memory as a whole. Then only the number of answers differs.
+  by_bytes : (s : Sym) → Known G s.facts → (a n : Exp) → (c : Sym → Data → Tree) → (r : Fate) →
+    ((j : ℕ) → (d : Data) → total G d 0 ≡ fetch (va n) (memory G s.mem) (va a) → width G d ≡ va n → Follows G (c (record s { count = j }) d) r) → Follows G (with_bytes s a n c) r
+  by_bytes s kn a n c r h = go (chunk_at s.facts a n s.mem) refl
+    where
+      go : (o : Option Data) → chunk_at s.facts a n s.mem ≡ o → Follows G (elim o [ some d ↦ c s d | none ↦ clouding s.count (still s.mem) (c (record s { count = suc s.count }) (fronted s.facts s.mem s.count a n)) ]) r
+      go none q = λ e. let u : _ = fronted-is G fair s.facts kn s.mem s.count a n e in h (suc s.count) (fronted s.facts s.mem s.count a n) (u.0) (u.1)
+      go (some d) q = let p : _ = on_some-is (place_of s.facts a) _ d q in let u : _ = on_some-is (place_of s.facts n) _ d (p.1.1) in
+        let r : _ = read-data s kn (p.0) (u.0) d (u.1.1) in
+        let at : va a ≡ spot G (p.0) = (place-is G fair s.facts kn a (p.0) (p.1.0)).0 in let many : va n ≡ spot G (u.0) = (place-is G fair s.facts kn n (u.0) (u.1.0)).0 in
+        h s.count d (r.0 ∙ (λ i. fetch (sym many i) (memory G s.mem) (sym at i))) (r.1 ∙ sym many)
+
+  -- What goes to a place leaves what it leaves at its address.
+  placed-is : (s : Sym) → Known G s.facts → (a : Exp) → (w : Place → Writes) → (d : Deed) → ((p : Place) → va a ≡ spot G p → memory G (w p) ≡ did G d) →
+    (m : Writes) → (on_some (place_of s.facts a) λ p. some (w p)) ≡ some m → memory G m ≡ did G d
+  placed-is s kn a w d h m e = let p : _ = on_some-is (place_of s.facts a) _ m e in
+    ap (memory G) (sym (lifter.Places.some-is _ m (p.1.1))) ∙ h (p.0) ((place-is G fair s.facts kn a (p.0) (p.1.0)).0)
+
+  on_two-right : (o : ℕ) → ((a b : ℕ) → (w : World Rest) → gives_of G.outside G.call o (a ∷ b ∷ []) w ≡ binary o a b) → ((a b : ℕ) → (w : World Rest) → leaves_of G.outside G.call o (a ∷ b ∷ []) w ≡ w) →
+    ((a b : ℕ) → (w : World Rest) → allows_of G.outside G.call o (a ∷ b ∷ []) w ≡ cond G.call.reads true true) → Right_gives o (on_two o)
+  on_two-right o p q r (a ∷ b ∷ []) s c K kn k =
+    let x : Exp = lifter.Walk.known s.facts (two s.facts o a b) in
+    same_run (c s x) (sym (λ i. cond (r (va a) (va b) (world G s) i) (K (p (va a) (va b) (world G s) i) (q (va a) (va b) (world G s) i)) broken))
+      (quiet o (on_two o) true (a ∷ b ∷ []) s c K kn k x _ (known_to s kn (two s.facts o a b) ∙ two-is G fair s.facts kn o a b))
+  on_two-right o p q r [] s c K kn k = tt
+  on_two-right o p q r (a' ∷ []) s c K kn k = tt
+  on_two-right o p q r (a' ∷ b' ∷ c' ∷ xs) s c K kn k = tt
+
+  chosen-is : (x : Exp) → chosen x ≡ true → (va x ≡ 0 → ⊥) → va x ≡ 1
+  chosen-is x h u = go (same x (duo 16 (left x) (right x))) h
+    where
+      one_of : (o : ℕ) → 16 ≤ o → o ≤ 19 → x ≡ duo o (left x) (right x) → va x ≡ 1
+      one_of o l m q = ap va q ∙ binary-test o (va (left x)) (va (right x)) l m (λ z. u (ap va q ∙ z))
+      last : (o : Option (x ≡ duo 17 (left x) (right x))) → elim o [ some _ ↦ true | none ↦ false ] ≡ true → va x ≡ 1
+      last none h = absurd (grind_qf h)
+      last (some q) h = one_of 17 omega omega q
+      go : (o : Option (x ≡ duo 16 (left x) (right x))) → elim o [ some _ ↦ true | none ↦ elim (same x (duo 17 (left x) (right x))) [ some _ ↦ true | none ↦ false ] ] ≡ true → va x ≡ 1
+      go none h = last (same x (duo 17 (left x) (right x))) h
+      go (some q) h = one_of 16 omega omega q
+
+  choose-right : (n : ℕ) → (x y : Exp) → (va x ≡ 0 → n ≡ 0) → ((va x ≡ 0 → ⊥) → n ≡ va y) → (s : Sym) → (c : Sym → Exp → Tree) → (K : ℕ → World Rest → Fate) → Known G s.facts →
+    ((t : Sym) → (z : Exp) → Known G t.facts → Follows G (c t z) (K (va z) (world G t))) → Follows G (choose s c x y) (cond (cond G.call.reads true true) (K n (world G s)) broken)
+  choose-right n x y h0 h1 s c K kn k = writes (choose s c x y) true _ (fork-is G fair s.facts kn x _ _ _
+    (λ g kg z. same_run _ (ap (λ t. K t (world G s)) (sym (h0 z))) (k (learnt s g) (num 0) kg))
+    (λ g kg z. same_run _ (ap (λ t. K t (world G s)) (sym (h1 z))) (k (learnt s g) y kg)))
+
+  times-none : (x y : ℕ) → x ≡ 0 → binary 2 x y ≡ 0
+  unfolding binary
+  times-none x y h = ap (λ t. t * y % W) h ∙ ap (λ t. t % W) {x = 0 * y} {y = 0} grind
+  times-one : (x y : ℕ) → y < W → x ≡ 1 → binary 2 x y ≡ y
+  unfolding binary
+  times-one x y l h = ap (λ t. t * y % W) h ∙ ap (λ t. t % W) {x = 1 * y} {y = y} grind ∙ mod-eq_of_lt l
+  times-swap : (x y : ℕ) → binary 2 x y ≡ binary 2 y x
+  unfolding binary
+  times-swap x y = ap (λ t. t % W) {x = x * y} {y = y * x} grind
+
+  multiply-right : Right_gives 2 multiply
+  multiply-right (a ∷ b ∷ []) s c K kn k = by_bool G (chosen a) _ _ _
+    (λ q. choose-right (binary 2 (va a) (va b)) a b (times-none (va a) (va b)) (λ u. times-one (va a) (va b) (eval-small G fair b) (chosen-is a q u)) s c K kn k)
+    (λ _. by_bool G (chosen b) _ _ _
+      (λ q. choose-right (binary 2 (va a) (va b)) b a (λ z. times-swap (va a) (va b) ∙ times-none (va b) (va a) z)
+        (λ u. times-swap (va a) (va b) ∙ times-one (va b) (va a) (eval-small G fair a) (chosen-is b q u)) s c K kn k)
+      (λ _. on_two-right 2 (λ _ _ _. refl) (λ _ _ _. refl) (λ _ _ _. refl) (a ∷ b ∷ []) s c K kn k))
+  multiply-right [] s c K kn k = tt
+  multiply-right (a' ∷ []) s c K kn k = tt
+  multiply-right (a' ∷ b' ∷ c' ∷ xs) s c K kn k = tt
+
+  on_one-right : (o : ℕ) → ((a : ℕ) → (w : World Rest) → gives_of G.outside G.call o (a ∷ []) w ≡ unary o a) → ((a : ℕ) → (w : World Rest) → leaves_of G.outside G.call o (a ∷ []) w ≡ w) →
+    ((a : ℕ) → (w : World Rest) → allows_of G.outside G.call o (a ∷ []) w ≡ cond G.call.reads true true) → Right_gives o (on_one o)
+  on_one-right o p q r (a ∷ []) s c K kn k =
+    let x : Exp = lifter.Walk.known s.facts (lifter.Walk.one s.facts o a) in
+    same_run (c s x) (sym (λ i. cond (r (va a) (world G s) i) (K (p (va a) (world G s) i) (q (va a) (world G s) i)) broken))
+      (quiet o (on_one o) true (a ∷ []) s c K kn k x _ (known_to s kn (lifter.Walk.one s.facts o a) ∙ one-is G fair s.facts o a))
+  on_one-right o p q r [] s c K kn k = tt
+  on_one-right o p q r (a' ∷ b' ∷ xs) s c K kn k = tt
+
+  on_three-right8 : Right_gives 8 (on_three 8)
+  on_three-right8 (a ∷ b ∷ m ∷ []) s c K kn k = quiet 8 (on_three 8) true (a ∷ b ∷ m ∷ []) s c K kn k _ _ (known_to s kn (trio 8 a b m))
+  on_three-right8 [] s c K kn k = tt
+  on_three-right8 (a' ∷ []) s c K kn k = tt
+  on_three-right8 (a' ∷ b' ∷ []) s c K kn k = tt
+  on_three-right8 (a' ∷ b' ∷ c' ∷ d' ∷ xs) s c K kn k = tt
+
+  on_three-right9 : Right_gives 9 (on_three 9)
+  on_three-right9 (a ∷ b ∷ m ∷ []) s c K kn k = quiet 9 (on_three 9) true (a ∷ b ∷ m ∷ []) s c K kn k _ _ (known_to s kn (trio 9 a b m))
+  on_three-right9 [] s c K kn k = tt
+  on_three-right9 (a' ∷ []) s c K kn k = tt
+  on_three-right9 (a' ∷ b' ∷ []) s c K kn k = tt
+  on_three-right9 (a' ∷ b' ∷ c' ∷ d' ∷ xs) s c K kn k = tt
+
+  atom-right51 : Right_gives 51 (as_atom 0)
+  atom-right51 [] s c K kn k = quiet 51 (as_atom 0) true [] s c K kn k _ _ (known_to s kn (atom 0))
+  atom-right51 (a' ∷ xs) s c K kn k = tt
+
+  atom-right52 : Right_gives 52 (as_atom 1)
+  atom-right52 [] s c K kn k = quiet 52 (as_atom 1) true [] s c K kn k _ _ (known_to s kn (atom 1))
+  atom-right52 (a' ∷ xs) s c K kn k = tt
+
+  atom-right48 : Right_gives 48 (as_atom 2)
+  atom-right48 [] s c K kn k = quiet 48 (as_atom 2) true [] s c K kn k _ _ (known_to s kn (atom 2))
+  atom-right48 (a' ∷ xs) s c K kn k = tt
+
+  atom-right54 : Right_gives 54 (as_atom 3)
+  atom-right54 [] s c K kn k = quiet 54 (as_atom 3) true [] s c K kn k _ _ (known_to s kn (atom 3))
+  atom-right54 (a' ∷ xs) s c K kn k = tt
+
+  atom-right56 : Right_gives 56 (as_atom 4)
+  atom-right56 [] s c K kn k = quiet 56 (as_atom 4) true [] s c K kn k _ _ (known_to s kn (atom 4))
+  atom-right56 (a' ∷ xs) s c K kn k = tt
+
+  load_input-right : Right_gives 53 load_input
+  load_input-right (a ∷ []) s c K kn k = quiet 53 load_input true (a ∷ []) s c K kn k _ _ (known_to s kn (input a))
+  load_input-right [] s c K kn k = tt
+  load_input-right (a' ∷ b' ∷ xs) s c K kn k = tt
+
+  noted-right : (S : List Exp) → (a n : ℕ) → (o : Option Exp) → (s : Sym) → (c : Sym → Exp → Tree) → (K : ℕ → World Rest → Fate) → Known G s.facts →
+    ((t : Sym) → (x : Exp) → Known G t.facts → Follows G (c t x) (K (va x) (world G t))) → 0 < n → ((x : Exp) → o ≡ some x → (n < 32) × (va x ≡ fetch (32 - n) (memory G s.mem) (a + n + sums G S))) →
+    Follows G (noted S a n o s c) (K (fetch 32 (memory G s.mem) (a + sums G S)) (world G s))
+  noted-right S a n none s c K kn k z h = λ e. same_run _ (ap (λ v. K v (world G s)) (e ∙ mod-eq_of_lt (fetch-small 32 _ _ (memory-bytes G fair s.mem)))) (k (record s { count = suc s.count }) (got s.count) kn)
+  noted-right S a n (some x) s c K kn k z h = λ e. let u : _ = h x refl in
+    same_run _ (ap (λ v. K v (world G s)) (holed-is G fair (memory G s.mem) (memory-bytes G fair s.mem) (a + sums G S) n _ _ z (u.0) e (u.1 ∙ ap (fetch (32 - n) (memory G s.mem)) omega)))
+      (k (record s { count = suc s.count }) _ kn)
+
+  loaded : (p : Place) → (s : Sym) → (c : Sym → Exp → Tree) → (K : ℕ → World Rest → Fate) → Known G s.facts → ((t : Sym) → (x : Exp) → Known G t.facts → Follows G (c t x) (K (va x) (world G t))) →
+    Follows G (on_load p (word_at s.facts p.base p.off s.mem) s c) (cond (cond G.call.reads true true) (K (fetch 32 (memory G s.mem) (spot G p)) (world G s)) broken)
+  loaded p s c K kn k = go (word_at s.facts p.base p.off s.mem) (word_at-is G fair s.facts kn p.base p.off s.mem)
+    where
+      m : Bytes
+      m = memory G s.mem
+      n : ℕ
+      n = gap_at s.facts p.base p.off s.mem
+      go : (o : Option Exp) → ((x : Exp) → o ≡ some x → va x ≡ fetch 32 m (p.off + sums G p.base)) → Follows G (on_load p o s c) (cond (cond G.call.reads true true) (K (fetch 32 m (spot G p)) (world G s)) broken)
+      go (some x) h = writes (c s x) true _ (same_run _ (ap (λ v. K v (world G s)) (h x refl)) (k s x kn))
+      go none h = writes (on_load p none s c) true _ (by_bool G (ltb 0 n && ltb n 32) _ _ _
+        (λ q. let u : _ = both_true _ _ q in noted-right p.base p.off n _ s c K kn k ((ltb-eq-true_iff 0 n).0 (u.0))
+          (λ x hx. ((ltb-eq-true_iff n 32).0 (u.1), load-is G fair s.facts kn s.mem p.base (32 - n) (p.off + n) x omega hx)))
+        (λ _. noted-right p.base p.off 32 none s c K kn k omega (λ x hx. absurd (lifter.Places.none-not x hx))))
+
+  load-right : Right_gives 81 load
+  load-right (e ∷ []) s c K kn k = go (place_of s.facts e) (λ p q. (place-is G fair s.facts kn e p q).0)
+    where
+      go : (o : Option Place) → ((p : Place) → o ≡ some p → va e ≡ spot G p) → Follows G (elim o [ none ↦ noted (e ∷ []) 0 32 none s c | some p ↦ on_load p (word_at s.facts p.base p.off s.mem) s c ])
+        (cond (cond G.call.reads true true) (K (fetch 32 (memory G s.mem) (va e)) (world G s)) broken)
+      go none h = writes (noted (e ∷ []) 0 32 none s c) true _ (same_run (noted (e ∷ []) 0 32 none s c) (ap (λ a. K (fetch 32 (memory G s.mem) a) (world G s)) {x = 0 + sums G (e ∷ [])} {y = va e} omega)
+        (noted-right (e ∷ []) 0 32 none s c K kn k omega (λ x hx. absurd (lifter.Places.none-not x hx))))
+      go (some p) h = same_run _ (ap (λ a. cond (cond G.call.reads true true) (K (fetch 32 (memory G s.mem) a) (world G s)) broken) (sym (h p refl))) (loaded p s c K kn k)
+  load-right [] s c K kn k = tt
+  load-right (a' ∷ b' ∷ xs) s c K kn k = tt
+
+  hash-right : Right_gives 32 hash
+  hash-right (e ∷ f ∷ []) s c K kn k = by_bytes s kn e f (λ t d. c t (lifter.Walk.known t.facts (hashed d))) _ λ j d hd hw. let t : Sym = record s { count = j } in
+    quiet 32 hash true (e ∷ f ∷ []) t c K kn k _ _ (known_to t kn (hashed d) ∙ (λ i. G.outside.hash (hw i) (hd i)))
+  hash-right [] s c K kn k = tt
+  hash-right (a' ∷ []) s c K kn k = tt
+  hash-right (a' ∷ b' ∷ c' ∷ xs) s c K kn k = tt
+
+  load_stored-right : Right_gives 84 load_stored
+  load_stored-right (a ∷ []) s c K kn k =
+    seek-is G fair s.chain.stored s.facts kn a (held s.chain.epoch a) _ _ (chain_at G s.chain.epoch).storage refl λ g x kg hx.
+      writes (c (learnt s g) x) true _ (same_run (c (learnt s g) x) (ap (λ n. K n (world G s)) hx) (k (learnt s g) x kg))
+  load_stored-right [] s c K kn k = tt
+  load_stored-right (a' ∷ b' ∷ xs) s c K kn k = tt
+
+  load_passing-right : Right_gives 92 load_passing
+  load_passing-right (a ∷ []) s c K kn k =
+    seek-is G fair s.chain.passing s.facts kn a (kept s.chain.epoch a) _ _ (chain_at G s.chain.epoch).transient refl λ g x kg hx.
+      writes (c (learnt s g) x) true _ (same_run (c (learnt s g) x) (ap (λ n. K n (world G s)) hx) (k (learnt s g) x kg))
+  load_passing-right [] s c K kn k = tt
+  load_passing-right (a' ∷ b' ∷ xs) s c K kn k = tt
+
+  reply_size-right : Right_gives 61 reply_size
+  reply_size-right [] s c K kn k = go s.last refl
+    where
+      go : (l : Option ℕ) → s.last ≡ l → Follows G (elim l [ none ↦ c s (num 0) | some i ↦ c s (lifter.Walk.known s.facts (long i)) ]) (cond (may 61 [] s) (K (gets 61 [] s) (then 61 [] s)) broken)
+      go none q = quiet 61 reply_size true [] s c K kn k _ _ (ap (lifter.Facts.size_of_last G) (sym q))
+      go (some i) q = quiet 61 reply_size true [] s c K kn k _ _ (known_to s kn (long i) ∙ ap (lifter.Facts.size_of_last G) (sym q))
+  reply_size-right (a' ∷ xs) s c K kn k = tt
+
+  unsure-right90 : Right_gives 90 (unsure 90)
+  unsure-right90 [] s c K kn k =
+    writes _ true _ (same_run _ (λ i. K (known_to s kn (asked 90 (num 0) s.clock s.chain.epoch) i) (record (world G s) { clock = later s.clock i })) (k (record s { clock = suc s.clock }) _ kn))
+  unsure-right90 (a' ∷ xs) s c K kn k = tt
+
+  unsure-right89 : Right_gives 89 (unsure 89)
+  unsure-right89 [] s c K kn k =
+    writes _ true _ (same_run _ (λ i. K (known_to s kn (asked 89 (num 0) s.clock s.chain.epoch) i) (record (world G s) { clock = later s.clock i })) (k (record s { clock = suc s.clock }) _ kn))
+  unsure-right89 (a' ∷ xs) s c K kn k = tt
+
+  ask-right : (o : ℕ) → ((ys : List ℕ) → (w : World Rest) → gives_of G.outside G.call o ys w ≡ G.outside.asks o (arg 0 ys) w.clock w.chain.rest) → ((ys : List ℕ) → (w : World Rest) → leaves_of G.outside G.call o ys w ≡ w) →
+    ((ys : List ℕ) → (w : World Rest) → allows_of G.outside G.call o ys w ≡ cond G.call.reads true true) → Right_gives o (ask o)
+  ask-right o p q r [] s c K kn k =
+    same_run _ (sym (λ i. cond (r [] (world G s) i) (K (p [] (world G s) i) (q [] (world G s) i)) broken))
+      (quiet o (ask o) true [] s c K kn k _ _ (known_to s kn (asked o (num 0) s.clock s.chain.epoch)))
+  ask-right o p q r (a ∷ []) s c K kn k =
+    same_run _ (sym (λ i. cond (r (va a ∷ []) (world G s) i) (K (p (va a ∷ []) (world G s) i) (q (va a ∷ []) (world G s) i)) broken))
+      (quiet o (ask o) true (a ∷ []) s c K kn k _ _ (known_to s kn (asked o a s.clock s.chain.epoch)))
+  ask-right o p q r (a' ∷ b' ∷ xs) s c K kn k = tt
+
+  -- What a call leaves, if its reply isn't put in memory.
+  other-right : (static : Bool) → (q : SRequest) → (static ≡ true → q.kind ≡ 250) → (s : Sym) → (c : Sym → Exp → Tree) → (K : ℕ → World Rest → Fate) → Known G s.facts →
+    ((t : Sym) → (x : Exp) → Known G t.facts → Follows G (c t x) (K (va x) (world G t))) → (z : Bool) → (r : Request) → request_of G q ≡ r → (b : ℕ) → (lim : ℕ) → lim ≡ 0 →
+    let an : Answer Rest = G.outside.calls r (chain_of G s.chain) in Follows G (asks_other static q s c) (cond (cond G.call.reads z true) (K an.result (answered G.outside G.call (world G s) (b, lim) an)) broken)
+  other-right static q hs s c K kn k z r hr b lim h0 = λ ha.
+    let an : Answer Rest = G.outside.calls r (chain_of G s.chain) in
+    let e : G.answers s.count ≡ an = ha ∙ ap (λ t. G.outside.calls t (chain_of G s.chain)) hr in
+    writes _ z _ (subst (λ t. Follows G (c (state static) (got s.count)) (K t.result (answered G.outside G.call (world G s) (b, lim) t))) e (after_it static hs e))
+    where
+      state : Bool → Sym
+      state static = record s { chain = cond static s.chain (blank_chain (suc s.count)); last = some s.count; count = suc s.count; clock = suc s.clock }
+      no_copy : (an : Answer Rest) → copy (cond (leb lim an.size) lim an.size) (memory G s.mem) b an.bytes 0 ≡ memory G s.mem
+      no_copy an = ap (λ t. copy (cond (leb t an.size) t an.size) (memory G s.mem) b an.bytes 0) h0 ∙ ap (λ t. copy (cond t 0 an.size) (memory G s.mem) b an.bytes 0) ((leb-eq-true_iff 0 an.size).1 omega) ∙ lifter.Copies.copy-nothing (memory G s.mem) b an.bytes 0
+      after_it : (static : Bool) → (static ≡ true → q.kind ≡ 250) → G.answers s.count ≡ G.outside.calls r (chain_of G s.chain) →
+        Follows G (c (state static) (got s.count)) (K (G.answers s.count).result (answered G.outside G.call (world G s) (b, lim) (G.answers s.count)))
+      after_it static hs e =
+        same_run _ (λ i. K (G.answers s.count).result (record { memory = sym (no_copy (G.answers s.count)) i; reply_size = (G.answers s.count).size; reply = (G.answers s.count).bytes;
+            clock = later s.clock i; chain = chains static hs i }))
+          (k (state static) (got s.count) kn)
+        where
+          chains : (static : Bool) → (static ≡ true → q.kind ≡ 250) → chain_of G (state static).chain ≡ (G.answers s.count).chain
+          chains true hs = sym (ap (λ t. t.chain) e ∙ fair.static r (chain_of G s.chain) (ap (λ t. t.kind) (sym hr) ∙ hs refl))
+          chains false hs = refl
+
+  too-much : (x y : ℕ) → (binary 17 x y ≡ 0 → leb x y ≡ true) × ((binary 17 x y ≡ 0 → ⊥) → leb x y ≡ false)
+  unfolding binary
+  too-much x y = by_case _ (ltb y x)
+    (λ q. ((λ h. absurd (not-both (lifter.World.bit (ltb y x)) h (ap lifter.World.bit q))), (λ h. (leb-eq-false_iff x y).1 ((ltb-eq-true_iff y x).0 q))))
+    (λ q. ((λ h. (leb-eq-true_iff x y).1 ((ltb-eq-false_iff y x).0 q)), (λ h. absurd (h (ap lifter.World.bit q)))))
+
+  -- What a call leaves, if the first `n` bytes of its reply go to memory.
+  into-right : (static : Bool) → (q : SRequest) → (static ≡ true → q.kind ≡ 250) → (a n : Exp) → (s : Sym) → (c : Sym → Exp → Tree) → (K : ℕ → World Rest → Fate) → Known G s.facts →
+    ((t : Sym) → (x : Exp) → Known G t.facts → Follows G (c t x) (K (va x) (world G t))) → (z : Bool) → (r : Request) → request_of G q ≡ r →
+    let an : Answer Rest = G.outside.calls r (chain_of G s.chain) in Follows G (asks_into static q a n s c) (cond (cond G.call.reads z true) (K an.result (answered G.outside G.call (world G s) (va a, va n) an)) broken)
+  into-right static q hs a n s c K kn k z r hr = λ ha.
+    let e : G.answers s.count ≡ G.outside.calls r (chain_of G s.chain) = ha ∙ ap (λ t. G.outside.calls t (chain_of G s.chain)) hr in
+    writes _ z _ (subst (λ t. Follows G (both) (K t.result (answered G.outside G.call (world G s) (va a, va n) t))) e
+      (fork-is G fair s.facts kn (duo 17 n (long i)) _ _ _
+        (λ f kf y.
+          let l : leb (va n) (G.answers i).size ≡ true = (too-much (va n) (G.answers i).size).0 y in
+          same_run _ (λ j. K (G.answers i).result (record { memory = copy (sym (ap (λ t. cond t (va n) (G.answers i).size) l) j) (memory G s.mem) (va a) (G.answers i).bytes 0;
+              reply_size = (G.answers i).size; reply = (G.answers i).bytes; clock = later s.clock j; chain = chains static hs e j }))
+            (by_leaving G (after f) (copied (Source.answered i) a (num 0) n s.mem) _
+              (filled-is G fair s.facts kn (Source.answered i) (from_reply i) (λ top _. source-reply G fair i top) a (num 0) n s.mem) _ (K (G.answers i).result) kf (λ t kt. k t (got i) kt)))
+        (λ f kf y.
+          let l : leb (va n) (G.answers i).size ≡ false = (too-much (va n) (G.answers i).size).1 y in
+          same_run _ (λ j. K (G.answers i).result (record { memory = copy (sym (ap (λ t. cond t (va n) (G.answers i).size) l) j) (memory G s.mem) (va a) (G.answers i).bytes 0;
+              reply_size = (G.answers i).size; reply = (G.answers i).bytes; clock = later s.clock j; chain = chains static hs e j }))
+            (by_leaving G (after f) (copied (Source.answered i) a (num 0) (long i) s.mem) _
+              (placed-is s kn a (λ p. spill (Source.answered i) (num 0) (long i) p.base p.off s.mem) (copied (Source.answered i) a (num 0) (long i) s.mem) (λ p h. λ j. copy (G.answers i).size (memory G s.mem) (sym h j) (G.answers i).bytes 0)) _ (K (G.answers i).result) kf (λ t kt. k t (got i) kt)))))
+    where
+      i : ℕ
+      i = s.count
+      after : Facts → Sym
+      after f = record { mem = s.mem; facts = f; chain = cond static s.chain (blank_chain (suc i)); last = some i; count = suc i; clock = suc s.clock }
+      both : Tree
+      both = fork s.facts (duo 17 n (long i))
+        (λ f. leaving (after f) (copied (Source.answered i) a (num 0) n s.mem) (filled s.facts (Source.answered i) (from_reply i) a (num 0) n s.mem) λ t. c t (got i))
+        (λ f. leaving (after f) (copied (Source.answered i) a (num 0) (long i) s.mem) (on_some (place_of s.facts a) λ p. some (spill (Source.answered i) (num 0) (long i) p.base p.off s.mem)) λ t. c t (got i))
+      chains : (static : Bool) → (static ≡ true → q.kind ≡ 250) → G.answers s.count ≡ G.outside.calls r (chain_of G s.chain) → chain_of G (cond static s.chain (blank_chain (suc i))) ≡ (G.answers s.count).chain
+      chains true hs e = sym (ap (λ t. t.chain) e ∙ fair.static r (chain_of G s.chain) (ap (λ t. t.kind) (sym hr) ∙ hs refl))
+      chains false hs e = refl
+
+  asks-right : (static : Bool) → (q : SRequest) → (static ≡ true → q.kind ≡ 250) → (eb ek : Exp) → (s : Sym) → (c : Sym → Exp → Tree) → (K : ℕ → World Rest → Fate) → Known G s.facts →
+    ((t : Sym) → (x : Exp) → Known G t.facts → Follows G (c t x) (K (va x) (world G t))) → (z : Bool) → (r : Request) → request_of G q ≡ r →
+    let an : Answer Rest = G.outside.calls r (chain_of G s.chain) in Follows G (asks static q eb ek s c) (cond (cond G.call.reads z true) (K an.result (answered G.outside G.call (world G s) (va eb, va ek) an)) broken)
+  asks-right static q hs eb ek s c K kn k z r hr = by_bool G (is_zero ek) _ _ _
+    (λ y. other-right static q hs s c K kn k z r hr (va eb) (va ek) (is_zero-is G ek y))
+    (λ _. into-right static q hs eb ek s c K kn k z r hr)
+
+  calls-right241 : Right_gives 241 (calls 241)
+  calls-right241 (g ∷ to ∷ x ∷ ea ∷ en ∷ b ∷ ek ∷ []) s c K kn k =
+    by_bytes s kn ea en (λ t d. asks false (record { kind = 241; gas = g; target = to; value = x; input = d; salt = num 0 }) b ek t c) _ λ j d hd hw.
+        asks-right false (record { kind = 241; gas = g; target = to; value = x; input = d; salt = num 0 }) (λ h. absurd (grind_qf h)) b ek (record s { count = j }) c K kn k _ _
+          (λ i. record { kind = 241; gas = va g; target = va to % 2 ^ 160; value = va x; size = hw i; input = hd i; salt = 0 })
+  calls-right241 [] s c K kn k = tt
+  calls-right241 (a' ∷ []) s c K kn k = tt
+  calls-right241 (a' ∷ b' ∷ []) s c K kn k = tt
+  calls-right241 (a' ∷ b' ∷ c' ∷ []) s c K kn k = tt
+  calls-right241 (a' ∷ b' ∷ c' ∷ d' ∷ []) s c K kn k = tt
+  calls-right241 (a' ∷ b' ∷ c' ∷ d' ∷ e' ∷ []) s c K kn k = tt
+  calls-right241 (a' ∷ b' ∷ c' ∷ d' ∷ e' ∷ f' ∷ []) s c K kn k = tt
+  calls-right241 (a' ∷ b' ∷ c' ∷ d' ∷ e' ∷ f' ∷ g' ∷ h' ∷ xs) s c K kn k = tt
+
+  calls-right242 : Right_gives 242 (calls 242)
+  calls-right242 (g ∷ to ∷ x ∷ ea ∷ en ∷ b ∷ ek ∷ []) s c K kn k =
+    by_bytes s kn ea en (λ t d. asks false (record { kind = 242; gas = g; target = to; value = x; input = d; salt = num 0 }) b ek t c) _ λ j d hd hw.
+        asks-right false (record { kind = 242; gas = g; target = to; value = x; input = d; salt = num 0 }) (λ h. absurd (grind_qf h)) b ek (record s { count = j }) c K kn k _ _
+          (λ i. record { kind = 242; gas = va g; target = va to % 2 ^ 160; value = va x; size = hw i; input = hd i; salt = 0 })
+  calls-right242 [] s c K kn k = tt
+  calls-right242 (a' ∷ []) s c K kn k = tt
+  calls-right242 (a' ∷ b' ∷ []) s c K kn k = tt
+  calls-right242 (a' ∷ b' ∷ c' ∷ []) s c K kn k = tt
+  calls-right242 (a' ∷ b' ∷ c' ∷ d' ∷ []) s c K kn k = tt
+  calls-right242 (a' ∷ b' ∷ c' ∷ d' ∷ e' ∷ []) s c K kn k = tt
+  calls-right242 (a' ∷ b' ∷ c' ∷ d' ∷ e' ∷ f' ∷ []) s c K kn k = tt
+  calls-right242 (a' ∷ b' ∷ c' ∷ d' ∷ e' ∷ f' ∷ g' ∷ h' ∷ xs) s c K kn k = tt
+
+  makes-right : Right_gives 240 makes
+  makes-right (x ∷ ea ∷ en ∷ []) s c K kn k =
+    by_bytes s kn ea en (λ t d. asks_other false (record { kind = 240; gas = num 0; target = num 0; value = x; input = d; salt = num 0 }) t c) _ λ j d hd hw.
+        other-right false (record { kind = 240; gas = num 0; target = num 0; value = x; input = d; salt = num 0 }) (λ h. absurd (grind_qf h)) (record s { count = j }) c K kn k _ _
+          (λ i. record { kind = 240; gas = 0; target = 0; value = va x; size = hw i; input = hd i; salt = 0 }) 0 0 refl
+  makes-right [] s c K kn k = tt
+  makes-right (a' ∷ []) s c K kn k = tt
+  makes-right (a' ∷ b' ∷ []) s c K kn k = tt
+  makes-right (a' ∷ b' ∷ c' ∷ d' ∷ xs) s c K kn k = tt
+
+  makes_salted-right : Right_gives 245 makes_salted
+  makes_salted-right (x ∷ ea ∷ en ∷ z ∷ []) s c K kn k =
+    by_bytes s kn ea en (λ t d. asks_other false (record { kind = 245; gas = num 0; target = num 0; value = x; input = d; salt = z }) t c) _ λ j d hd hw.
+        other-right false (record { kind = 245; gas = num 0; target = num 0; value = x; input = d; salt = z }) (λ h. absurd (grind_qf h)) (record s { count = j }) c K kn k _ _
+          (λ i. record { kind = 245; gas = 0; target = 0; value = va x; size = hw i; input = hd i; salt = va z }) 0 0 refl
+  makes_salted-right [] s c K kn k = tt
+  makes_salted-right (a' ∷ []) s c K kn k = tt
+  makes_salted-right (a' ∷ b' ∷ []) s c K kn k = tt
+  makes_salted-right (a' ∷ b' ∷ c' ∷ []) s c K kn k = tt
+  makes_salted-right (a' ∷ b' ∷ c' ∷ d' ∷ e' ∷ xs) s c K kn k = tt
+
+  looks-right244 : Right_gives 244 (looks 244 false)
+  looks-right244 (g ∷ to ∷ ea ∷ en ∷ b ∷ ek ∷ []) s c K kn k =
+    by_bytes s kn ea en (λ t d. asks false (record { kind = 244; gas = g; target = to; value = num 0; input = d; salt = num 0 }) b ek t c) _ λ j d hd hw.
+        asks-right false (record { kind = 244; gas = g; target = to; value = num 0; input = d; salt = num 0 }) (λ h. absurd (grind_qf h)) b ek (record s { count = j }) c K kn k _ _
+          (λ i. record { kind = 244; gas = va g; target = va to % 2 ^ 160; value = 0; size = hw i; input = hd i; salt = 0 })
+  looks-right244 [] s c K kn k = tt
+  looks-right244 (a' ∷ []) s c K kn k = tt
+  looks-right244 (a' ∷ b' ∷ []) s c K kn k = tt
+  looks-right244 (a' ∷ b' ∷ c' ∷ []) s c K kn k = tt
+  looks-right244 (a' ∷ b' ∷ c' ∷ d' ∷ []) s c K kn k = tt
+  looks-right244 (a' ∷ b' ∷ c' ∷ d' ∷ e' ∷ []) s c K kn k = tt
+  looks-right244 (a' ∷ b' ∷ c' ∷ d' ∷ e' ∷ f' ∷ g' ∷ xs) s c K kn k = tt
+
+  looks-right250 : Right_gives 250 (looks 250 true)
+  looks-right250 (g ∷ to ∷ ea ∷ en ∷ b ∷ ek ∷ []) s c K kn k =
+    by_bytes s kn ea en (λ t d. asks true (record { kind = 250; gas = g; target = to; value = num 0; input = d; salt = num 0 }) b ek t c) _ λ j d hd hw.
+        asks-right true (record { kind = 250; gas = g; target = to; value = num 0; input = d; salt = num 0 }) (λ h. refl) b ek (record s { count = j }) c K kn k _ _
+          (λ i. record { kind = 250; gas = va g; target = va to % 2 ^ 160; value = 0; size = hw i; input = hd i; salt = 0 })
+  looks-right250 [] s c K kn k = tt
+  looks-right250 (a' ∷ []) s c K kn k = tt
+  looks-right250 (a' ∷ b' ∷ []) s c K kn k = tt
+  looks-right250 (a' ∷ b' ∷ c' ∷ []) s c K kn k = tt
+  looks-right250 (a' ∷ b' ∷ c' ∷ d' ∷ []) s c K kn k = tt
+  looks-right250 (a' ∷ b' ∷ c' ∷ d' ∷ e' ∷ []) s c K kn k = tt
+  looks-right250 (a' ∷ b' ∷ c' ∷ d' ∷ e' ∷ f' ∷ g' ∷ xs) s c K kn k = tt
+
+  -- What a test says of a size or a place that gas has to pay for.
+  far-is : (s : Sym) → Known G s.facts → (e : Exp) → let x : ℕ = va (two s.facts 17 e (num (FAR - 1))) in
+    (x ≡ 0 → ltb (va e) FAR ≡ true) × ((x ≡ 0 → ⊥) → ltb (va e) FAR ≡ false)
+  far-is s kn e =
+    let q : va (two s.facts 17 e (num (FAR - 1))) ≡ binary 17 (va e) ((FAR - 1) % W) = two-is G fair s.facts kn 17 e (num (FAR - 1)) in
+    let t : _ = too-much (va e) ((FAR - 1) % W) in
+    ((λ z. (ltb-eq-true_iff (va e) FAR).1 (omega ((leb-eq-true_iff (va e) ((FAR - 1) % W)).0 (t.0 (sym q ∙ z))))),
+     (λ z. (ltb-eq-false_iff (va e) FAR).1 (omega ((leb-eq-false_iff (va e) ((FAR - 1) % W)).0 (t.1 (λ u. z (q ∙ u)))))))
+
+  save-right : Right_acts 82 save
+  save-right (e ∷ x ∷ []) s c K kn k = by_bool G (is_zero test) _ _ _ (λ q. same_run _ (sym (ap (λ t. cond t went broken) ((far-is s kn e).0 (is_zero-is G test q)))) (put-is s kn))
+    (λ q. fork-is G fair s.facts kn test _ _ _ near far)
+    where
+      test : Exp
+      test = two s.facts 17 e (num (FAR - 1))
+      went : Fate
+      went = K (record (world G s) { memory = store 32 (memory G s.mem) (va e) (va x) })
+      put : Sym → Tree
+      put t = leaving t (wrote 32 e x t.mem) (on_some (place_of t.facts e) λ p. some (put_at 32 p.base p.off x t.mem)) c
+      put-is : (t : Sym) → Known G t.facts → Follows G (put t) (K (record (world G t) { memory = store 32 (memory G t.mem) (va e) (va x) }))
+      put-is t kt = by_leaving G t (wrote 32 e x t.mem) _ (placed-is t kt e (λ p. put_at 32 p.base p.off x t.mem) (wrote 32 e x t.mem) (λ p h. ap (λ a. store 32 (memory G t.mem) a (va x)) (sym h))) c K kt k
+      either : (b : Bool) → (f : Facts) → Known G f → Follows G (put (cond b (learnt s f) s)) went
+      either true f kf = put-is (learnt s f) kf
+      either false f kf = put-is s kn
+      near : (f : Facts) → Known G f → va test ≡ 0 → Follows G (put (cond (news_of s.facts (place_of s.facts e)) (learnt s f) s)) (cond (ltb (va e) FAR) went broken)
+      near f kf z = same_run _ (sym (ap (λ t. cond t went broken) ((far-is s kn e).0 z))) (either (news_of s.facts (place_of s.facts e)) f kf)
+      far : (f : Facts) → Known G f → (va test ≡ 0 → ⊥) → Follows G (undone lifter.Terms.empty) (cond (ltb (va e) FAR) went broken)
+      far f kf z = comes G (ap (λ t. cond t went broken) ((far-is s kn e).1 z))
+  save-right [] s c K kn k = tt
+  save-right (a' ∷ []) s c K kn k = tt
+  save-right (a' ∷ b' ∷ c' ∷ xs) s c K kn k = tt
+
+  one-byte : (m : Bytes) → (a x : ℕ) → store 1 m a x ≡ store 1 m a (x % 256)
+  unfolding store
+  one-byte m a x = λ i. λ j. at j i
+    where
+      at : (j : ℕ) → store 1 m a x j ≡ store 1 m a (x % 256) j
+      at j = by_case _ (leb a j && ltb j (a + 1))
+        (λ q. let p : _ = both_true _ _ q in
+          let e : a + 1 - suc j ≡ 0 = omega ((leb-eq-true_iff a j).0 (p.0), (ltb-eq-true_iff j (a + 1)).0 (p.1)) in
+          ap (λ t. cond t (x / 256 ^ (a + 1 - suc j) % 256) (m j)) q ∙ ap (λ t. x / 256 ^ t % 256) e ∙ low x
+            ∙ ap (λ t. x % 256 / 256 ^ t % 256) (sym e) ∙ sym (ap (λ t. cond t (x % 256 / 256 ^ (a + 1 - suc j) % 256) (m j)) q))
+        (λ q. ap (λ t. cond t (x / 256 ^ (a + 1 - suc j) % 256) (m j)) q ∙ sym (ap (λ t. cond t (x % 256 / 256 ^ (a + 1 - suc j) % 256) (m j)) q))
+        where
+          low : (x : ℕ) → x / 1 % 256 ≡ x % 256 / 1 % 256
+          low x = omega
+
+  save_byte-right : Right_acts 83 save_byte
+  save_byte-right (e ∷ x ∷ []) s c K kn k = writes _ true _ (same_run _ (ap (λ m. K (record (world G s) { memory = m })) (one-byte (memory G s.mem) (va e) (va x)))
+    (by_leaving G s (wrote 1 e x s.mem) _ (placed-is s kn e (λ p. put_at 1 p.base p.off x s.mem) (wrote 1 e x s.mem) (λ p h. ap (λ t. store 1 (memory G s.mem) t (va x)) (sym h))) c K kn k))
+  save_byte-right [] s c K kn k = tt
+  save_byte-right (a' ∷ []) s c K kn k = tt
+  save_byte-right (a' ∷ b' ∷ c' ∷ xs) s c K kn k = tt
+
+  save_stored-right : Right_acts 85 save_stored
+  save_stored-right (a ∷ x ∷ []) s c K kn k = writes _ _ _ (k (record s { chain = record s.chain { stored = (a, x) ∷ s.chain.stored } }) kn)
+  save_stored-right [] s c K kn k = tt
+  save_stored-right (a' ∷ []) s c K kn k = tt
+  save_stored-right (a' ∷ b' ∷ c' ∷ xs) s c K kn k = tt
+
+  save_passing-right : Right_acts 93 save_passing
+  save_passing-right (a ∷ x ∷ []) s c K kn k = writes _ _ _ (k (record s { chain = record s.chain { passing = (a, x) ∷ s.chain.passing } }) kn)
+  save_passing-right [] s c K kn k = tt
+  save_passing-right (a' ∷ []) s c K kn k = tt
+  save_passing-right (a' ∷ b' ∷ c' ∷ xs) s c K kn k = tt
+
+  len-evals : (xs : List Exp) → len (evals G xs) ≡ len xs
+  len-evals [] = refl
+  len-evals (x ∷ xs) = ap suc (len-evals xs)
+
+  topics-are : (ts : List Exp) → (k a n : ℕ) → len ts ≡ k → topics k (a ∷ n ∷ evals G ts) ≡ evals G ts
+  topics-are [] zero a n h = refl
+  topics-are [] (suc k) a n h = refl
+  topics-are (t ∷ ts) zero a n h = absurd (omega h)
+  topics-are (t ∷ ts) (suc k) a n h = ap (λ l. va t ∷ l) (topics-are ts k a n (omega h))
+
+  logging-right0 : Right_acts 160 (logging 0)
+  logging-right0 (e ∷ f ∷ ts) s c K kn k = by_bool G (eqb (len ts) 0) _ _ _
+    (λ z. by_bytes s kn e f (λ t d. c (record t { chain = record t.chain { logs = record { topics = ts; bytes = d } ∷ t.chain.logs } })) _ λ j d hd hw.
+      writes _ _ _ (same_run _ (λ i. K (record (world G s) { chain = record (chain_of G s.chain) { logs =
+          record { topics = sym (topics-are ts 0 (va e) (va f) ((eqb-eq-true_iff (len ts) 0).0 z)) i; size = hw i; bytes = hd i } ∷ (chain_of G s.chain).logs } }))
+        (k (record s { count = j; chain = record s.chain { logs = record { topics = ts; bytes = d } ∷ s.chain.logs } }) kn)))
+    (λ _. tt)
+  logging-right0 [] s c K kn k = tt
+  logging-right0 (a' ∷ []) s c K kn k = tt
+
+  logging-right1 : Right_acts 161 (logging 1)
+  logging-right1 (e ∷ f ∷ ts) s c K kn k = by_bool G (eqb (len ts) 1) _ _ _
+    (λ z. by_bytes s kn e f (λ t d. c (record t { chain = record t.chain { logs = record { topics = ts; bytes = d } ∷ t.chain.logs } })) _ λ j d hd hw.
+      writes _ _ _ (same_run _ (λ i. K (record (world G s) { chain = record (chain_of G s.chain) { logs =
+          record { topics = sym (topics-are ts 1 (va e) (va f) ((eqb-eq-true_iff (len ts) 1).0 z)) i; size = hw i; bytes = hd i } ∷ (chain_of G s.chain).logs } }))
+        (k (record s { count = j; chain = record s.chain { logs = record { topics = ts; bytes = d } ∷ s.chain.logs } }) kn)))
+    (λ _. tt)
+  logging-right1 [] s c K kn k = tt
+  logging-right1 (a' ∷ []) s c K kn k = tt
+
+  logging-right2 : Right_acts 162 (logging 2)
+  logging-right2 (e ∷ f ∷ ts) s c K kn k = by_bool G (eqb (len ts) 2) _ _ _
+    (λ z. by_bytes s kn e f (λ t d. c (record t { chain = record t.chain { logs = record { topics = ts; bytes = d } ∷ t.chain.logs } })) _ λ j d hd hw.
+      writes _ _ _ (same_run _ (λ i. K (record (world G s) { chain = record (chain_of G s.chain) { logs =
+          record { topics = sym (topics-are ts 2 (va e) (va f) ((eqb-eq-true_iff (len ts) 2).0 z)) i; size = hw i; bytes = hd i } ∷ (chain_of G s.chain).logs } }))
+        (k (record s { count = j; chain = record s.chain { logs = record { topics = ts; bytes = d } ∷ s.chain.logs } }) kn)))
+    (λ _. tt)
+  logging-right2 [] s c K kn k = tt
+  logging-right2 (a' ∷ []) s c K kn k = tt
+
+  logging-right3 : Right_acts 163 (logging 3)
+  logging-right3 (e ∷ f ∷ ts) s c K kn k = by_bool G (eqb (len ts) 3) _ _ _
+    (λ z. by_bytes s kn e f (λ t d. c (record t { chain = record t.chain { logs = record { topics = ts; bytes = d } ∷ t.chain.logs } })) _ λ j d hd hw.
+      writes _ _ _ (same_run _ (λ i. K (record (world G s) { chain = record (chain_of G s.chain) { logs =
+          record { topics = sym (topics-are ts 3 (va e) (va f) ((eqb-eq-true_iff (len ts) 3).0 z)) i; size = hw i; bytes = hd i } ∷ (chain_of G s.chain).logs } }))
+        (k (record s { count = j; chain = record s.chain { logs = record { topics = ts; bytes = d } ∷ s.chain.logs } }) kn)))
+    (λ _. tt)
+  logging-right3 [] s c K kn k = tt
+  logging-right3 (a' ∷ []) s c K kn k = tt
+
+  logging-right4 : Right_acts 164 (logging 4)
+  logging-right4 (e ∷ f ∷ ts) s c K kn k = by_bool G (eqb (len ts) 4) _ _ _
+    (λ z. by_bytes s kn e f (λ t d. c (record t { chain = record t.chain { logs = record { topics = ts; bytes = d } ∷ t.chain.logs } })) _ λ j d hd hw.
+      writes _ _ _ (same_run _ (λ i. K (record (world G s) { chain = record (chain_of G s.chain) { logs =
+          record { topics = sym (topics-are ts 4 (va e) (va f) ((eqb-eq-true_iff (len ts) 4).0 z)) i; size = hw i; bytes = hd i } ∷ (chain_of G s.chain).logs } }))
+        (k (record s { count = j; chain = record s.chain { logs = record { topics = ts; bytes = d } ∷ s.chain.logs } }) kn)))
+    (λ _. tt)
+  logging-right4 [] s c K kn k = tt
+  logging-right4 (a' ∷ []) s c K kn k = tt
+
+  from_own-is : (p : Place) → (b n : Exp) → (m : Writes) → memory G (from_own b n p m) ≡ copy (va n) (memory G m) (spot G p) G.call.code (va b)
+  from_own-is p b n m = go (numbered n)
+    where
+      go : (o : Option ((k : ℕ) × (n ≡ num k))) → memory G (elim o [ some k ↦ cond (ltb 0 k.0 && leb k.0 32) (put_at k.0 p.base p.off (code_word k.0 b) m) (spill Source.coded b n p.base p.off m)
+        | none ↦ spill Source.coded b n p.base p.off m ]) ≡ copy (va n) (memory G m) (spot G p) G.call.code (va b)
+      go none = refl
+      go (some k) = by_case _ (ltb 0 k.0 && leb k.0 32)
+        (λ q. let u : _ = both_true _ _ q in let l : k.0 ≤ 32 = (leb-eq-true_iff _ _).0 (u.1) in
+          let w : va (code_word k.0 b) ≡ fetch k.0 G.call.code (va b) = cut-front G fair (code_at b) k.0 G.call.code (va b) fair.codes refl ((ltb-eq-true_iff _ _).0 (u.0)) l in
+          ap (λ t. memory G (cond t (put_at k.0 p.base p.off (code_word k.0 b) m) (spill Source.coded b n p.base p.off m))) q
+            ∙ ap (store k.0 (memory G m) (spot G p)) w ∙ store-copy k.0 (memory G m) (spot G p) G.call.code (va b) fair.codes
+            ∙ ap (λ t. copy t (memory G m) (spot G p) G.call.code (va b)) (sym (ap va (k.1) ∙ mod-eq_of_lt {n = k.0} {m = W} (omega l))))
+        (λ q. ap (λ t. memory G (cond t (put_at k.0 p.base p.off (code_word k.0 b) m) (spill Source.coded b n p.base p.off m))) q)
+
+  copy_code-right : Right_acts 57 copy_code
+  copy_code-right (ea ∷ eb ∷ en ∷ []) s c K kn k = writes _ true _ (by_leaving G s (copied Source.coded ea eb en s.mem) _
+    (placed-is s kn ea (λ p. from_own eb en p s.mem) (copied Source.coded ea eb en s.mem) (λ p h. from_own-is p eb en s.mem ∙ (λ i. copy (va en) (memory G s.mem) (sym h i) G.call.code (va eb)))) c K kn k)
+  copy_code-right [] s c K kn k = tt
+  copy_code-right (a' ∷ []) s c K kn k = tt
+  copy_code-right (a' ∷ b' ∷ []) s c K kn k = tt
+  copy_code-right (a' ∷ b' ∷ c' ∷ d' ∷ xs) s c K kn k = tt
+
+  copy_theirs-right : Right_acts 60 copy_theirs
+  copy_theirs-right (who ∷ ea ∷ eb ∷ en ∷ []) s c K kn k = writes _ true _ (by_leaving G s (copied (Source.theirs who s.clock s.chain.epoch) ea eb en s.mem) _
+    (placed-is s kn ea (λ p. spill (Source.theirs who s.clock s.chain.epoch) eb en p.base p.off s.mem) (copied (Source.theirs who s.clock s.chain.epoch) ea eb en s.mem) (λ p h. ap (λ t. copy (va en) (memory G s.mem) t (code_of G.outside (va who) (s.clock + G.since) (chain_of G s.chain).rest) (va eb)) (sym h))) c K kn k)
+  copy_theirs-right [] s c K kn k = tt
+  copy_theirs-right (a' ∷ []) s c K kn k = tt
+  copy_theirs-right (a' ∷ b' ∷ []) s c K kn k = tt
+  copy_theirs-right (a' ∷ b' ∷ c' ∷ []) s c K kn k = tt
+  copy_theirs-right (a' ∷ b' ∷ c' ∷ d' ∷ e' ∷ xs) s c K kn k = tt
+
+  turned : (a b : ℕ) → binary 2 a b ≡ binary 2 b a
+  unfolding binary
+  turned a b = grind
+
+  sized-is : (e : Exp) → va (sized e) ≡ va e
+  sized-is e = go (numbered (lifter.Places.right e))
+    where
+      L : Exp
+      L = lifter.Places.left e
+      it : (k : ℕ) → (o : Option (e ≡ duo 2 L (num k))) → va (elim o [ none ↦ e | some _ ↦ duo 2 (num k) L ]) ≡ va e
+      it k none = refl
+      it k (some q) = turned (k % W) (va L) ∙ sym (ap va q)
+      go : (o : Option ((k : ℕ) × (lifter.Places.right e ≡ num k))) → va (elim o [ none ↦ e | some k ↦ elim (same e (duo 2 L (num k.0))) [ none ↦ e | some _ ↦ duo 2 (num k.0) L ] ]) ≡ va e
+      go none = refl
+      go (some k) = it k.0 (same e (duo 2 L (num k.0)))
+
+  copy_input-right : Right_acts 55 copy_input
+  copy_input-right (ea ∷ eb ∷ en ∷ []) s c K kn k = fork-is G fair s.facts kn (two s.facts 17 (sized en) (num (FAR - 1))) _ _ _
+    (λ f kf z. same_run _ (sym (ap (λ t. cond t went broken) (ap (λ t. ltb t FAR) (sym (sized-is en)) ∙ (far-is s kn (sized en)).0 z)))
+      (by_leaving G (learnt s f) (copied sent ea eb en s.mem) _ (filled-is G fair s.facts kn sent from_input (source-input G fair) ea eb en s.mem) c K kf k))
+    (λ f kf z. comes G (ap (λ t. cond t went broken) (ap (λ t. ltb t FAR) (sym (sized-is en)) ∙ (far-is s kn (sized en)).1 z)))
+    where
+      went : Fate
+      went = K (record (world G s) { memory = copy (va en) (memory G s.mem) (va ea) G.call.input (va eb) })
+  copy_input-right [] s c K kn k = tt
+  copy_input-right (a' ∷ []) s c K kn k = tt
+  copy_input-right (a' ∷ b' ∷ []) s c K kn k = tt
+  copy_input-right (a' ∷ b' ∷ c' ∷ d' ∷ xs) s c K kn k = tt
+
+  moving-right : (ea eb en : Exp) → (s : Sym) → (c : Sym → Tree) → (K : World Rest → Fate) → Known G s.facts → ((t : Sym) → Known G t.facts → Follows G (c t) (K (world G t))) →
+    Follows G (moving s ea eb en c) (K (record (world G s) { memory = did G (moved ea eb en s.mem) }))
+  moving-right ea eb en s c K kn k = go _ refl
+    where
+      is : (m : Writes) → (on_some (place_of s.facts ea) λ p. on_some (place_of s.facts eb) λ q. on_some (place_of s.facts en) λ r. shift s.facts en p q r s.mem) ≡ some m → memory G m ≡ did G (moved ea eb en s.mem)
+      is m h = let a : _ = on_some-is (place_of s.facts ea) _ m h in let b : _ = on_some-is (place_of s.facts eb) _ m (a.1.1) in let n : _ = on_some-is (place_of s.facts en) _ m (b.1.1) in
+        shift-is G fair s.facts kn en (a.0) (b.0) (n.0) ((place-is G fair s.facts kn en (n.0) (n.1.0)).0) s.mem m (n.1.1)
+          ∙ (λ i. copy (va en) (memory G s.mem) (sym ((place-is G fair s.facts kn ea (a.0) (a.1.0)).0) i) (memory G s.mem) (sym ((place-is G fair s.facts kn eb (b.0) (b.1.0)).0) i))
+      with_memory : Bytes → World Rest
+      with_memory m = record (world G s) { memory = m }
+      go : (o : Option Writes) → (on_some (place_of s.facts ea) λ p. on_some (place_of s.facts eb) λ q. on_some (place_of s.facts en) λ r. shift s.facts en p q r s.mem) ≡ o →
+        Follows G (elim o [ some m ↦ c (record s { mem = m })
+          | none ↦ clouding s.count (still s.mem) (leaving (record s { count = suc s.count }) (copied (Source.answered s.count) ea eb en s.mem)
+              (filled s.facts (Source.answered s.count) (from_reply s.count) ea eb en s.mem) c) ]) (K (with_memory (did G (moved ea eb en s.mem))))
+      go (some m) h = subst (λ q. Follows G (c (record s { mem = m })) (K (with_memory q))) (is m h) (k (record s { mem = m }) kn)
+      go none h = λ e. subst (λ q. Follows G (leaving (record s { count = suc s.count }) (copied (Source.answered s.count) ea eb en s.mem)
+          (filled s.facts (Source.answered s.count) (from_reply s.count) ea eb en s.mem) c) (K (with_memory (copy (va en) (memory G s.mem) (va ea) q (va eb))))) e
+        (by_leaving G (record s { count = suc s.count }) (copied (Source.answered s.count) ea eb en s.mem) _
+          (filled-is G fair s.facts kn (Source.answered s.count) (from_reply s.count) (λ top _. source-reply G fair s.count top) ea eb en s.mem) c K kn k)
+
+  move-right : Right_acts 94 move
+  move-right (ea ∷ eb ∷ en ∷ []) s c K kn k = fork-is G fair s.facts kn (two s.facts 17 (sized en) (num (FAR - 1))) _ _ _
+    (λ f kf z. same_run _ (sym (ap (λ t. cond t went broken) (ap (λ t. ltb t FAR) (sym (sized-is en)) ∙ (far-is s kn (sized en)).0 z)))
+      (moving-right ea eb en (learnt s f) c K kf k))
+    (λ f kf z. comes G (ap (λ t. cond t went broken) (ap (λ t. ltb t FAR) (sym (sized-is en)) ∙ (far-is s kn (sized en)).1 z)))
+    where
+      went : Fate
+      went = K (record (world G s) { memory = copy (va en) (memory G s.mem) (va ea) (memory G s.mem) (va eb) })
+  move-right [] s c K kn k = tt
+  move-right (a' ∷ []) s c K kn k = tt
+  move-right (a' ∷ b' ∷ []) s c K kn k = tt
+  move-right (a' ∷ b' ∷ c' ∷ d' ∷ xs) s c K kn k = tt
+
+  sum_of-is : (f : Facts) → Known G f → (b n e : Exp) → sum_of f b n ≡ some e → va b + va n ≡ va e
+  sum_of-is f kn b n e h = by_case _ (is_zero b)
+    (λ q. (λ i. is_zero-is G b q i + va n) ∙ alone (va n) ∙ sym (neat-is G fair f kn n) ∙ ap va (lifter.Places.some-is _ e (subst (λ t. cond t (some (lifter.Places.neat f n)) both ≡ some e) q h)))
+    (λ q. added (subst (λ t. cond t (some (lifter.Places.neat f n)) both ≡ some e) q h))
+    where
+      alone : (n : ℕ) → 0 + n ≡ n
+      alone n = omega
+      both : Option Exp
+      both = on_some (place_of f b) λ q. on_some (place_of f n) λ r. on_some (merged (some q) (some r)) λ e. some (exp_of e)
+      added : both ≡ some e → va b + va n ≡ va e
+      added h = let p : _ = on_some-is (place_of f b) _ e h in let q : _ = on_some-is (place_of f n) _ e (p.1.1) in let t : _ = on_some-is (merged (some (p.0)) (some (q.0))) _ e (q.1.1) in
+        let x : _ = place-is G fair f kn b (p.0) (p.1.0) in let y : _ = place-is G fair f kn n (q.0) (q.1.0) in
+        let z : _ = merged-is G fair (va b) (va n) (some (p.0)) (some (q.0)) (sum-of G fair _ (p.0) (x.0) (x.1)) (sum-of G fair _ (q.0) (y.0) (y.1)) (t.0) (t.1.0) in
+        z.0 ∙ sym (exp_of-is G fair (t.0) (z.1)) ∙ ap va (lifter.Places.some-is _ e (t.1.1))
+
+  copy_reply-right : Right_acts 62 copy_reply
+  copy_reply-right (ea ∷ eb ∷ en ∷ []) s c K kn k = go s.last refl
+    where
+      go : (l : Option ℕ) → s.last ≡ l → Follows G (elim l [ none ↦ lost | some i ↦ with_option (sum_of s.facts eb en) λ e. fork s.facts (two s.facts 17 e (lifter.Walk.known s.facts (long i)))
+          (λ f. leaving (learnt s f) (copied (Source.answered i) ea eb en s.mem) (filled s.facts (Source.answered i) (from_reply i) ea eb en s.mem) c) (λ f. undone lifter.Terms.empty) ])
+          (cond (leb (va eb + va en) (size_of_last G s.last)) (K (record (world G s) { memory = copy (va en) (memory G s.mem) (va ea) (bytes_of_last G s.last) (va eb) })) broken)
+      go none q = tt
+      go (some i) q = by_option G (sum_of s.facts eb en) _ _ λ x hx.
+        let y : ℕ = size_of_last G (some i) in
+        let test : Exp = two s.facts 17 x (lifter.Walk.known s.facts (long i)) in
+        let e : va test ≡ binary 17 (va x) y =
+          two-is G fair s.facts kn 17 x (lifter.Walk.known s.facts (long i)) ∙ ap (binary 17 (va x)) (known_to s kn (long i)) in
+        let same_sum : leb (va eb + va en) (size_of_last G s.last) ≡ leb (va x) y = λ i. leb (sum_of-is s.facts kn eb en x hx i) (size_of_last G (q i)) in
+        fork-is G fair s.facts kn test _ _ _
+          (λ f kf z.
+            same_run _ (sym (ap (λ t. cond t (K (record (world G s) { memory = copy (va en) (memory G s.mem) (va ea) (bytes_of_last G s.last) (va eb) })) broken)
+                (same_sum ∙ (too-much (va x) y).0 (sym e ∙ z))))
+              (same_run _ (λ j. K (record (world G s) { memory = copy (va en) (memory G s.mem) (va ea) (bytes_of_last G (sym q j)) (va eb) }))
+                (by_leaving G (learnt s f) (copied (Source.answered i) ea eb en s.mem) _
+                  (filled-is G fair s.facts kn (Source.answered i) (from_reply i) (λ top _. source-reply G fair i top) ea eb en s.mem) c K kf k)))
+          (λ f kf z. comes G (ap (λ t. cond t (K (record (world G s) { memory = copy (va en) (memory G s.mem) (va ea) (bytes_of_last G s.last) (va eb) })) broken)
+            (same_sum ∙ (too-much (va x) y).1 (λ t. z (e ∙ t)))))
+  copy_reply-right [] s c K kn k = tt
+  copy_reply-right (a' ∷ []) s c K kn k = tt
+  copy_reply-right (a' ∷ b' ∷ []) s c K kn k = tt
+  copy_reply-right (a' ∷ b' ∷ c' ∷ d' ∷ xs) s c K kn k = tt
+
+  gives-right : Right_ends 243 (finishes (λ d s. gives d s.chain))
+  gives-right (e ∷ f ∷ []) s kn = by_bytes s kn e f (λ t d. gives d t.chain) _ λ j d hd hw. writes (gives d s.chain) true _ (comes G λ i. halted (gives_back (sym hw i) (sym hd i) (chain_of G s.chain)))
+  gives-right [] s kn = tt
+  gives-right (a' ∷ []) s kn = tt
+  gives-right (a' ∷ b' ∷ c' ∷ xs) s kn = tt
+
+  undone-right : Right_ends 253 (finishes (λ d s. undone d))
+  undone-right (e ∷ f ∷ []) s kn = by_bytes s kn e f (λ t d. undone d) _ λ j d hd hw. writes (undone d) true _ (comes G λ i. halted (reverts (sym hw i) (sym hd i)))
+  undone-right [] s kn = tt
+  undone-right (a' ∷ []) s kn = tt
+  undone-right (a' ∷ b' ∷ c' ∷ xs) s kn = tt
+
+  breaks-right : Right_ends 254 breaks
+  breaks-right xs s kn = writes (undone lifter.Terms.empty) true _ (comes G refl)
+
+  destroys-right : Right_ends 255 destroys
+  destroys-right (a ∷ []) s kn = λ ha. writes (gives lifter.Terms.empty (blank_chain (suc s.count))) false _ (comes G (ap (λ t. halted (gives_back 0 0 t.chain)) (sym ha)))
+  destroys-right [] s kn = tt
+  destroys-right (a' ∷ b' ∷ xs) s kn = tt
+
+  stops-right : Right_ends 0 stops
+  stops-right xs s kn = writes (gives lifter.Terms.empty s.chain) true _ (comes G refl)
+
+  abbrev All : {H : Type 0} → (ℕ → H → Type 0) → List (ℕ × H) → Type 0
+  All R [] = Unit
+  All R (p ∷ ps) = R p.0 p.1 × All R ps
+
+  pick-right : {H : Type 0} → (R : ℕ → H → Type 0) → (h : H) → ((o : ℕ) → R o h) → (ps : List (ℕ × H)) → All R ps → (o : ℕ) → R o (pick h o ps)
+  pick-right R h any [] all o = any o
+  pick-right R h any (p ∷ ps) all o = go (pick-right R h any ps (all.1) o)
+    where
+      go : R o (pick h o ps) → R o (cond (eqb o p.0) p.1 (pick h o ps))
+      go rest = by_case _ (eqb o p.0)
+        (λ q. subst (λ t. R o (cond t p.1 (pick h o ps))) (sym q) (subst (λ t. R t p.1) (sym ((eqb-eq-true_iff o p.0).0 q)) (all.0)))
+        (λ q. subst (λ t. R o (cond t p.1 (pick h o ps))) (sym q) rest)
+
+  pairs-right : All Right_gives (each on_two pairs (each ask views []))
+  pairs-right = (on_two-right 1 (λ _ _ _. refl) (λ _ _ _. refl) (λ _ _ _. refl),
+    (on_two-right 3 (λ _ _ _. refl) (λ _ _ _. refl) (λ _ _ _. refl),
+    (on_two-right 4 (λ _ _ _. refl) (λ _ _ _. refl) (λ _ _ _. refl),
+    (on_two-right 5 (λ _ _ _. refl) (λ _ _ _. refl) (λ _ _ _. refl),
+    (on_two-right 6 (λ _ _ _. refl) (λ _ _ _. refl) (λ _ _ _. refl),
+    (on_two-right 7 (λ _ _ _. refl) (λ _ _ _. refl) (λ _ _ _. refl),
+    (on_two-right 10 (λ _ _ _. refl) (λ _ _ _. refl) (λ _ _ _. refl),
+    (on_two-right 11 (λ _ _ _. refl) (λ _ _ _. refl) (λ _ _ _. refl),
+    (on_two-right 16 (λ _ _ _. refl) (λ _ _ _. refl) (λ _ _ _. refl),
+    (on_two-right 17 (λ _ _ _. refl) (λ _ _ _. refl) (λ _ _ _. refl),
+    (on_two-right 18 (λ _ _ _. refl) (λ _ _ _. refl) (λ _ _ _. refl),
+    (on_two-right 19 (λ _ _ _. refl) (λ _ _ _. refl) (λ _ _ _. refl),
+    (on_two-right 20 (λ _ _ _. refl) (λ _ _ _. refl) (λ _ _ _. refl),
+    (on_two-right 22 (λ _ _ _. refl) (λ _ _ _. refl) (λ _ _ _. refl),
+    (on_two-right 23 (λ _ _ _. refl) (λ _ _ _. refl) (λ _ _ _. refl),
+    (on_two-right 24 (λ _ _ _. refl) (λ _ _ _. refl) (λ _ _ _. refl),
+    (on_two-right 26 (λ _ _ _. refl) (λ _ _ _. refl) (λ _ _ _. refl),
+    (on_two-right 27 (λ _ _ _. refl) (λ _ _ _. refl) (λ _ _ _. refl),
+    (on_two-right 28 (λ _ _ _. refl) (λ _ _ _. refl) (λ _ _ _. refl),
+    (on_two-right 29 (λ _ _ _. refl) (λ _ _ _. refl) (λ _ _ _. refl),
+    (ask-right 49 (λ _ _. refl) (λ _ _. refl) (λ _ _. refl),
+    (ask-right 50 (λ _ _. refl) (λ _ _. refl) (λ _ _. refl),
+    (ask-right 58 (λ _ _. refl) (λ _ _. refl) (λ _ _. refl),
+    (ask-right 59 (λ _ _. refl) (λ _ _. refl) (λ _ _. refl),
+    (ask-right 63 (λ _ _. refl) (λ _ _. refl) (λ _ _. refl),
+    (ask-right 64 (λ _ _. refl) (λ _ _. refl) (λ _ _. refl),
+    (ask-right 65 (λ _ _. refl) (λ _ _. refl) (λ _ _. refl),
+    (ask-right 66 (λ _ _. refl) (λ _ _. refl) (λ _ _. refl),
+    (ask-right 67 (λ _ _. refl) (λ _ _. refl) (λ _ _. refl),
+    (ask-right 68 (λ _ _. refl) (λ _ _. refl) (λ _ _. refl),
+    (ask-right 69 (λ _ _. refl) (λ _ _. refl) (λ _ _. refl),
+    (ask-right 70 (λ _ _. refl) (λ _ _. refl) (λ _ _. refl),
+    (ask-right 71 (λ _ _. refl) (λ _ _. refl) (λ _ _. refl),
+    (ask-right 72 (λ _ _. refl) (λ _ _. refl) (λ _ _. refl),
+    (ask-right 73 (λ _ _. refl) (λ _ _. refl) (λ _ _. refl),
+    (ask-right 74 (λ _ _. refl) (λ _ _. refl) (λ _ _. refl),
+    tt))))))))))))))))))))))))))))))))))))
+
+  pub giving-right : (o : ℕ) → Right_gives o (pick (λ _ _ _. lost) o giving)
+  giving-right = pick-right Right_gives (λ _ _ _. lost) (λ o xs s c K kn k. tt) giving
+    (load-right,
+    (hash-right,
+    (load_stored-right,
+    (load_passing-right,
+    (load_input-right,
+    (atom-right51,
+    (atom-right52,
+    (atom-right48,
+    (atom-right54,
+    (atom-right56,
+    (on_one-right 21 (λ _ _. refl) (λ _ _. refl) (λ _ _. refl),
+    (on_one-right 25 (λ _ _. refl) (λ _ _. refl) (λ _ _. refl),
+    (on_one-right 30 (λ _ _. refl) (λ _ _. refl) (λ _ _. refl),
+    (multiply-right,
+    (on_three-right8,
+    (on_three-right9,
+    (reply_size-right,
+    (unsure-right90,
+    (unsure-right89,
+    (calls-right241,
+    (calls-right242,
+    (makes-right,
+    (makes_salted-right,
+    (looks-right244,
+    (looks-right250,
+    pairs-right)))))))))))))))))))))))))
+
+  pub acting-right : (o : ℕ) → Right_acts o (pick (λ _ _ _. lost) o acting)
+  acting-right = pick-right Right_acts (λ _ _ _. lost) (λ o xs s c K kn k. tt) acting
+    (save-right,
+    (save_stored-right,
+    (save_passing-right,
+    (move-right,
+    (copy_reply-right,
+    (copy_input-right,
+    (save_byte-right,
+    (logging-right0,
+    (logging-right1,
+    (logging-right2,
+    (logging-right3,
+    (logging-right4,
+    (copy_code-right,
+    (copy_theirs-right,
+    tt))))))))))))))
+
+  pub ending-right : (o : ℕ) → Right_ends o (pick (λ _ _. lost) o ending)
+  ending-right = pick-right Right_ends (λ _ _. lost) (λ o xs s kn. tt) ending (gives-right, (undone-right, (stops-right, (breaks-right, (destroys-right, tt)))))
+
+  -- The words of the run are those of the terms.
+  abbrev Agree : Env → Values → Type 0
+  Agree e v = (i : ℕ) → v i ≡ va (e i)
+
+  term-is : (e : Env) → (v : Values) → Agree e v → (x : Operand) → (y : Exp) → term e x ≡ some y → value v x ≡ va y
+  term-is e v a (var i) y h = a i ∙ ap va (from-some (e i) y h)
+  term-is e v a (lit n) y h = by_case _ (ltb n W)
+    (λ q. sym (mod-eq_of_lt ((ltb-eq-true_iff n W).0 q)) ∙ ap va (from-some (num n) y (subst (λ t. cond t (some (num n)) none ≡ some y) q h)))
+    (λ q. absurd (none-some y (subst (λ t. cond t (some (num n)) none ≡ some y) q h)))
+    where
+      none-some : (y : Exp) → none ≡ some y → ⊥
+      none-some y h = grind_qf h
+
+  terms-are : (e : Env) → (v : Values) → Agree e v → (xs : List Operand) → (ys : List Exp) → terms e xs ≡ some ys → values v xs ≡ evals G ys
+  terms-are e v a [] ys h = ap (evals G) (from-list [] ys h)
+    where
+      from-list : (a b : List Exp) → some a ≡ some b → a ≡ b
+      from-list a b h = grind_qf h
+  terms-are e v a (x ∷ xs) ys h = go (term e x) (terms e xs) (term-is e v a x) (terms-are e v a xs) h
+    where
+      go : (o : Option Exp) → (q : Option (List Exp)) → ((y : Exp) → o ≡ some y → value v x ≡ va y) → ((ys : List Exp) → q ≡ some ys → values v xs ≡ evals G ys) →
+        on_terms o q ≡ some ys → value v x ∷ values v xs ≡ evals G ys
+      go none none f g h = absurd (grind_qf h)
+      go none (some zs) f g h = absurd (grind_qf h)
+      go (some y) none f g h = absurd (grind_qf h)
+      go (some y) (some zs) f g h = (λ i. f y refl i ∷ g zs refl i) ∙ ap (evals G) (from-list (y ∷ zs) ys h)
+        where
+          from-list : (a b : List Exp) → some a ≡ some b → a ≡ b
+          from-list a b h = grind_qf h
+
+  vain-on : (f : Fate → Fate) → f nothing ≡ nothing → ((n b : ℕ) → f (halted (reverts n b)) ≡ halted (reverts n b)) → {r : Fate} →
+    (r ≡ nothing) ⊎ ((n : ℕ) × ((b : ℕ) × (r ≡ halted (reverts n b)))) → (f r ≡ nothing) ⊎ ((n : ℕ) × ((b : ℕ) × (f r ≡ halted (reverts n b))))
+  vain-on f p q (inl h) = inl (ap f h ∙ p)
+  vain-on f p q (inr h) = inr (h.0, (h.1.0, ap f (h.1.1) ∙ q _ _))
+
+  then_on-is : (t : Tree) → (r : Fate) → Follows G t r → (k : List Exp → Sym → Tree) → (f : List ℕ → World Rest → Fate) →
+    ((xs : List Exp) → (s : Sym) → Known G s.facts → Follows G (k xs s) (f (evals G xs) (world G s))) → Follows G (then_on t k) (after r f)
+  then_on-is lost r h k f g = tt
+  then_on-is fails r h k f g = ap (λ t. after t f) h
+  then_on-is (back xs s) r (inl h) k f g = same_run (k xs s) (sym (ap (λ t. after t f) (h.1))) (idle G (h.0) (k xs s))
+  then_on-is (back xs s) r (inr h) k f g = same_run (k xs s) (sym (ap (λ t. after t f) (h.0))) (g xs s (h.1))
+  then_on-is (split e a b) r h k f g = ((λ z. then_on-is a r (h.0 z) k f g), (λ z. then_on-is b r (h.1 z) k f g))
+  then_on-is (asking i q c t) r h k f g = λ e. then_on-is t r (h e) k f g
+  then_on-is (noting i m S a n t) r h k f g = λ e. then_on-is t r (h e) k f g
+  then_on-is (working i n xs t) r h k f g = λ e. then_on-is t r (h e) k f g
+  then_on-is (clouding i d t) r h k f g = λ e. then_on-is t r (h e) k f g
+  then_on-is (gives d c) r h k f g = comes-on G (λ t. after t f) refl h
+  then_on-is (undone d) r h k f g = comes-on G (λ t. after t f) refl h
+  then_on-is (staging i n xs s l m zs t) r (inl h) k f g = inl (h.0, vain-on (λ t. after t f) refl (λ _ _. refl) (h.1))
+  then_on-is (staging i n xs s l m zs t) r (inr h) k f g = inr (h.0, λ e. then_on-is t r (h.1 e) k f g)
+
+  only-is : (t : Tree) → (r : Fate) → Follows G t r → Follows G (then_on t (λ _ _. lost)) (only r)
+  only-is lost r h = tt
+  only-is fails r h = ap only h
+  only-is (back xs s) r h = tt
+  only-is (split e a b) r h = ((λ z. only-is a r (h.0 z)), (λ z. only-is b r (h.1 z)))
+  only-is (asking i q c t) r h = λ e. only-is t r (h e)
+  only-is (noting i m S a n t) r h = λ e. only-is t r (h e)
+  only-is (working i k xs t) r h = λ e. only-is t r (h e)
+  only-is (clouding i d t) r h = λ e. only-is t r (h e)
+  only-is (gives d c) r h = comes-on G only refl h
+  only-is (undone d) r h = comes-on G only refl h
+  only-is (staging i n xs s l m zs t) r (inl h) = inl (h.0, vain-on only refl (λ _ _. refl) (h.1))
+  only-is (staging i n xs s l m zs t) r (inr h) = inr (h.0, λ e. only-is t r (h.1 e))
+
+  evals-append : (xs ys : List Exp) → evals G (xs ++ ys) ≡ evals G xs ++ evals G ys
+  evals-append [] ys = refl
+  evals-append (x ∷ xs) ys = ap (λ l. va x ∷ l) (evals-append xs ys)
+
+  abbrev Good : (ℕ → List Exp → Sym → Tree) → (ℕ → List ℕ → World Rest → Fate) → Type 0
+  Good E F = (l : ℕ) → (xs : List Exp) → (s : Sym) → Known G s.facts → Follows G (E l xs s) (F l (evals G xs) (world G s))
+
+  newly-agree : (e : Env) → (v : Values) → Agree e v → (n : ℕ) → (x : Exp) → Agree (newly e n x) (with_new v n (va x))
+  newly-agree e v a n x i = go (eqb i n)
+    where
+      go : (t : Bool) → cond t (va x) (v i) ≡ va (cond t x (e i))
+      go true = refl
+      go false = a i
+
+  words-agree : (xs : List Exp) → Agree (word_of xs) (word (evals G xs))
+  words-agree [] i = refl
+  words-agree (x ∷ xs) zero = refl
+  words-agree (x ∷ xs) (suc i) = words-agree xs i
+
+  abbrev E' : Instructions (World Rest) (Ending Rest)
+  E' = evm G.outside G.call
+
+  follow-is : (E : ℕ → List Exp → Sym → Tree) → (F : ℕ → List ℕ → World Rest → Fate) → Good E F → (b : Body) → (e : Env) → (v : Values) → Agree e v → (n : ℕ) → (s : Sym) → Known G s.facts →
+    Follows G (follow E b e n s) (play E' F b v n (world G s))
+  follow-is E F ok (given o xs b) e v a n s kn = by_option G (terms e xs) _ _ λ ys hy.
+    (subst (λ l. Follows G (pick (λ _ _ _. lost) o giving ys s (λ t x. follow E b (newly e n x) (suc n) t))
+        (cond (allows_of G.outside G.call o l (world G s)) (play E' F b (with_new v n (gives_of G.outside G.call o l (world G s))) (suc n) (leaves_of G.outside G.call o l (world G s))) broken))
+      (sym (terms-are e v a xs ys hy))
+      (giving-right o ys s _ (λ x w. play E' F b (with_new v n x) (suc n) w) kn (λ t x kt. follow-is E F ok b (newly e n x) (with_new v n (va x)) (newly-agree e v a n x) (suc n) t kt)))
+  follow-is E F ok (done o xs b) e v a n s kn = by_option G (terms e xs) _ _ λ ys hy.
+    subst (λ l. Follows G (pick (λ _ _ _. lost) o acting ys s (λ t. follow E b e n t))
+        (cond (allows_of G.outside G.call o l (world G s)) (play E' F b v n (leaves_of G.outside G.call o l (world G s))) broken))
+      (sym (terms-are e v a xs ys hy))
+      (acting-right o ys s _ (λ w. play E' F b v n w) kn (λ t kt. follow-is E F ok b e v a n t kt))
+  follow-is E F ok (Body.final o xs) e v a n s kn = by_option G (terms e xs) _ _ λ ys hy.
+    subst (λ l. Follows G (pick (λ _ _. lost) o ending ys s) (cond (allows_of G.outside G.call o l (world G s)) (halted (ends_of G.outside G.call o l (world G s))) broken))
+      (sym (terms-are e v a xs ys hy)) (ending-right o ys s kn)
+  follow-is E F ok (goto l xs) e v a n s kn = by_option G (terms e xs) _ _ λ ys hy.
+    same_run (E l ys s) (ap (λ t. F l t (world G s)) (sym (terms-are e v a xs ys hy))) (ok l ys s kn)
+  follow-is E F ok (branch x l xs b) e v a n s kn = by_option G (term e x) _ _ λ y hx. by_option G (terms e xs) _ _ λ ys hy.
+    let ex : value v x ≡ va y = term-is e v a x y hx in
+    fork-is G fair s.facts kn y _ _ _
+      (λ f kf z. same_run _ (sym (ap (λ t. cond t (play E' F b v n (world G s)) (F l (values v xs) (world G s))) ((eqb-eq-true_iff _ _).1 (ex ∙ z))))
+        (follow-is E F ok b e v a n (learnt s f) kf))
+      (λ f kf z. same_run _ (sym (ap (λ t. cond t (play E' F b v n (world G s)) (F l (values v xs) (world G s))) ((eqb-eq-false_iff _ _).1 (λ t. z (sym ex ∙ t)))))
+        (same_run _ (ap (λ t. F l t (world G s)) (sym (terms-are e v a xs ys hy))) (ok l ys (learnt s f) kf)))
+  follow-is E F ok (call f xs k ys) e v a n s kn = by_option G (terms e xs) _ _ λ us hu. by_option G (terms e ys) _ _ λ vs hv.
+    same_run _ (sym (λ i. after (F f (terms-are e v a xs us hu i) (world G s)) (λ r w. F k (r ++ terms-are e v a ys vs hv i) w)))
+      (then_on-is (E f us s) _ (ok f us s kn) _ (λ r w. F k (r ++ evals G vs) w)
+        (λ rs t kt. same_run (E k (rs ++ vs) t) (ap (λ l. F k l (world G t)) (evals-append rs vs)) (ok k (rs ++ vs) t kt)))
+  follow-is E F ok (return xs) e v a n s kn = by_option G (terms e xs) _ _ λ ys hy. inr (ap (λ t. returned t (world G s)) (terms-are e v a xs ys hy), kn)
+  follow-is E F ok (leave l xs) e v a n s kn = by_option G (terms e xs) _ _ λ ys hy.
+    only-is (E l ys s) _ (same_run _ (ap (λ t. F l t (world G s)) (sym (terms-are e v a xs ys hy))) (ok l ys s kn))
+  follow-is E F ok (guard x l xs b) e v a n s kn = by_option G (term e x) _ _ λ y hx. by_option G (terms e xs) _ _ λ ys hy.
+    let ex : value v x ≡ va y = term-is e v a x y hx in
+    fork-is G fair s.facts kn y _ _ _
+      (λ f kf z. same_run _ (sym (ap (λ t. cond t (play E' F b v n (world G s)) (only (F l (values v xs) (world G s)))) ((eqb-eq-true_iff _ _).1 (ex ∙ z))))
+        (follow-is E F ok b e v a n (learnt s f) kf))
+      (λ f kf z. same_run _ (sym (ap (λ t. cond t (play E' F b v n (world G s)) (only (F l (values v xs) (world G s)))) ((eqb-eq-false_iff _ _).1 (λ t. z (sym ex ∙ t)))))
+        (only-is (E l ys (learnt s f)) _ (same_run _ (ap (λ t. F l t (world G s)) (sym (terms-are e v a xs ys hy))) (ok l ys (learnt s f) kf))))
+  follow-is E F ok stuck e v a n s kn = tt
+
+  mod _ (cuts : Cuts) (T : Table) (extra : ℕ) where
+    -- What has to be proved of each function that has a name, if it has at least `extra` steps.
+    abbrev pub Named : Cuts → Type 0
+    Named [] = Unit
+    Named (p ∷ ps) = ((more x : ℕ) → (w : World Rest) → x < W → execute E' T (extra + more) p.0 (x ∷ []) w ≡ returned (G.names p.1 x ∷ []) w) × Named ps
+
+    named-is : (ps : Cuts) → Named ps → (l k : ℕ) → cut_at ps l ≡ some k → (more x : ℕ) → (w : World Rest) → x < W → execute E' T (extra + more) l (x ∷ []) w ≡ returned (G.names k x ∷ []) w
+    named-is [] h l k q more x w s = absurd (grind_qf q)
+    named-is (p ∷ ps) h l k q more x w s = by_case _ (eqb l p.0)
+      (λ t. (λ i. execute E' T (extra + more) ((eqb-eq-true_iff l p.0).0 t i) (x ∷ []) w) ∙ (h.0) more x w s ∙ ap (λ j. returned (G.names j x ∷ []) w) (same_name (subst (λ u. cond u (some p.1) (cut_at ps l) ≡ some k) t q)))
+      (λ t. named-is ps (h.1) l k (subst (λ u. cond u (some p.1) (cut_at ps l) ≡ some k) t q) more x w s)
+      where
+        same_name : {a b : ℕ} → some a ≡ some b → a ≡ b
+        same_name h = grind_qf h
+
+    -- However long it runs, it does what the tree says.
+    pub explore-is : Named cuts → (fuel more : ℕ) → Good (explore cuts T fuel) (execute E' T (fuel + (extra + more)))
+    explore-is ok zero more l xs s kn = tt
+    explore-is ok (suc fuel) more l xs s kn =
+      same_run _ (λ i. execute E' T (one_more i) l (evals G xs) (world G s)) (first (explore-is ok fuel more) (cut_at cuts l) (named-is cuts ok l))
+      where
+        one_more : suc (fuel + (extra + more)) ≡ suc fuel + (extra + more)
+        one_more = omega
+        go : Good (explore cuts T fuel) (execute E' T (fuel + (extra + more))) → (o : Option Block) → Follows G (enter cuts T l o (explore cuts T fuel) xs s) (begin E' T l o (execute E' T (fuel + (extra + more))) (evals G xs) (world G s))
+        go ok none = tt
+        go ok (some b) = by_bool G (eqb (len xs) b.words) _ _ _
+          (λ q. same_run _ (sym (ap (λ t. cond t (play E' (execute E' T (fuel + (extra + more))) (body_of E' T l b) (word (evals G xs)) b.words (world G s)) nothing) (ap (λ t. eqb t b.words) (len-evals xs) ∙ q)))
+            (follow-is (explore cuts T fuel) (execute E' T (fuel + (extra + more))) ok (body_of E' T l b) (word_of xs) (word (evals G xs)) (words-agree xs) b.words s kn))
+          (λ _. tt)
+        given_name : (k : ℕ) → ((more x : ℕ) → (w : World Rest) → x < W → execute E' T (extra + more) l (x ∷ []) w ≡ returned (G.names k x ∷ []) w) → (ys : List Exp) → Follows G (give_name k ys s) (execute E' T (suc (fuel + (extra + more))) l (evals G ys) (world G s))
+        given_name k h [] = tt
+        given_name k h (x ∷ []) =
+          inr ((λ i. execute E' T (turn i) l (va x ∷ []) (world G s)) ∙ h (suc fuel + more) (va x) (world G s) (lifter.Terms.eval-small G fair x) ∙ ap (λ t. returned (t ∷ []) (world G s)) (sym (known_to s kn (named k x))), kn)
+          where
+            turn : suc (fuel + (extra + more)) ≡ extra + (suc fuel + more)
+            turn = omega
+        given_name k h (x ∷ y ∷ ys) = tt
+        first : Good (explore cuts T fuel) (execute E' T (fuel + (extra + more))) → (o : Option ℕ) → ((k : ℕ) → o ≡ some k → (more x : ℕ) → (w : World Rest) → x < W → execute E' T (extra + more) l (x ∷ []) w ≡ returned (G.names k x ∷ []) w) →
+          Follows G (elim o [ some k ↦ give_name k xs s | none ↦ enter cuts T l (T l) (explore cuts T fuel) xs s ]) (execute E' T (suc (fuel + (extra + more))) l (evals G xs) (world G s))
+        first ok none h = go ok (T l)
+        first ok (some k) h = given_name k (h k refl) xs

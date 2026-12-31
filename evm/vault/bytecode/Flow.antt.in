@@ -1,0 +1,65 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- The checked MIR of one source function. Registers below `refs` are references
+-- to storage slots. Encoding a flow must give back the exported record.
+pub data Flow : Type 0 where
+  accept : Flow
+  fetch : ℕ → ℕ → Flow → Flow
+  move : ℕ → Arg → Flow → Flow
+  calc : ℕ → ℕ → Arg → Arg → Flow → Flow
+  deny : ℕ → Flow → Flow
+  write : ℕ → Arg → Flow → Flow
+
+abbrev flowCount : Flow → ℕ
+flowCount accept = 2
+flowCount (fetch d s t) = suc (flowCount t)
+flowCount (move d a t) = suc (flowCount t)
+flowCount (calc op d a b t) = suc (flowCount t)
+flowCount (deny r t) = suc (flowCount t)
+flowCount (write s a t) = suc (flowCount t)
+
+abbrev flowSize : Flow → ℕ
+flowSize accept = 16
+flowSize (fetch d s t) = 8 + flowSize t
+flowSize (move d a t) = 3 + argSize a + flowSize t
+flowSize (calc op d a b t) = 6 + modeSize op + argSize a + argSize b + flowSize t
+flowSize (deny r t) = 20 + flowSize t
+flowSize (write s a t) = 6 + argSize a + flowSize t
+
+abbrev flowWire : ℕ → Flow → ℕ
+flowWire k accept = cat 1 0 (cat 1 k (cat 1 0 (cat 10 65793 (cat 2 13 (cat 1 k 1)))))
+flowWire k (fetch d s t) = cat 1 0 (cat 1 d (cat 2 13 (cat 1 s (cat 3 1030 (flowWire k t)))))
+flowWire k (move d a t) = cat 1 0 (cat 1 d (cat 1 0 (argWire a (flowWire k t))))
+flowWire k (calc op d a b t) =
+  cat 1 0 (cat 1 d (cat 1 2 (cat 1 op (cat (modeSize op) 0 (cat 2 1030 (argWire a (argWire b (flowWire k t))))))))
+flowWire k (deny r t) = cat 2 8 (cat 1 r (cat 5 2818 (cat 12 65805 (flowWire k t))))
+flowWire k (write s a t) = cat 2 1 (cat 1 s (cat 3 1030 (argWire a (flowWire k t))))
+
+-- Local types, 1 for bool and 6 for u128.
+abbrev count : Stack → ℕ
+count nil = 0
+count (push x t) = suc (count t)
+abbrev typesSize : Stack → ℕ
+typesSize nil = 0
+typesSize (push x t) = isEq (compare x 1) 1 2 + typesSize t
+abbrev typesWire : Stack → ℕ → ℕ
+typesWire nil t = t
+typesWire (push x r) t = isEq (compare x 1) (cat 1 1 (typesWire r t)) (cat 2 1030 (typesWire r t))
+
+-- Three references and one u128 in, a bool out.
+abbrev record3 : Stack → Flow → ℕ
+record3 types f =
+  cat 2 0 (cat 1 5 (cat 4 5 (cat 3 328965 (cat 2 1030 (cat 1 1
+    (cat 1 (count types + 9) (cat 4 (typesSize types + 9) (typesWire types
+      (cat 9 92595134247334970629 (cat 1 0 (cat 1 (suc (flowCount f)) (cat 4 (flowSize f) (flowWire 4 f)))))))))))))
+
+abbrev pub eval : Store → Flow → Store → Store → Outcome
+eval orig accept db regs = delivered db 1
+eval orig (fetch d s t) db regs = eval orig t db (set regs d (db s))
+eval orig (move d a t) db regs = eval orig t db (set regs d (argOf regs a))
+eval orig (calc op d a b t) db regs =
+  strict invalid op (argOf regs a) (argOf regs b) (λ v. eval orig t db (set regs d v))
+eval orig (deny r t) db regs = isEq (compare (regs r) 0) (eval orig t db regs) (undone db)
+eval orig (write s a t) db regs = eval orig t (set db s (argOf regs a)) regs
+
+abbrev pub source : Flow → Store → ℕ → Outcome
+source f db n = eval db f db (set (λ k. 0) 3 n)

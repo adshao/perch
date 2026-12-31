@@ -1,0 +1,6 @@
+name = "safe"
+interface = "interface/ISafe.sol"
+contract = "ISafe"
+
+[reasons]
+not_paid = "the payment failed"

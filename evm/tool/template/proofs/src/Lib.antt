@@ -1,0 +1,3 @@
+-- SPDX-License-Identifier: UNLICENSED
+-- What is proved of the counter's bytecode.
+pub mod Rules

@@ -1,0 +1,121 @@
+// SPDX-License-Identifier: Apache-2.0
+//! Strings of bytes, such as what a call takes and returns. On the EVM, each is
+//! an address in memory that has the length and then the bytes.
+
+use crate::hash::keccak;
+use crate::word::U256;
+
+#[derive(Drop)]
+pub struct Bytes {
+    bytes: Vec<u8>,
+}
+
+fn byte_of(x: U256, i: u32) -> u8 {
+    (x.right(8 * (31 - i)).low() & 255) as u8
+}
+
+impl Bytes {
+    /// EVM: takes memory that nothing has used, which is zero
+    pub fn new(len: u32) -> Bytes {
+        let mut bytes = Vec::new();
+        let mut i = 0;
+        while i < len {
+            bytes.push(0);
+            i += 1;
+        }
+        Bytes { bytes }
+    }
+
+    /// EVM: MLOAD
+    pub fn len(&self) -> u32 {
+        self.bytes.len() as u32
+    }
+
+    /// EVM: MLOAD. The 32 bytes from here on, which have to be inside.
+    pub fn word(&self, at: u32) -> U256 {
+        let mut word = U256::ZERO;
+        let mut i = 0;
+        while i < 32 {
+            let byte = self.bytes[at as usize + i];
+            word = word.left(8).or(U256::from(byte as u128));
+            i += 1;
+        }
+        word
+    }
+
+    /// EVM: MSTORE. The 32 bytes from here on have to be inside.
+    pub fn set_word(&mut self, at: u32, word: U256) {
+        let mut i = 0;
+        while i < 32 {
+            self.bytes[at as usize + i] = byte_of(word, i as u32);
+            i += 1;
+        }
+    }
+
+    /// EVM: MSTORE. The first four bytes, before anything after them is written: it becomes zero.
+    pub fn set_start(&mut self, selector: u32) {
+        let mut i = 0;
+        while i < self.bytes.len() {
+            self.bytes[i] = if i < 4 { ((selector >> (24 - 8 * i as u32)) & 255) as u8 } else { 0 };
+            i += 1;
+        }
+    }
+
+    /// EVM: MCOPY. All of the other string, which has to fit here.
+    pub fn put(&mut self, at: u32, other: &Bytes) {
+        let mut i = 0;
+        while i < other.bytes.len() {
+            self.bytes[at as usize + i] = other.bytes[i];
+            i += 1;
+        }
+    }
+
+    /// EVM: MCOPY into a new string. A part of this one, which has to be inside.
+    pub fn slice(&self, at: u32, len: u32) -> Bytes {
+        let mut bytes = Vec::new();
+        let mut i = 0;
+        while i < len {
+            bytes.push(self.bytes[(at + i) as usize]);
+            i += 1;
+        }
+        Bytes { bytes }
+    }
+
+    /// EVM: MSTORE. The bytes of the word from here on, without those after the end, which have to be zero.
+    pub fn set_last(&mut self, at: u32, word: U256) {
+        let mut i = 0;
+        while i < 32 && at as usize + i < self.bytes.len() {
+            self.bytes[at as usize + i] = byte_of(word, i as u32);
+            i += 1;
+        }
+    }
+
+    /// EVM: KECCAK256
+    pub fn hash(&self) -> U256 {
+        keccak(&self.bytes)
+    }
+
+    /// The same bytes, for this library.
+    pub(crate) fn from(bytes: Vec<u8>) -> Bytes {
+        Bytes { bytes }
+    }
+
+    pub(crate) fn as_slice(&self) -> &[u8] {
+        &self.bytes
+    }
+
+    #[inline]
+    pub fn of(word: U256) -> Bytes {
+        let mut bytes = Bytes::new(32);
+        bytes.set_word(0, word);
+        bytes
+    }
+
+    #[inline]
+    pub fn of_two(first: U256, second: U256) -> Bytes {
+        let mut bytes = Bytes::new(64);
+        bytes.set_word(0, first);
+        bytes.set_word(32, second);
+        bytes
+    }
+}

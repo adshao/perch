@@ -1,0 +1,29 @@
+//! What the contract does. `abi.rt` calls these functions, and is made from the interface.
+
+use crate::abi::{errors, events};
+use evm::{Bytes, Env, Outcome, Slot, U256};
+
+/// What the contract keeps between calls, in Solidity's layout.
+pub struct State {
+    pub count: Slot,
+}
+
+/// The constructor.
+pub fn create(env: &mut Env, state: &mut State) -> Outcome<Bytes> {
+    Ok(Bytes::new(0))
+}
+
+pub fn count(env: &mut Env, state: &State) -> Outcome<U256> {
+    Ok(state.count.get())
+}
+
+pub fn add(env: &mut Env, state: &mut State, by: U256) -> Outcome<()> {
+    let count = state.count.get() + by;
+    if count > U256::from(1000) {
+        return Err(errors::too_far(count));
+    }
+    state.count.set(count);
+    let caller = env.caller();
+    events::counted(env, caller, count);
+    Ok(())
+}

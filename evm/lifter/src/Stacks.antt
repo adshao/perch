@@ -1,0 +1,58 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- What an instruction does to a stack of known items, it does to the words that they stand for,
+-- with anything beneath them.
+from Prim.Native.Nat use ℕ, suc, zero, ◌+◌
+from lifter.Machine use len, nth, put, take, taken
+from native.Nat use suc-add, zero-add
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+abbrev pub each : {A B : Type 0} → (A → B) → List A → List B
+each f [] = []
+each f (x ∷ xs) = f x ∷ each f xs
+
+abbrev pub joined : {A : Type 0} → (xs ys zs : List A) → (xs ++ ys) ++ zs ≡ xs ++ (ys ++ zs)
+joined [] ys zs = refl
+joined (x ∷ xs) ys zs = ap (λ t. x ∷ t) (joined xs ys zs)
+
+abbrev pub empty-end : {A : Type 0} → (xs : List A) → xs ++ [] ≡ xs
+empty-end [] = refl
+empty-end (x ∷ xs) = ap (λ t. x ∷ t) (empty-end xs)
+
+pub each-append : {A B : Type 0} → (f : A → B) → (xs ys : List A) → each f (xs ++ ys) ≡ each f xs ++ each f ys
+each-append f [] ys = refl
+each-append f (x ∷ xs) ys = ap (λ t. f x ∷ t) (each-append f xs ys)
+
+pub len-append : {A : Type 0} → (xs ys : List A) → len (xs ++ ys) ≡ len xs + len ys
+len-append [] ys = sym (zero-add (len ys))
+len-append (x ∷ xs) ys = ap suc (len-append xs ys) ∙ sym (suc-add (len xs) (len ys))
+
+pub len-each : {A B : Type 0} → (f : A → B) → (xs : List A) → len (each f xs) ≡ len xs
+len-each f [] = refl
+len-each f (x ∷ xs) = ap suc (len-each f xs)
+
+mod _ {A B : Type 0} (f : A → B) (rest : List B) where
+  pub nth_of : (i : ℕ) → (s : List A) → (x : A) → nth i s ≡ some x → nth i (each f s ++ rest) ≡ some (f x)
+  nth_of i [] x h = grind_qf
+  nth_of zero (y ∷ s) x h = grind_qf
+  nth_of (suc i) (y ∷ s) x h = nth_of i s x h
+
+  pub put_of : (i : ℕ) → (s : List A) → (x y : A) → nth i s ≡ some y → put i (f x) (each f s ++ rest) ≡ each f (put i x s) ++ rest
+  put_of i [] x y h = grind_qf
+  put_of zero (z ∷ s) x y h = refl
+  put_of (suc i) (z ∷ s) x y h = ap (λ t. f z ∷ t) (put_of i s x y h)
+
+  abbrev pub both : List A × List A → List B × List B
+  both p = (each f p.0, each f p.1 ++ rest)
+
+  taken_of : (x : A) → (o : Option (List A × List A)) → (o' : Option (List B × List B)) →
+    ((p : List A × List A) → o ≡ some p → o' ≡ some (both p)) →
+    (p : List A × List A) → taken x o ≡ some p → taken (f x) o' ≡ some (both p)
+  taken_of x none o' h p e = grind_qf
+  taken_of x (some q) o' h p e = rw (h q refl) (grind_qf e)
+
+  pub take_of : (n : ℕ) → (s : List A) → (p : List A × List A) → take n s ≡ some p → take n (each f s ++ rest) ≡ some (both p)
+  take_of zero s p h = grind_qf h
+  take_of (suc n) [] p h = grind_qf h
+  take_of (suc n) (x ∷ s) p h = taken_of x (take n s) (take n (each f s ++ rest)) (take_of n s) p h

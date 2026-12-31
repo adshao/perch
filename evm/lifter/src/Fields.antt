@@ -1,0 +1,601 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- Words that hold several numbers side by side: what is in bits k to k + n of a term, however a compiler put it there.
+-- One shifts and masks, another multiplies and divides, and both mean the same number.
+from Prim.Native.Nat use ℕ, bit_and, bit_or, suc, zero, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌%◌, ◌^◌, ◌<◌, ◌≤◌
+from lifter.Halves use fits, fits-is, or-parts, raised, raised-is
+from lifter.Places use Facts, Known, both_true, by_case, either_true, left, numbered
+from lifter.Terms use Data, Exp, Fair, Scene, asked, atom, code_at, recalled, duo, empty, eval, eval-small, fill, got, hashed, held, input, kept, long, named, num, or-small, part, reply, slice, total, trio, uno, width
+from lifter.Sums use is, is-is, or, or-is
+from lifter.World use W, below, binary
+from native.Bits use bit_and-div-two-pow, bit_and-mod-two-pow, bit_and-two-pow-sub-one, bit_and_comm, bit_or-div-two-pow, bit_or-mod-two-pow, bit_or-zero, bit_or_comm
+from native.Bool use eqb, eqb-eq-true_iff, leb, leb-eq-false_iff, leb-eq-true_iff, ltb, ltb-eq-true_iff
+from native.Nat use add-mul-div_left, add-mul-mod_self_left, div-add-mod, div-div-eq-div-mul, div-eq_of_lt, mod-add-div, mod-eq_of_lt, mod-lt, mod-mod, mul-div_left, one-le-pow, pow-add, pow-le-pow_right, pow-suc, zero-mod
+from std.Bool use Bool, cond, false, true, ◌&&◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+abbrev pub bits_of : ℕ → ℕ → ℕ → ℕ
+bits_of k n x = x / 2 ^ k % 2 ^ n
+
+pos : (k : ℕ) → 0 < 2 ^ k
+pos k = one-le-pow k 2 omega
+
+split-pow : (a b c : ℕ) → a ≡ b + c → 2 ^ a ≡ 2 ^ b * 2 ^ c
+split-pow a b c h = ap (λ t. 2 ^ t) h ∙ pow-add 2 b c
+
+-- What is above these bits doesn't change them.
+pub bits-more : (k n m a c : ℕ) → k + n ≤ m → bits_of k n (a + 2 ^ m * c) ≡ bits_of k n a
+bits-more k n m a c h = ap (λ t. bits_of k n (a + t)) shape ∙ ap (λ t. t % 2 ^ n) (add-mul-div_left a (2 ^ n * (2 ^ (m - k - n) * c)) (pos k)) ∙ add-mul-mod_self_left (a / 2 ^ k) (2 ^ n) (2 ^ (m - k - n) * c)
+  where
+    group : (p q r c : ℕ) → p * (q * r) * c ≡ p * (q * (r * c))
+    group p q r c = grind
+    shape : 2 ^ m * c ≡ 2 ^ k * (2 ^ n * (2 ^ (m - k - n) * c))
+    shape = ap (λ t. t * c) (split-pow m k (n + (m - k - n)) (omega h) ∙ ap (λ t. 2 ^ k * t) (pow-add 2 n (m - k - n))) ∙ group (2 ^ k) (2 ^ n) (2 ^ (m - k - n)) c
+
+pub bits-under : (k n j x : ℕ) → k + n ≤ j → bits_of k n (x % 2 ^ j) ≡ bits_of k n x
+bits-under k n j x h = sym (bits-more k n j (x % 2 ^ j) (x / 2 ^ j) h) ∙ ap (bits_of k n) (mod-add-div x (2 ^ j))
+
+pub bits-deep : (k n j x : ℕ) → bits_of k n (x / 2 ^ j) ≡ bits_of (j + k) n x
+bits-deep k n j x = ap (λ t. t % 2 ^ n) (div-div-eq-div-mul x (2 ^ j) (2 ^ k) ∙ ap (λ t. x / t) (sym (pow-add 2 j k)))
+
+pub bits-small : (k n x : ℕ) → x < 2 ^ k → bits_of k n x ≡ 0
+bits-small k n x h = ap (λ t. t % 2 ^ n) (div-eq_of_lt h) ∙ zero-mod (2 ^ n)
+
+bits-all : (n x : ℕ) → x < 2 ^ n → bits_of 0 n x ≡ x
+bits-all n x h = ap (λ t. t % 2 ^ n) (native.Nat.div-one x) ∙ mod-eq_of_lt h
+
+-- Only so many of them are left if a word ends before.
+bits-ending : (k n j x : ℕ) → k ≤ j → j ≤ k + n → bits_of k n (x % 2 ^ j) ≡ bits_of k (j - k) x
+bits-ending k n j x a b =
+  mod-eq_of_lt less ∙ sym (mod-eq_of_lt {n = x % 2 ^ j / 2 ^ k} {m = 2 ^ (j - k)} small) ∙ bits-under k (j - k) j x (omega a)
+  where
+    small : x % 2 ^ j / 2 ^ k < 2 ^ (j - k)
+    small = (native.Nat.div-lt_iff_lt-mul {k = 2 ^ k} {x = x % 2 ^ j} {y = 2 ^ (j - k)} (pos k)).1
+      (subst (λ t. x % 2 ^ j < t) (split-pow j (j - k) k (omega a)) (mod-lt x (pos j)))
+    less : x % 2 ^ j / 2 ^ k < 2 ^ n
+    less = omega (small, pow-le-pow_right {n = 2} omega {i = j - k} {j = n} (omega (a, b)))
+
+bits-up : (k n j x : ℕ) → j ≤ k → k + n ≤ 256 → bits_of k n (x * 2 ^ j % W) ≡ bits_of (k - j) n x
+bits-up k n j x a b = bits-under k n 256 (x * 2 ^ j) b ∙ ap (λ t. bits_of t n (x * 2 ^ j)) {x = k} {y = j + (k - j)} (omega a)
+  ∙ sym (bits-deep (k - j) n j (x * 2 ^ j)) ∙ ap (bits_of (k - j) n) (mul-div_left x (pos j))
+
+bits-below : (k n j x : ℕ) → k + n ≤ j → j ≤ 256 → bits_of k n (x * 2 ^ j % W) ≡ 0
+bits-below k n j x a b = bits-under k n 256 (x * 2 ^ j) (omega (a, b)) ∙ ap (bits_of k n) (turn x (2 ^ j)) ∙ bits-more k n j 0 x a ∙ bits-small k n 0 (pos k)
+  where
+    turn : (x p : ℕ) → x * p ≡ 0 + p * x
+    turn x p = grind
+
+bits-and : (k n a b : ℕ) → bits_of k n (bit_and a b) ≡ bit_and (bits_of k n a) (bits_of k n b)
+bits-and k n a b = ap (λ t. t % 2 ^ n) (bit_and-div-two-pow k a b) ∙ bit_and-mod-two-pow n (a / 2 ^ k) (b / 2 ^ k)
+bits-or : (k n a b : ℕ) → bits_of k n (bit_or a b) ≡ bit_or (bits_of k n a) (bits_of k n b)
+bits-or k n a b = ap (λ t. t % 2 ^ n) (bit_or-div-two-pow k a b) ∙ bit_or-mod-two-pow n (a / 2 ^ k) (b / 2 ^ k)
+
+-- How a term is made of another one: `true` stands for its first word and `false` for its second.
+pub data View : Type 0 where
+  masks raises drops keeps signs slides : ℕ → Bool → View
+  both other : View
+
+-- The j with 2^j = d, for whole bytes.
+abbrev log_from : ℕ → ℕ → ℕ → ℕ
+log_from zero j d = j
+log_from (suc i) j d = cond (eqb d (2 ^ j)) j (log_from i (8 + j) d)
+abbrev log : ℕ → ℕ
+log d = log_from 32 0 d
+
+-- Whether the first is shifted past all of the second, or is a number whose last bytes are 0 for so long.
+abbrev zeros_from : ℕ → ℕ → ℕ
+zeros_from zero m = 0
+zeros_from (suc i) m = cond (eqb (m % 2 ^ (8 * suc i)) 0) (8 * suc i) (zeros_from i m)
+abbrev past_it : Facts → Exp → Exp → Bool
+past_it f a b = elim (numbered (left a)) [ none ↦ false | some j ↦ raised j.0 a && fits f j.0 b ]
+abbrev before_it : Facts → Exp → Exp → Bool
+before_it f a b = elim (numbered a) [ none ↦ false | some m ↦ let j : ℕ = zeros_from 31 (m.0 % W) in eqb (m.0 % W % 2 ^ j) 0 && fits f j b ]
+abbrev beside : Facts → Exp → Exp → Bool
+beside f a b = or (past_it f a b) (before_it f a b)
+
+abbrev with_count : (ℕ → Bool → View) → Bool → Option ℕ → View
+with_count v s none = other
+with_count v s (some j) = cond (ltb j 256) (v j s) other
+
+abbrev number_in : Exp → Option ℕ
+number_in e = elim (numbered e) [ none ↦ none | some k ↦ some (k.0 % W) ]
+abbrev power_in : Exp → Option ℕ
+power_in e = elim (numbered e) [ none ↦ none | some k ↦ cond (eqb (k.0 % W) (2 ^ log (k.0 % W))) (some (log (k.0 % W))) none ]
+
+abbrev view : Facts → ℕ → Exp → Exp → View
+view f o a b =
+  cond (eqb o 22) (elim (number_in a) [ some m ↦ masks m false | none ↦ elim (number_in b) [ some m ↦ masks m true | none ↦ other ] ])
+  (cond (eqb o 23) both
+  (cond (eqb o 1) (cond (beside f a b) both (cond (beside f b a) both other))
+  (cond (eqb o 27) (with_count raises false (number_in a))
+  (cond (eqb o 28) (with_count drops false (number_in a))
+  (cond (eqb o 4) (with_count drops true (power_in b))
+  (cond (eqb o 6) (with_count keeps true (power_in b))
+  (cond (eqb o 29) (with_count slides false (number_in a))
+  (cond (eqb o 11) (elim (number_in a) [ none ↦ other | some s ↦ cond (ltb s 31) (signs (8 * s + 8) false) other ]) other))))))))
+
+-- These bits by a mask and a shift.
+abbrev cut_out : Exp → ℕ → ℕ → Exp
+cut_out e k n = let x : Exp = cond (eqb k 0) e (duo 28 (num k) e) in cond (leb 256 (k + n)) x (duo 22 (num (2 ^ n - 1)) x)
+
+abbrev nil : Exp → Bool
+nil e = elim (number_in e) [ none ↦ false | some m ↦ eqb m 0 ]
+abbrev join : Exp → Exp → Exp
+join x y = cond (nil x) y (cond (nil y) x (duo 23 x y))
+
+abbrev pub Part : Type 0
+Part = ℕ → ℕ → Exp
+
+abbrev from_view : View → Part → Part → ℕ → ℕ → Exp → Exp
+from_view (masks m s) a b k n e = cond (eqb (bits_of k n m) (2 ^ n - 1)) ((cond s a b) k n) (cond (eqb (bits_of k n m) 0) (num 0) e)
+from_view (raises j s) a b k n e = cond (leb j k) ((cond s a b) (k - j) n) (cond (leb (k + n) j) (num 0) e)
+from_view (drops j s) a b k n e = cond (leb (j + k + n) 256) ((cond s a b) (j + k) n) (cond (leb 256 (j + k)) (num 0) ((cond s a b) (j + k) (256 - (j + k))))
+from_view (keeps j s) a b k n e = cond (leb (k + n) j) ((cond s a b) k n) (cond (leb j k) (num 0) ((cond s a b) k (j - k)))
+from_view (signs m s) a b k n e = cond (leb (k + n) m) ((cond s a b) k n) e
+from_view (slides j s) a b k n e = cond (leb (j + k + n) 256) ((cond s a b) (j + k) n) e
+from_view both a b k n e = join (a k n) (b k n)
+from_view other a b k n e = e
+
+-- What isn't taken apart any more.
+abbrev rest : Facts → Exp → ℕ → ℕ → Exp
+rest f e k n = cond (eqb k 0 && fits f n e) e (cond (fits f k e) (num 0) (cut_out e k n))
+
+-- Bits k to k + n of a term.
+abbrev pub field : Facts → Exp → ℕ → ℕ → Exp
+field f (num m) k n = num (bits_of k n (m % W))
+field f (duo o a b) k n = from_view (view f o a b) (field f a) (field f b) k n (rest f (duo o a b) k n)
+field f e k n = rest f e k n
+
+-- Whether two terms are the same number, and two rows of bytes the same bytes, if a compiler may have cut them up in
+-- another way.
+abbrev whole_bytes : Facts → Data → Bool
+whole_bytes f empty = true
+whole_bytes f (part n a d) = (leb n 32 && cond (eqb n 32) true (or (fits f (8 * n) a) (is (field f a (8 * n) (256 - 8 * n)) (num 0)))) && whole_bytes f d
+whole_bytes f _ = false
+
+abbrev pub pair_of : (e : Exp) → Option ((o : ℕ) × ((a : Exp) × ((b : Exp) × (e ≡ duo o a b))))
+pair_of (duo o a b) = some (o, (a, (b, refl)))
+pair_of _ = none
+abbrev pub data_of : (e : Exp) → Option ((d : Data) × (e ≡ hashed d))
+data_of (hashed d) = some (d, refl)
+data_of _ = none
+
+abbrev mutual
+  pub alike : ℕ → Facts → Exp → Exp → Bool
+  alike zero f a b = false
+  alike (suc i) f a b = or (is a b) (cond (alike_pair i f (pair_of a) (pair_of b)) true (alike_hash i f (data_of a) (data_of b)))
+  alike_pair : ℕ → Facts → {a b : Exp} → Option ((o : ℕ) × ((x : Exp) × ((y : Exp) × (a ≡ duo o x y)))) → Option ((o : ℕ) × ((x : Exp) × ((y : Exp) × (b ≡ duo o x y)))) → Bool
+  alike_pair (suc i) f (some p) (some q) = eqb p.0 q.0 && (alike i f p.1.0 q.1.0 && alike i f p.1.1.0 q.1.1.0)
+  alike_pair _ f _ _ = false
+  alike_hash : ℕ → Facts → {a b : Exp} → Option ((d : Data) × (a ≡ hashed d)) → Option ((d : Data) × (b ≡ hashed d)) → Bool
+  alike_hash (suc i) f (some p) (some q) = (whole_bytes f p.0 && whole_bytes f q.0) && bytes_alike i f p.0 q.0
+  alike_hash _ f _ _ = false
+  bytes_alike : ℕ → Facts → Data → Data → Bool
+  bytes_alike zero f d e = false
+  bytes_alike (suc i) f empty empty = true
+  bytes_alike (suc i) f (part n a d) (part m b e) = (leb n 32 && leb m 32) && cond (eqb n m)
+    (or (is (field f a 0 (8 * n)) (field f b 0 (8 * n))) (alike i f a b) && bytes_alike i f d e)
+    (cond (ltb n m) (is (field f a 0 (8 * n)) (field f b (8 * (m - n)) (8 * n)) && bytes_alike i f d (part (m - n) b e))
+      (is (field f a (8 * (n - m)) (8 * m)) (field f b 0 (8 * m)) && bytes_alike i f (part (n - m) a d) e))
+  bytes_alike (suc i) f _ _ = false
+abbrev pub same_bytes : ℕ → Facts → Data → Data → Bool
+same_bytes i f d e = (whole_bytes f d && whole_bytes f e) && bytes_alike i f d e
+
+mod _ {Rest : Type 0} (G : Scene Rest) (fair : Fair G) (f : Facts) (kn : Known G f) where
+  abbrev va : Exp → ℕ
+  va = eval G
+
+  abbrev Means : View → ℕ → ℕ → ℕ → Type 0
+  Means (masks m s) v x y = v ≡ bit_and m (cond s x y)
+  Means (raises j s) v x y = (j < 256) × (v ≡ cond s x y * 2 ^ j % W)
+  Means (drops j s) v x y = v ≡ cond s x y / 2 ^ j
+  Means (keeps j s) v x y = v ≡ cond s x y % 2 ^ j
+  Means (signs m s) v x y = (c : ℕ) × (v ≡ cond s x y % 2 ^ m + 2 ^ m * c)
+  Means (slides j s) v x y = (j < 256) × ((c : ℕ) × (v ≡ cond s x y / 2 ^ j + 2 ^ (256 - j) * c))
+  Means both v x y = v ≡ bit_or x y
+  Means other v x y = Unit
+
+  number_in-is : (e : Exp) → (P : Option ℕ → Type 0) → P none → ((m : ℕ) → va e ≡ m → P (some m)) → P (number_in e)
+  number_in-is e P n s = go (numbered e)
+    where
+      go : (o : Option ((k : ℕ) × (e ≡ num k))) → P (elim o [ none ↦ none | some k ↦ some (k.0 % W) ])
+      go none = n
+      go (some k) = s (k.0 % W) (ap va (k.1))
+
+  power_in-is : (e : Exp) → (P : Option ℕ → Type 0) → P none → ((j : ℕ) → va e ≡ 2 ^ j → P (some j)) → P (power_in e)
+  power_in-is e P n s = go (numbered e)
+    where
+      go : (o : Option ((k : ℕ) × (e ≡ num k))) → P (elim o [ none ↦ none | some k ↦ cond (eqb (k.0 % W) (2 ^ log (k.0 % W))) (some (log (k.0 % W))) none ])
+      go none = n
+      go (some k) = by_case _ (eqb (k.0 % W) (2 ^ log (k.0 % W)))
+        (λ q. subst (λ t. P (cond t (some (log (k.0 % W))) none)) (sym q) (s (log (k.0 % W)) (ap va (k.1) ∙ (eqb-eq-true_iff _ _).0 q)))
+        (λ q. subst (λ t. P (cond t (some (log (k.0 % W))) none)) (sym q) n)
+
+  with_count-is : (v : ℕ → Bool → View) → (s : Bool) → (o : Option ℕ) → (P : View → Type 0) → P other → ((j : ℕ) → o ≡ some j → j < 256 → P (v j s)) → P (with_count v s o)
+  with_count-is v s none P n h = n
+  with_count-is v s (some j) P n h = by_case _ (ltb j 256)
+    (λ q. subst (λ t. P (cond t (v j s) other)) (sym q) (h j refl ((ltb-eq-true_iff j 256).0 q)))
+    (λ q. subst (λ t. P (cond t (v j s) other)) (sym q) n)
+
+  -- For a number at most 255 the shifts are what they should be.
+  shl-is : (j y : ℕ) → j < 256 → binary 27 j y ≡ y * 2 ^ j % W
+  unfolding binary
+  shl-is j y l = ap (λ t. cond t (y * 2 ^ j % W) 0) ((ltb-eq-true_iff j 256).1 l)
+  shr-is : (j y : ℕ) → j < 256 → binary 28 j y ≡ y / 2 ^ j
+  unfolding binary
+  shr-is j y l = ap (λ t. cond t (y / 2 ^ j) 0) ((ltb-eq-true_iff j 256).1 l)
+  mod-is : (j x : ℕ) → binary 6 x (2 ^ j) ≡ x % 2 ^ j
+  unfolding binary
+  mod-is j x = ap (λ t. cond t 0 (x % 2 ^ j)) ((native.Bool.eqb-eq-false_iff (2 ^ j) 0).1 (λ e. omega (e, pos j)))
+
+  sign-is : (s y : ℕ) → s < 31 → (c : ℕ) × (binary 11 s y ≡ y % 2 ^ (8 * s + 8) + 2 ^ (8 * s + 8) * c)
+  unfolding binary
+  sign-is s y l = (cond big (2 ^ (248 - 8 * s) - 1) 0,
+      ap (λ t. cond t y (cond (leb half low) (low + (W - 2 * half)) low)) ((leb-eq-false_iff 31 s).1 (omega l))
+        ∙ over big ∙ ap (λ t. y % t + t * cond big (2 ^ (248 - 8 * s) - 1) 0) twice)
+    where
+      half : ℕ
+      half = 2 ^ (8 * s + 7)
+      low : ℕ
+      low = y % (2 * half)
+      big : Bool
+      big = leb half low
+      twice : 2 * half ≡ 2 ^ (8 * s + 8)
+      twice = sym (split-pow (8 * s + 8) 1 (8 * s + 7) omega)
+      all : W ≡ 2 * half * 2 ^ (248 - 8 * s)
+      all = split-pow 256 (8 * s + 8) (248 - 8 * s) (omega l) ∙ ap (λ t. t * 2 ^ (248 - 8 * s)) (sym twice)
+      less : (p r w : ℕ) → w ≡ p * r → 0 < r → w - p ≡ p * (r - 1)
+      less p (suc r) w h l = here (spread p r) h ∙ ap (λ t. p * t) {x = r} {y = suc r - 1} omega
+        where
+          spread : (p r : ℕ) → p * suc r ≡ p + p * r
+          spread p r = grind
+          here : p * suc r ≡ p + p * r → w ≡ p * suc r → w - p ≡ p * r
+          here a b = omega (a, b)
+      less p zero w h l = absurd (omega l)
+      over : (t : Bool) → cond t (low + (W - 2 * half)) low ≡ low + 2 * half * cond t (2 ^ (248 - 8 * s) - 1) 0
+      over true = ap (λ t. low + t) (less (2 * half) (2 ^ (248 - 8 * s)) W all (pos (248 - 8 * s)))
+      over false = none_of low (2 * half)
+        where
+          none_of : (x p : ℕ) → x ≡ x + p * 0
+          none_of x p = grind
+
+  -- Shifting down a number below zero fills in ones from above.
+  slide-is : (j y : ℕ) → j < 256 → y < W → (c : ℕ) × (binary 29 j y ≡ y / 2 ^ j + 2 ^ (256 - j) * c)
+  unfolding binary
+  slide-is j y l h = (cond (below y) (2 ^ j - 1) 0, ap (λ t. cond t (cond (below y) (W - 1 - (W - 1 - y) / 2 ^ j) (y / 2 ^ j)) (cond (below y) (W - 1) 0)) ((ltb-eq-true_iff j 256).1 l) ∙ over (below y))
+    where
+      flipped : (p r w y : ℕ) → 0 < p → w ≡ p * r → y < w → w - 1 - (w - 1 - y) / p ≡ y / p + r * (p - 1)
+      flipped p r w y lp e h =
+        let q : ℕ = (w - 1 - y) / p in let m : ℕ = (w - 1 - y) % p in
+        let x : p * q + m ≡ w - 1 - y = div-add-mod (w - 1 - y) p in let u : m < p = mod-lt (w - 1 - y) lp in
+        let low : q < r = (native.Nat.div-lt_iff_lt-mul {k = p} {x = w - 1 - y} {y = r} lp).1 (subst (λ t. w - 1 - y < t) (e ∙ turned p r) (omega h)) in
+        let d : y / p ≡ r - 1 - q = native.Nat.div-eq_of_lt-le {k = r - 1 - q} p {m = y}
+             (omega (x, u, h, e, parts p r q low)) (omega (x, u, h, e, parts p r q low, turned p r)) in
+        omega (d, low, e, last p r lp)
+        where
+          turned : (p r : ℕ) → p * r ≡ r * p
+          turned p r = grind
+          parts : (p r q : ℕ) → q < r → p * r ≡ (r - 1 - q) * p + (p * q + p)
+          parts p r q h = ap (λ t. p * t) {x = r} {y = r - 1 - q + q + 1} (omega h) ∙ grind
+          last : (p r : ℕ) → 0 < p → p * r ≡ r * (p - 1) + r
+          last (suc p) r h = grind
+          last zero r h = absurd (omega h)
+      over : (t : Bool) → cond t (W - 1 - (W - 1 - y) / 2 ^ j) (y / 2 ^ j) ≡ y / 2 ^ j + 2 ^ (256 - j) * cond t (2 ^ j - 1) 0
+      over true = flipped (2 ^ j) (2 ^ (256 - j)) W y (pos j) (split-pow 256 j (256 - j) (omega l)) h
+      over false = none_of (y / 2 ^ j) (2 ^ (256 - j))
+        where
+          none_of : (x p : ℕ) → x ≡ x + p * 0
+          none_of x p = grind
+
+  -- What the lowest bits of a word being zero means for a sum with a smaller number.
+  beside-is : (a b : Exp) → beside f a b ≡ true → binary 1 (va a) (va b) ≡ bit_or (va a) (va b)
+  unfolding binary
+  beside-is a b h = or-is (past_it f a b) (before_it f a b) (go (numbered (left a))) (first (numbered a)) h
+    where
+      joined : (j : ℕ) → va a % 2 ^ j ≡ 0 → va b < 2 ^ j → (va a + va b) % W ≡ bit_or (va a) (va b)
+      joined j low small = ap (λ t. t % W) (sym (or-parts G fair j (va a) (va b) low small)) ∙ mod-eq_of_lt (or-small (va a) (va b) (eval-small G fair a) (eval-small G fair b))
+      first : (o : Option ((m : ℕ) × (a ≡ num m))) → elim o [ none ↦ false | some m ↦ let j : ℕ = zeros_from 31 (m.0 % W) in eqb (m.0 % W % 2 ^ j) 0 && fits f j b ] ≡ true → (va a + va b) % W ≡ bit_or (va a) (va b)
+      first none h = absurd (grind_qf h)
+      first (some m) h = let j : ℕ = zeros_from 31 (m.0 % W) in let u : _ = both_true _ _ h in
+        joined j (ap (λ t. t % 2 ^ j) (ap va (m.1)) ∙ (eqb-eq-true_iff _ _).0 (u.0)) (fits-is G fair f kn j b (u.1))
+      go : (o : Option ((j : ℕ) × (left a ≡ num j))) → elim o [ none ↦ false | some j ↦ raised j.0 a && fits f j.0 b ] ≡ true → (va a + va b) % W ≡ bit_or (va a) (va b)
+      go none h = absurd (grind_qf h)
+      go (some j) h = let u : _ = both_true _ _ h in joined j.0 (raised-is G fair j.0 a (u.0)) (fits-is G fair f kn j.0 b (u.1))
+
+  view-is : (o : ℕ) → (a b : Exp) → Means (view f o a b) (binary o (va a) (va b)) (va a) (va b)
+  unfolding binary
+  view-is o a b =
+    at 22 _ _ masked_view (
+    at 23 _ _ refl_or (
+    at 1 _ _ sums (
+    at 27 _ _ (with_count-is raises false (number_in a) (λ v. Means v (binary 27 (va a) (va b)) (va a) (va b)) tt (λ j e l. counted 27 j e (λ x. (j < 256) × (binary 27 x (va b) ≡ va b * 2 ^ j % W)) (l, shl-is j (va b) l))) (
+    at 28 _ _ (with_count-is drops false (number_in a) (λ v. Means v (binary 28 (va a) (va b)) (va a) (va b)) tt (λ j e l. counted 28 j e (λ x. binary 28 x (va b) ≡ va b / 2 ^ j) (shr-is j (va b) l))) (
+    at 4 _ _ (with_count-is drops true (power_in b) (λ v. Means v (binary 4 (va a) (va b)) (va a) (va b)) tt (λ j e l. powered j e (λ x. binary 4 (va a) x ≡ va a / 2 ^ j) (quotient (va a) (2 ^ j)))) (
+    at 6 _ _ (with_count-is keeps true (power_in b) (λ v. Means v (binary 6 (va a) (va b)) (va a) (va b)) tt (λ j e l. powered j e (λ x. binary 6 (va a) x ≡ va a % 2 ^ j) (mod-is j (va a)))) (
+    at 29 _ _ (with_count-is slides false (number_in a) (λ v. Means v (binary 29 (va a) (va b)) (va a) (va b)) tt (λ j e l. counted 29 j e (λ x. (j < 256) × ((c : ℕ) × (binary 29 x (va b) ≡ va b / 2 ^ j + 2 ^ (256 - j) * c))) (l, slide-is j (va b) l (eval-small G fair b)))) (
+    at 11 _ _ signed_view tt))))))))
+    where
+      -- One operation after the other.
+      at : (k : ℕ) → (v w : View) → Means v (binary k (va a) (va b)) (va a) (va b) → Means w (binary o (va a) (va b)) (va a) (va b) →
+        Means (cond (eqb o k) v w) (binary o (va a) (va b)) (va a) (va b)
+      at k v w h r = by_case _ (eqb o k)
+        (λ q. subst (λ t. Means (cond t v w) (binary o (va a) (va b)) (va a) (va b)) (sym q) (subst (λ x. Means v (binary x (va a) (va b)) (va a) (va b)) (sym ((eqb-eq-true_iff o k).0 q)) h))
+        (λ q. subst (λ t. Means (cond t v w) (binary o (va a) (va b)) (va a) (va b)) (sym q) r)
+      quotient : (x y : ℕ) → binary 4 x y ≡ x / y
+      quotient x y = refl
+      and_of : (x y : ℕ) → binary 22 x y ≡ bit_and x y
+      and_of x y = refl
+      refl_or : binary 23 (va a) (va b) ≡ bit_or (va a) (va b)
+      refl_or = refl
+      counted : (k j : ℕ) → number_in a ≡ some j → (P : ℕ → Type 0) → P j → P (va a)
+      counted k j e P h = number_in-is a (λ o. o ≡ some j → P (va a)) (λ q. absurd (lifter.Places.none-not j q)) (λ m x q. subst P (sym (x ∙ lifter.Places.some-is m j q)) h) e
+      powered : (j : ℕ) → power_in b ≡ some j → (P : ℕ → Type 0) → P (2 ^ j) → P (va b)
+      powered j e P h = power_in-is b (λ o. o ≡ some j → P (va b)) (λ q. absurd (lifter.Places.none-not j q)) (λ m x q. subst P (sym (x ∙ ap (λ t. 2 ^ t) (lifter.Places.some-is m j q))) h) e
+      sums : Means (cond (beside f a b) both (cond (beside f b a) both other)) (binary 1 (va a) (va b)) (va a) (va b)
+      sums = by_case _ (beside f a b)
+        (λ q. subst (λ t. Means (cond t both (cond (beside f b a) both other)) (binary 1 (va a) (va b)) (va a) (va b)) (sym q) (beside-is a b q))
+        (λ q. subst (λ t. Means (cond t both (cond (beside f b a) both other)) (binary 1 (va a) (va b)) (va a) (va b)) (sym q) (by_case _ (beside f b a)
+          (λ r. subst (λ t. Means (cond t both other) (binary 1 (va a) (va b)) (va a) (va b)) (sym r) (swapped (va a) (va b) ∙ beside-is b a r ∙ bit_or_comm (va b) (va a)))
+          (λ r. subst (λ t. Means (cond t both other) (binary 1 (va a) (va b)) (va a) (va b)) (sym r) tt)))
+        where
+          swapped : (x y : ℕ) → binary 1 x y ≡ binary 1 y x
+          swapped x y = ap (λ t. t % W) {x = x + y} {y = y + x} omega
+      masked_view : Means (elim (number_in a) [ some m ↦ masks m false | none ↦ elim (number_in b) [ some m ↦ masks m true | none ↦ other ] ]) (binary 22 (va a) (va b)) (va a) (va b)
+      masked_view = number_in-is a (λ q. Means (elim q [ some m ↦ masks m false | none ↦ elim (number_in b) [ some m ↦ masks m true | none ↦ other ] ]) (binary 22 (va a) (va b)) (va a) (va b))
+        (number_in-is b (λ q. Means (elim q [ some m ↦ masks m true | none ↦ other ]) (binary 22 (va a) (va b)) (va a) (va b)) tt (λ m e. and_of (va a) (va b) ∙ bit_and_comm (va a) (va b) ∙ ap (λ t. bit_and t (va a)) e))
+        (λ m e. and_of (va a) (va b) ∙ ap (λ t. bit_and t (va b)) e)
+      signed_view : Means (elim (number_in a) [ none ↦ other | some s ↦ cond (ltb s 31) (signs (8 * s + 8) false) other ]) (binary 11 (va a) (va b)) (va a) (va b)
+      signed_view = number_in-is a (λ q. Means (elim q [ none ↦ other | some s ↦ cond (ltb s 31) (signs (8 * s + 8) false) other ]) (binary 11 (va a) (va b)) (va a) (va b)) tt
+        (λ s e. by_case _ (ltb s 31)
+          (λ q. subst (λ t. Means (cond t (signs (8 * s + 8) false) other) (binary 11 (va a) (va b)) (va a) (va b)) (sym q)
+            (subst (λ x. (c : ℕ) × (binary 11 x (va b) ≡ va b % 2 ^ (8 * s + 8) + 2 ^ (8 * s + 8) * c)) (sym e) (sign-is s (va b) ((ltb-eq-true_iff s 31).0 q))))
+          (λ q. subst (λ t. Means (cond t (signs (8 * s + 8) false) other) (binary 11 (va a) (va b)) (va a) (va b)) (sym q) tt))
+
+  nil-is : (e : Exp) → nil e ≡ true → va e ≡ 0
+  nil-is e = number_in-is e (λ o. elim o [ none ↦ false | some m ↦ eqb m 0 ] ≡ true → va e ≡ 0) (λ h. absurd (grind_qf h)) (λ m q h. q ∙ (eqb-eq-true_iff m 0).0 h)
+
+  join-is : (x y : Exp) → va (join x y) ≡ bit_or (va x) (va y)
+  unfolding binary
+  join-is x y = by_case _ (nil x)
+    (λ q. ap (λ t. va (cond t y (cond (nil y) x (duo 23 x y)))) q ∙ sym (ap (λ t. bit_or t (va y)) (nil-is x q) ∙ native.Bits.zero-bit_or (va y)))
+    (λ q. ap (λ t. va (cond t y (cond (nil y) x (duo 23 x y)))) q ∙ by_case _ (nil y)
+      (λ r. ap (λ t. va (cond t x (duo 23 x y))) r ∙ sym (ap (bit_or (va x)) (nil-is y r) ∙ bit_or-zero (va x)))
+      (λ r. ap (λ t. va (cond t x (duo 23 x y))) r))
+
+  abbrev pub Sound : Part → ℕ → Type 0
+  Sound A x = (k n : ℕ) → k + n ≤ 256 → va (A k n) ≡ bits_of k n x
+
+  cut_out-is : (e : Exp) → (k n : ℕ) → k + n ≤ 256 → va (cut_out e k n) ≡ bits_of k n (va e)
+  unfolding binary
+  cut_out-is e k n h = by_case _ (leb 256 (k + n))
+      (λ q. let z : 256 ≤ k + n = (leb-eq-true_iff _ _).0 q in
+        ap (λ t. va (cond t X (duo 22 (num (2 ^ n - 1)) X))) q ∙ inner ∙ sym (mod-eq_of_lt (top z)))
+      (λ q. ap (λ t. va (cond t X (duo 22 (num (2 ^ n - 1)) X))) q ∙ (λ i. bit_and (mask_small q i) (inner i)) ∙ bit_and_comm (2 ^ n - 1) (va e / 2 ^ k) ∙ bit_and-two-pow-sub-one n (va e / 2 ^ k))
+    where
+      X : Exp
+      X = cond (eqb k 0) e (duo 28 (num k) e)
+      inner : va X ≡ va e / 2 ^ k
+      inner = by_case _ (eqb k 0)
+        (λ q. ap (λ t. va (cond t e (duo 28 (num k) e))) q ∙ sym (native.Nat.div-one (va e)) ∙ ap (λ t. va e / 2 ^ t) (sym ((eqb-eq-true_iff k 0).0 q)))
+        (λ q. ap (λ t. va (cond t e (duo 28 (num k) e))) q ∙ shift)
+        where
+          shift : binary 28 (k % W) (va e) ≡ va e / 2 ^ k
+          shift = by_case _ (ltb k 256)
+            (λ q. ap (λ t. binary 28 t (va e)) (mod-eq_of_lt {n = k} {m = W} (omega h)) ∙ shr-is k (va e) ((ltb-eq-true_iff k 256).0 q))
+            (λ q. let e256 : k ≡ 256 = omega ((native.Bool.ltb-eq-false_iff k 256).0 q, h) in
+              ap (λ t. binary 28 (t % W) (va e)) e256 ∙ sym (div-eq_of_lt (eval-small G fair e)) ∙ ap (λ t. va e / 2 ^ t) (sym e256))
+      top : 256 ≤ k + n → va e / 2 ^ k < 2 ^ n
+      top z = (native.Nat.div-lt_iff_lt-mul {k = 2 ^ k} {x = va e} {y = 2 ^ n} (pos k)).1 (subst (λ t. va e < t) (split-pow 256 n k (omega (z, h))) (eval-small G fair e))
+      mask_small : leb 256 (k + n) ≡ false → (2 ^ n - 1) % W ≡ 2 ^ n - 1
+      mask_small q = mod-eq_of_lt {n = 2 ^ n - 1} {m = W} (omega (pow-le-pow_right {n = 2} omega {i = n} {j = 256} (omega h), pos n))
+
+  rest-is : (e : Exp) → Sound (rest f e) (va e)
+  rest-is e k n h = by_case _ (eqb k 0 && fits f n e)
+    (λ q. let u : _ = both_true _ _ q in ap (λ t. va (cond t e R)) q ∙ sym (ap (λ t. bits_of t n (va e)) ((eqb-eq-true_iff k 0).0 (u.0)) ∙ bits-all n (va e) (fits-is G fair f kn n e (u.1))))
+    (λ q. ap (λ t. va (cond t e R)) q ∙ by_case _ (fits f k e)
+      (λ r. ap (λ t. va (cond t (num 0) (cut_out e k n))) r ∙ sym (bits-small k n (va e) (fits-is G fair f kn k e r)))
+      (λ r. ap (λ t. va (cond t (num 0) (cut_out e k n))) r ∙ cut_out-is e k n h))
+    where
+      R : Exp
+      R = cond (fits f k e) (num 0) (cut_out e k n)
+
+  pick-is : (A B : Part) → (x y : ℕ) → Sound A x → Sound B y → (s : Bool) → Sound (cond s A B) (cond s x y)
+  pick-is A B x y ha hb true = ha
+  pick-is A B x y ha hb false = hb
+
+  from_view-is : (v : View) → (A B : Part) → (w x y : ℕ) → (e : Exp) → x < W → y < W → Means v w x y → Sound A x → Sound B y → (k n : ℕ) → k + n ≤ 256 →
+    va e ≡ bits_of k n w → va (from_view v A B k n e) ≡ bits_of k n w
+  from_view-is (masks m s) A B w x y e lx ly v ha hb k n h r =
+    let both_of : bits_of k n w ≡ bit_and (bits_of k n m) (bits_of k n (cond s x y)) = ap (bits_of k n) v ∙ bits-and k n m (cond s x y) in
+    by_case _ (eqb (bits_of k n m) (2 ^ n - 1))
+      (λ q. ap (λ t. va (cond t ((cond s A B) k n) (cond (eqb (bits_of k n m) 0) (num 0) e))) q ∙ pick-is A B x y ha hb s k n h
+        ∙ sym (both_of ∙ ap (λ t. bit_and t (bits_of k n (cond s x y))) ((eqb-eq-true_iff _ _).0 q) ∙ bit_and_comm (2 ^ n - 1) _ ∙ bit_and-two-pow-sub-one n _ ∙ mod-mod _ (2 ^ n)))
+      (λ q. ap (λ t. va (cond t ((cond s A B) k n) (cond (eqb (bits_of k n m) 0) (num 0) e))) q ∙ by_case _ (eqb (bits_of k n m) 0)
+        (λ z. ap (λ t. va (cond t (num 0) e)) z ∙ sym (both_of ∙ ap (λ t. bit_and t (bits_of k n (cond s x y))) ((eqb-eq-true_iff _ _).0 z) ∙ native.Bits.zero-bit_and _))
+        (λ z. ap (λ t. va (cond t (num 0) e)) z ∙ r))
+  from_view-is (raises j s) A B w x y e lx ly v ha hb k n h r = by_case _ (leb j k)
+    (λ q. ap (λ t. va (cond t ((cond s A B) (k - j) n) (cond (leb (k + n) j) (num 0) e))) q ∙ pick-is A B x y ha hb s (k - j) n (omega h)
+      ∙ sym (ap (bits_of k n) (v.1) ∙ bits-up k n j (cond s x y) ((leb-eq-true_iff j k).0 q) h))
+    (λ q. ap (λ t. va (cond t ((cond s A B) (k - j) n) (cond (leb (k + n) j) (num 0) e))) q ∙ by_case _ (leb (k + n) j)
+      (λ z. ap (λ t. va (cond t (num 0) e)) z ∙ sym (ap (bits_of k n) (v.1) ∙ bits-below k n j (cond s x y) ((leb-eq-true_iff _ _).0 z) (omega (v.0))))
+      (λ z. ap (λ t. va (cond t (num 0) e)) z ∙ r))
+  from_view-is (drops j s) A B w x y e lx ly v ha hb k n h r = by_case _ (leb (j + k + n) 256)
+    (λ q. ap (λ t. va (cond t ((cond s A B) (j + k) n) C)) q ∙ pick-is A B x y ha hb s (j + k) n ((leb-eq-true_iff _ _).0 q) ∙ sym (ap (bits_of k n) v ∙ bits-deep k n j (cond s x y)))
+    (λ q. ap (λ t. va (cond t ((cond s A B) (j + k) n) C)) q ∙ by_case _ (leb 256 (j + k))
+      (λ z. ap (λ t. va (cond t (num 0) ((cond s A B) (j + k) (256 - (j + k))))) z ∙ sym (ap (bits_of k n) v ∙ bits-deep k n j (cond s x y) ∙ gone ((leb-eq-true_iff _ _).0 z)))
+      (λ z. let l : j + k < 256 = (leb-eq-false_iff _ _).0 z in let o : 256 < j + k + n = (leb-eq-false_iff _ _).0 q in
+        ap (λ t. va (cond t (num 0) ((cond s A B) (j + k) (256 - (j + k))))) z ∙ pick-is A B x y ha hb s (j + k) (256 - (j + k)) (omega l)
+          ∙ sym (ap (bits_of k n) v ∙ bits-deep k n j (cond s x y) ∙ ap (bits_of (j + k) n) (sym (mod-eq_of_lt (picked s))) ∙ bits-ending (j + k) n 256 (cond s x y) (omega l) (omega o))))
+    where
+      C : Exp
+      C = cond (leb 256 (j + k)) (num 0) ((cond s A B) (j + k) (256 - (j + k)))
+      picked : (s : Bool) → cond s x y < W
+      picked true = lx
+      picked false = ly
+      gone : 256 ≤ j + k → bits_of (j + k) n (cond s x y) ≡ 0
+      gone z = bits-small (j + k) n (cond s x y) (omega (picked s, pow-le-pow_right {n = 2} omega {i = 256} {j = j + k} z))
+  from_view-is (keeps j s) A B w x y e lx ly v ha hb k n h r = by_case _ (leb (k + n) j)
+    (λ q. ap (λ t. va (cond t ((cond s A B) k n) (cond (leb j k) (num 0) ((cond s A B) k (j - k))))) q ∙ pick-is A B x y ha hb s k n h
+      ∙ sym (ap (bits_of k n) v ∙ bits-under k n j (cond s x y) ((leb-eq-true_iff _ _).0 q)))
+    (λ q. ap (λ t. va (cond t ((cond s A B) k n) (cond (leb j k) (num 0) ((cond s A B) k (j - k))))) q ∙ by_case _ (leb j k)
+      (λ z. ap (λ t. va (cond t (num 0) ((cond s A B) k (j - k)))) z ∙ sym (ap (bits_of k n) v ∙ bits-small k n (cond s x y % 2 ^ j)
+        (omega (mod-lt (cond s x y) (pos j), pow-le-pow_right {n = 2} omega {i = j} {j = k} ((leb-eq-true_iff _ _).0 z)))))
+      (λ z. let l : k < j = (leb-eq-false_iff _ _).0 z in let o : j < k + n = (leb-eq-false_iff _ _).0 q in
+        ap (λ t. va (cond t (num 0) ((cond s A B) k (j - k)))) z ∙ pick-is A B x y ha hb s k (j - k) (omega (h, l, o))
+          ∙ sym (ap (bits_of k n) v ∙ bits-ending k n j (cond s x y) (omega l) (omega o))))
+  from_view-is (signs m s) A B w x y e lx ly v ha hb k n h r = by_case _ (leb (k + n) m)
+    (λ q. let l : k + n ≤ m = (leb-eq-true_iff _ _).0 q in ap (λ t. va (cond t ((cond s A B) k n) e)) q ∙ pick-is A B x y ha hb s k n h
+      ∙ sym (ap (bits_of k n) (v.1) ∙ bits-more k n m (cond s x y % 2 ^ m) (v.0) l ∙ bits-under k n m (cond s x y) l))
+    (λ q. ap (λ t. va (cond t ((cond s A B) k n) e)) q ∙ r)
+  from_view-is (slides j s) A B w x y e lx ly v ha hb k n h r = by_case _ (leb (j + k + n) 256)
+    (λ q. let l : j + k + n ≤ 256 = (leb-eq-true_iff _ _).0 q in ap (λ t. va (cond t ((cond s A B) (j + k) n) e)) q ∙ pick-is A B x y ha hb s (j + k) n l
+      ∙ sym (ap (bits_of k n) (v.1.1) ∙ bits-more k n (256 - j) (cond s x y / 2 ^ j) (v.1.0) (omega l) ∙ bits-deep k n j (cond s x y)))
+    (λ q. ap (λ t. va (cond t ((cond s A B) (j + k) n) e)) q ∙ r)
+  from_view-is both A B w x y e lx ly v ha hb k n h r = join-is (A k n) (B k n) ∙ (λ i. bit_or (ha k n h i) (hb k n h i)) ∙ sym (ap (bits_of k n) v ∙ bits-or k n x y)
+  from_view-is other A B w x y e lx ly v ha hb k n h r = r
+
+  pub field-is : (e : Exp) → Sound (field f e) (va e)
+  field-is (num m) k n h = mod-eq_of_lt {n = bits_of k n (m % W)} {m = W} (omega (mod-lt (m % W / 2 ^ k) (pos n), pow-le-pow_right {n = 2} omega {i = n} {j = 256} (omega h)))
+  field-is (duo o a b) k n h = from_view-is (view f o a b) (field f a) (field f b) (binary o (va a) (va b)) (va a) (va b) (rest f (duo o a b) k n) (eval-small G fair a) (eval-small G fair b) (view-is o a b) (field-is a) (field-is b) k n h (rest-is (duo o a b) k n h)
+  field-is (atom a) k n h = rest-is (atom a) k n h
+  field-is (input a) k n h = rest-is (input a) k n h
+  field-is (code_at a) k n h = rest-is (code_at a) k n h
+  field-is (recalled a) k n h = rest-is (recalled a) k n h
+  field-is (held i a) k n h = rest-is (held i a) k n h
+  field-is (kept i a) k n h = rest-is (kept i a) k n h
+  field-is (got a) k n h = rest-is (got a) k n h
+  field-is (long a) k n h = rest-is (long a) k n h
+  field-is (reply i a) k n h = rest-is (reply i a) k n h
+  field-is (uno o a) k n h = rest-is (uno o a) k n h
+  field-is (trio o a b m) k n h = rest-is (trio o a b m) k n h
+  field-is (hashed d) k n h = rest-is (hashed d) k n h
+  field-is (asked o a i j) k n h = rest-is (asked o a i j) k n h
+  field-is (named i a) k n h = rest-is (named i a) k n h
+
+  byte-bits : (s : ℕ) → 256 ^ s ≡ 2 ^ (8 * s)
+  byte-bits zero = refl
+  byte-bits (suc s) = pow-suc 256 s ∙ ap (λ t. t * 256) (byte-bits s) ∙ sym (pow-add 2 (8 * s) 8) ∙ ap (λ t. 2 ^ t) {x = 8 * s + 8} {y = 8 * suc s} omega
+
+  -- The bytes as one number, where no part can be more than its bytes hold.
+  abbrev tidy : Data → ℕ → ℕ
+  tidy (part n a d) acc = tidy d (acc * 2 ^ (8 * n) + va a % 2 ^ (8 * n))
+  tidy _ acc = acc
+
+  tidy-is : (d : Data) → whole_bytes f d ≡ true → (acc : ℕ) → total G d acc ≡ tidy d acc
+  tidy-is empty h acc = refl
+  tidy-is (part n a d) h acc = let u : _ = both_true _ _ h in let v : _ = both_true _ _ (u.0) in
+    ap (λ t. total G d (acc * t + va a)) (byte-bits n) ∙ ap (λ t. total G d (acc * 2 ^ (8 * n) + t)) (sym (mod-eq_of_lt (small ((leb-eq-true_iff n 32).0 (v.0)) (v.1)))) ∙ tidy-is d (u.1) _
+    where
+      E : Bool
+      E = or (fits f (8 * n) a) (is (field f a (8 * n) (256 - 8 * n)) (num 0))
+      above : n ≤ 32 → is (field f a (8 * n) (256 - 8 * n)) (num 0) ≡ true → va a < 2 ^ (8 * n)
+      above l h = let z : va a / 2 ^ (8 * n) % 2 ^ (256 - 8 * n) ≡ 0 = sym (field-is a (8 * n) (256 - 8 * n) (omega l)) ∙ ap va (is-is (field f a (8 * n) (256 - 8 * n)) (num 0) h) in
+        let q : va a / 2 ^ (8 * n) < 2 ^ (256 - 8 * n) = (native.Nat.div-lt_iff_lt-mul {k = 2 ^ (8 * n)} {x = va a} {y = 2 ^ (256 - 8 * n)} (pos (8 * n))).1
+              (subst (λ t. va a < t) (split-pow 256 (256 - 8 * n) (8 * n) (omega l)) (eval-small G fair a)) in
+        let none : va a / 2 ^ (8 * n) ≡ 0 = sym (mod-eq_of_lt q) ∙ z in
+        subst (λ t. va a < t) (native.Nat.one-mul (2 ^ (8 * n))) ((native.Nat.div-lt_iff_lt-mul {k = 2 ^ (8 * n)} {x = va a} {y = 1} (pos (8 * n))).0 (omega none))
+      small : n ≤ 32 → cond (eqb n 32) true E ≡ true → va a < 2 ^ (8 * n)
+      small l h = by_case _ (eqb n 32)
+        (λ q. subst (λ t. va a < 2 ^ (8 * t)) (sym ((eqb-eq-true_iff n 32).0 q)) (eval-small G fair a))
+        (λ q. or-is (fits f (8 * n) a) _ (λ r. fits-is G fair f kn (8 * n) a r) (λ r. above l r) (subst (λ t. cond t true E ≡ true) q h))
+  tidy-is (slice o a n d) h acc = absurd (grind_qf h)
+  tidy-is (fill n d) h acc = absurd (grind_qf h)
+
+  abbrev Same_bytes : Data → Data → Type 0
+  Same_bytes d e = ((acc : ℕ) → tidy d acc ≡ tidy e acc) × (width G d ≡ width G e)
+
+  -- A longer part is a shorter one and what comes after it.
+  longer : (n m b acc : ℕ) → n < m → (acc * 2 ^ (8 * n) + bits_of (8 * (m - n)) (8 * n) b) * 2 ^ (8 * (m - n)) + b % 2 ^ (8 * (m - n)) ≡ acc * 2 ^ (8 * m) + b % 2 ^ (8 * m)
+  longer n m b acc l = pieces (2 ^ (8 * n)) (2 ^ (8 * (m - n))) (b / 2 ^ (8 * (m - n)) % 2 ^ (8 * n)) (b % 2 ^ (8 * (m - n))) acc
+      ∙ (λ i. acc * (p i) + q i)
+    where
+      e : 2 ^ (8 * m) ≡ 2 ^ (8 * (m - n)) * 2 ^ (8 * n)
+      e = split-pow (8 * m) (8 * (m - n)) (8 * n) (omega l)
+      pieces : (x y u v c : ℕ) → (c * x + u) * y + v ≡ c * (y * x) + (y * u + v)
+      pieces x y u v c = grind
+      p : 2 ^ (8 * (m - n)) * 2 ^ (8 * n) ≡ 2 ^ (8 * m)
+      p = sym e
+      halves : (b y x : ℕ) → 0 < y → 0 < x → y * (b / y % x) + b % y ≡ b % (y * x)
+      halves b y x ly lx = sym (mod-eq_of_lt (whole (b % y) (b / y % x) (mod-lt b ly) (mod-lt (b / y) lx))) ∙ ap (λ t. t % (y * x)) refl
+          ∙ sym (native.Nat.add-mul-mod_self_left (y * (b / y % x) + b % y) (y * x) (b / y / x)) ∙ ap (λ t. t % (y * x)) (again (mod-add-div b y) (mod-add-div (b / y) x))
+        where
+          whole : (r s : ℕ) → r < y → s < x → y * s + r < y * x
+          whole r s a c = let k : y * (s + 1) ≤ y * x = native.Nat.mul-le-mul (native.Nat.le_refl y) (omega c) in let g : y * (s + 1) ≡ y * s + y = grind in omega (k, g, a)
+          again : b % y + y * (b / y) ≡ b → b / y % x + x * (b / y / x) ≡ b / y → y * (b / y % x) + b % y + y * x * (b / y / x) ≡ b
+          again h k = gather y x (b / y % x) (b % y) (b / y / x) ∙ ap (λ t. b % y + y * t) k ∙ h
+            where
+              gather : (y x s r q : ℕ) → y * s + r + y * x * q ≡ r + y * (s + x * q)
+              gather y x s r q = grind
+      q : 2 ^ (8 * (m - n)) * (b / 2 ^ (8 * (m - n)) % 2 ^ (8 * n)) + b % 2 ^ (8 * (m - n)) ≡ b % 2 ^ (8 * m)
+      q = halves b (2 ^ (8 * (m - n))) (2 ^ (8 * n)) (pos _) (pos _) ∙ ap (λ t. b % t) p
+
+  mutual
+    pub alike-is : (i : ℕ) → (a b : Exp) → alike i f a b ≡ true → va a ≡ va b
+    alike-is zero a b h = absurd (grind_qf h)
+    alike-is (suc i) a b h = or-is (is a b) _ (λ q. ap va (is-is a b q))
+      (λ q. more_of (either_true (alike_pair i f (pair_of a) (pair_of b)) _ q) (λ r. alike_pair-is i a b (pair_of a) (pair_of b) r) (λ r. alike_hash-is i a b (data_of a) (data_of b) r)) h
+      where
+        more_of : {A B P : Type 0} → A ⊎ B → (A → P) → (B → P) → P
+        more_of (inl x) l r = l x
+        more_of (inr x) l r = r x
+
+    alike_pair-is : (i : ℕ) → (a b : Exp) → (s : Option ((o : ℕ) × ((x : Exp) × ((y : Exp) × (a ≡ duo o x y))))) → (t : Option ((o : ℕ) × ((x : Exp) × ((y : Exp) × (b ≡ duo o x y))))) →
+      alike_pair i f s t ≡ true → va a ≡ va b
+    alike_pair-is zero a b s t h = absurd (grind_qf h)
+    alike_pair-is (suc i) a b none t h = absurd (grind_qf h)
+    alike_pair-is (suc i) a b (some p) none h = absurd (grind_qf h)
+    alike_pair-is (suc i) a b (some p) (some q) h = let u : _ = both_true _ _ h in let v : _ = both_true _ _ (u.1) in
+      ap va (p.1.1.1) ∙ (λ j. binary ((eqb-eq-true_iff p.0 q.0).0 (u.0) j) (alike-is i p.1.0 q.1.0 (v.0) j) (alike-is i p.1.1.0 q.1.1.0 (v.1) j)) ∙ sym (ap va (q.1.1.1))
+
+    alike_hash-is : (i : ℕ) → (a b : Exp) → (s : Option ((d : Data) × (a ≡ hashed d))) → (t : Option ((d : Data) × (b ≡ hashed d))) → alike_hash i f s t ≡ true → va a ≡ va b
+    alike_hash-is zero a b s t h = absurd (grind_qf h)
+    alike_hash-is (suc i) a b none t h = absurd (grind_qf h)
+    alike_hash-is (suc i) a b (some p) none h = absurd (grind_qf h)
+    alike_hash-is (suc i) a b (some p) (some q) h = let u : _ = both_true _ _ h in let v : _ = both_true _ _ (u.0) in let w : _ = bytes_alike-is i p.0 q.0 (u.1) in
+      ap va (p.1) ∙ (λ j. G.outside.hash (w.1 j) ((tidy-is p.0 (v.0) 0 ∙ w.0 0 ∙ sym (tidy-is q.0 (v.1) 0)) j)) ∙ sym (ap va (q.1))
+
+    bytes_alike-is : (i : ℕ) → (d e : Data) → bytes_alike i f d e ≡ true → Same_bytes d e
+    bytes_alike-is zero d e h = absurd (grind_qf h)
+    bytes_alike-is (suc i) empty empty h = (λ acc. refl, refl)
+    bytes_alike-is (suc i) empty (part _ _ _) h = absurd (grind_qf h)
+    bytes_alike-is (suc i) empty (slice _ _ _ _) h = absurd (grind_qf h)
+    bytes_alike-is (suc i) empty (fill _ _) h = absurd (grind_qf h)
+    bytes_alike-is (suc i) (slice _ _ _ _) e h = absurd (grind_qf h)
+    bytes_alike-is (suc i) (fill _ _) e h = absurd (grind_qf h)
+    bytes_alike-is (suc i) (part _ _ _) empty h = absurd (grind_qf h)
+    bytes_alike-is (suc i) (part _ _ _) (slice _ _ _ _) h = absurd (grind_qf h)
+    bytes_alike-is (suc i) (part _ _ _) (fill _ _) h = absurd (grind_qf h)
+    bytes_alike-is (suc i) (part n a d) (part m b e) h =
+      let u : _ = both_true _ _ h in let l : _ = both_true _ _ (u.0) in
+      let ln : n ≤ 32 = (leb-eq-true_iff n 32).0 (l.0) in let lm : m ≤ 32 = (leb-eq-true_iff m 32).0 (l.1) in
+      by_case _ (eqb n m) (λ q. equal (λ r. bytes_alike-is i d e r) (λ r. alike-is i a b r) ((eqb-eq-true_iff n m).0 q) ln (subst (λ t. cond t E (cond (ltb n m) L R) ≡ true) q (u.1)))
+        (λ q. let r : cond (ltb n m) L R ≡ true = subst (λ t. cond t E (cond (ltb n m) L R) ≡ true) q (u.1) in
+          by_case _ (ltb n m) (λ z. less (λ r. bytes_alike-is i d (part (m - n) b e) r) ((ltb-eq-true_iff n m).0 z) lm (subst (λ t. cond t L R ≡ true) z r))
+            (λ z. more (λ r. bytes_alike-is i (part (n - m) a d) e r) (omega ((native.Bool.ltb-eq-false_iff n m).0 z, (native.Bool.eqb-eq-false_iff n m).0 q)) ln (subst (λ t. cond t L R ≡ true) z r)))
+      where
+        E : Bool
+        E = or (is (field f a 0 (8 * n)) (field f b 0 (8 * n))) (alike i f a b) && bytes_alike i f d e
+        L : Bool
+        L = is (field f a 0 (8 * n)) (field f b (8 * (m - n)) (8 * n)) && bytes_alike i f d (part (m - n) b e)
+        R : Bool
+        R = is (field f a (8 * (n - m)) (8 * m)) (field f b 0 (8 * m)) && bytes_alike i f (part (n - m) a d) e
+        lowest : (k : ℕ) → (x : Exp) → k ≤ 32 → va (field f x 0 (8 * k)) ≡ va x % 2 ^ (8 * k)
+        lowest k x l = field-is x 0 (8 * k) (omega l) ∙ ap (λ t. t % 2 ^ (8 * k)) (native.Nat.div-one (va x))
+        equal : (bytes_alike i f d e ≡ true → Same_bytes d e) → (alike i f a b ≡ true → va a ≡ va b) → n ≡ m → n ≤ 32 → E ≡ true → Same_bytes (part n a d) (part m b e)
+        equal rec alk q ln h = let u : _ = both_true _ _ h in let w : _ = rec (u.1) in
+          let v : va a % 2 ^ (8 * n) ≡ va b % 2 ^ (8 * n) = or-is (is (field f a 0 (8 * n)) (field f b 0 (8 * n))) (alike i f a b)
+              (λ r. sym (lowest n a ln) ∙ ap va (is-is (field f a 0 (8 * n)) (field f b 0 (8 * n)) r) ∙ lowest n b ln) (λ r. ap (λ t. t % 2 ^ (8 * n)) (alk r)) (u.0) in
+          subst (λ m. Same_bytes (part n a d) (part m b e)) q (λ acc. ap (λ t. tidy d (acc * 2 ^ (8 * n) + t)) {x = va a % 2 ^ (8 * n)} {y = va b % 2 ^ (8 * n)} v ∙ w.0 _, ap (λ t. n + t) {x = width G d} {y = width G e} (w.1))
+        less : (bytes_alike i f d (part (m - n) b e) ≡ true → Same_bytes d (part (m - n) b e)) → n < m → m ≤ 32 → L ≡ true → Same_bytes (part n a d) (part m b e)
+        less rec l lm h = let u : _ = both_true _ _ h in let w : _ = rec (u.1) in
+          let v : va a % 2 ^ (8 * n) ≡ bits_of (8 * (m - n)) (8 * n) (va b) = sym (lowest n a (omega (l, lm))) ∙ ap va (is-is (field f a 0 (8 * n)) (field f b (8 * (m - n)) (8 * n)) (u.0)) ∙ field-is b (8 * (m - n)) (8 * n) (omega (l, lm)) in
+          (λ acc. ap (λ t. tidy d (acc * 2 ^ (8 * n) + t)) v ∙ w.0 _ ∙ ap (tidy e) (longer n m (va b) acc l), omega (w.1, l))
+        more : (bytes_alike i f (part (n - m) a d) e ≡ true → Same_bytes (part (n - m) a d) e) → m < n → n ≤ 32 → R ≡ true → Same_bytes (part n a d) (part m b e)
+        more rec l ln h = let u : _ = both_true _ _ h in let w : _ = rec (u.1) in
+          let v : bits_of (8 * (n - m)) (8 * m) (va a) ≡ va b % 2 ^ (8 * m) = sym (field-is a (8 * (n - m)) (8 * m) (omega (l, ln))) ∙ ap va (is-is (field f a (8 * (n - m)) (8 * m)) (field f b 0 (8 * m)) (u.0)) ∙ lowest m b (omega (l, ln)) in
+          (λ acc. sym (ap (tidy d) (longer m n (va a) acc l)) ∙ w.0 _ ∙ ap (λ t. tidy e (acc * 2 ^ (8 * m) + t)) v, omega (w.1, l))
+
+  pub same_bytes-is : (i : ℕ) → (d e : Data) → same_bytes i f d e ≡ true → ((acc : ℕ) → total G d acc ≡ total G e acc) × (width G d ≡ width G e)
+  same_bytes-is i d e h = let u : _ = both_true _ _ h in let v : _ = both_true _ _ (u.0) in let w : _ = bytes_alike-is i d e (u.1) in
+    (λ acc. tidy-is d (v.0) acc ∙ w.0 acc ∙ sym (tidy-is e (v.1) acc), w.1)

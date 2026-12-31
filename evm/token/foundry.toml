@@ -1,0 +1,7 @@
+[profile.default]
+src = "interface"
+test = "test"
+out = "out/forge"
+cache_path = "out/cache"
+evm_version = "cancun"
+fs_permissions = [{ access = "read", path = "./out" }]

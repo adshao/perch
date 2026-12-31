@@ -1,0 +1,37 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- Trusted statement of the vault. It mentions no bytecode and no source program.
+-- Slots 0, 1 and 2 hold total assets, total shares and the holder's shares.
+abbrev pub cap : ℕ
+cap = 18446744073709551615
+abbrev pub quote : ℕ → ℕ → ℕ → ℕ
+quote n top bottom = n * (top + 1) / (bottom + 1)
+
+abbrev pub depositOK : Store → ℕ → Type 0
+depositOK db n = let m = quote n (db 1) (db 0) in
+  (db 0 ≤ cap) × (db 1 ≤ cap) × (db 2 ≤ db 1) × (db 0 + n ≤ cap) × (0 < m) × (db 1 + m ≤ cap)
+abbrev pub depositTo : Store → ℕ → Store
+depositTo db n = let m = quote n (db 1) (db 0) in
+  set (set (set db 0 (db 0 + n)) 1 (db 1 + m)) 2 (db 2 + m)
+
+abbrev pub redeemOK : Store → ℕ → Type 0
+redeemOK db n =
+  (db 0 ≤ cap) × (db 1 ≤ cap) × (db 2 ≤ db 1) × (n ≤ db 2) × (0 < quote n (db 0) (db 1))
+abbrev pub redeemTo : Store → ℕ → Store
+redeemTo db n = let p = quote n (db 0) (db 1) in
+  set (set (set db 0 (db 0 - p)) 1 (db 1 - n)) 2 (db 2 - n)
+
+-- A well-formed call pays nothing and carries one argument.
+abbrev pub Asks : Call → ℕ → Type 0
+Asks c sig = (c.payment ≡ 0) × (36 ≤ c.size) × (c.sig ≡ sig)
+abbrev pub deposits : Call → Store → Type 0
+deposits c db = Asks c 3065339685 × depositOK db c.arg
+abbrev pub redeems : Call → Store → Type 0
+redeems c db = Asks c 3674237557 × redeemOK db c.arg
+
+-- The whole contract. Every call that is not accepted leaves the state alone,
+-- including unknown selectors, short calldata and calls with value.
+abbrev pub Vault : Call → Store → Outcome → Type 0
+Vault c db o =
+  (deposits c db → o ≡ delivered (depositTo db c.arg) 1)
+  × (redeems c db → o ≡ delivered (redeemTo db c.arg) 1)
+  × ((deposits c db → ⊥) → (redeems c db → ⊥) → o ≡ undone db)

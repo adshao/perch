@@ -1,0 +1,11 @@
+-- SPDX-License-Identifier: Apache-2.0
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+from Rattle.multivault.crate.given use held-given
+from Rattle.multivault.specs use scan
+from RattleGenerated.Prelude use ◌≡◌
+
+abbrev pub held {𝓁} : held-given {𝓁, _}
+held = record {
+  loop-r = λ now. scan now.r-iterator now.who now.found ≡ scan now.v.now.rows now.who 0;
+}

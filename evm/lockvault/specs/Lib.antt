@@ -1,0 +1,68 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- The economic rules are those of the vault with one holder.
+from native.Nat use div-mul-le_self, mul-le-mul_right
+from std.Path use ap, refl, transport
+from RattleGenerated.Prelude use
+    [], cond, eqb, inl, inr, Bool, List, ℕ, ◌&&◌, ◌*◌, ◌+◌, ◌++◌, ◌-◌, ◌/◌, ◌∷◌, ◌≡◌, ◌≤◌, ◌⊎◌
+
+abbrev pub Address : Type 0
+Address = ℕ × ℕ
+abbrev pub Row : Type 0
+Row = (ℕ × ℕ) × ℕ
+
+abbrev pub same : Address → Address → Bool
+same x y = eqb x.0 y.0 && eqb x.1 y.1
+
+-- What the vault asks of others: 0 to pay out, 1 to collect, and 2 to tell a
+-- borrower of a loan and its fee. The last number is 0 in the first two.
+abbrev pub Ask : Type 0
+Ask = ℕ × ((ℕ × ℕ) × (ℕ × ℕ))
+
+-- The price of a loan.
+abbrev pub fee : ℕ → ℕ
+fee n = n / 1000 + 1
+
+-- The latest entry of a holder counts.
+abbrev pub scan : List Row → Address → ℕ → ℕ
+scan [] who seed = seed
+scan (r ∷ rest) who seed = scan rest who (cond (same r.0 who) r.1 seed)
+abbrev pub at : List Row → Address → ℕ
+at rows who = scan rows who 0
+
+abbrev pub put : (Address → ℕ) → Address → ℕ → Address → ℕ
+put f k x who = cond (same k who) x (f who)
+
+pub scan-push : (rows : List Row) → (k : Address) → (x : ℕ) → (who : Address) → (seed : ℕ) →
+  scan (rows ++ (k, x) ∷ []) who seed ≡ cond (same k who) x (scan rows who seed)
+scan-push [] k x who seed = refl
+scan-push (r ∷ rest) k x who seed = scan-push rest k x who (cond (same r.0 who) r.1 seed)
+
+abbrev pub quote : ℕ → ℕ → ℕ → ℕ
+quote n top bottom = n * (top + 1) / (bottom + 1)
+
+-- Rule 1. Assets per share after a call are at least those before it.
+abbrev pub Fair : ℕ → ℕ → ℕ → ℕ → Type 0
+Fair a s a' s' = (a + 1) * (s' + 1) ≤ (a' + 1) * (s + 1)
+
+pub floor-below : (n t b : ℕ) → quote n t b * (b + 1) ≤ n * (t + 1)
+floor-below n t b = div-mul-le_self (n * (t + 1)) (b + 1)
+
+pub deposit-fair : (a s n m : ℕ) → m * (a + 1) ≤ n * (s + 1) → Fair a s (a + n) (s + m)
+deposit-fair a s n m h = omega
+
+-- Assets leaving the vault never exceed what it holds.
+pub redeem-funded : (a s n : ℕ) → n ≤ s → quote n a s ≤ a
+redeem-funded a s n h =
+  let cases : (quote n a s ≤ a) ⊎ (a + 1 ≤ quote n a s) = omega in
+  elim cases [ inl ok ↦ ok
+    | inr big ↦ absurd (omega (floor-below n a s, mul-le-mul_right (a + 1) h, mul-le-mul_right (s + 1) big)) ]
+
+redeem-sums : (d p e n : ℕ) → p * (e + n + 1) ≤ n * (d + p + 1) → Fair (d + p) (e + n) d e
+redeem-sums d p e n h = omega
+
+pub redeem-fair : (a s n p : ℕ) → n ≤ s → p ≤ a → p * (s + 1) ≤ n * (a + 1) → Fair a s (a - p) (s - n)
+redeem-fair a s n p hn hp h =
+  let left : a - p + p ≡ a = omega in
+  let right : s - n + n ≡ s = omega in
+  let start : p * (s - n + n + 1) ≤ n * (a - p + p + 1) = omega (h, ap (λ x. p * (x + 1)) right, ap (λ x. n * (x + 1)) left) in
+  transport (λ i. Fair (left i) (right i) (a - p) (s - n)) (redeem-sums (a - p) p (s - n) n start)

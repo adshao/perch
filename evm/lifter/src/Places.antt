@@ -1,0 +1,1490 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- What is known of words, and addresses that aren't known: sums of a number and of short words.
+from Prim.Native.Nat use ℕ, bit_and, log2, suc, zero, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌%◌, ◌^◌, ◌<◌, ◌≤◌
+from lifter.Machine use len
+from lifter.Terms use Exp, Fair, Scene, Source, answered, asked, atom, bytes_from, code_at, recalled, coded, duo, eval, eval-small, got, hashed, held, input, kept, long, named, num, reply, same, sent, trio, uno, up, theirs
+from lifter.World use W, binary, bit, fetch
+from native.Bits use bit_not, bit_and-bit_not-add, bit_and-le_left, bit_and-mod-two-pow, bit_and-two-pow-sub-one, bit_and_comm, bit_not_of_lt, zero-bit_and
+from native.Bool use eqb, eqb-eq-false_iff, eqb-eq-true_iff, leb, leb-eq-true_iff, ltb, ltb-eq-false_iff, ltb-eq-true_iff
+from native.Nat use mul-le-mul, div-lt_iff_lt-mul, mod-add-div, mod-eq_of_lt, mod-le, mod-lt, mul_comm, one-le-pow, pow-add, pow-le-pow_right
+from std.Bool use Bool, cond, false, true, ◌&&◌
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- Terms that are known to be a number.
+abbrev pub Facts : Type 0
+Facts = List (Exp × ℕ)
+
+abbrev pub numbered : (e : Exp) → Option ((k : ℕ) × (e ≡ num k))
+numbered (num a) = some (a, refl)
+numbered _ = none
+
+abbrev pub left : Exp → Exp
+left (duo o a b) = a
+left e = e
+
+abbrev pub right : Exp → Exp
+right (duo o a b) = b
+right e = e
+
+-- Sizes are below 2^32.
+abbrev pub short : Exp → Bool
+short (long i) = true
+short (atom (suc (suc (suc zero)))) = true
+short _ = false
+
+-- A term as a shift of `x` to the right, by how much.
+abbrev pub shift_of : (e x : Exp) → Option ((j : ℕ) × (e ≡ duo 28 (num j) x))
+shift_of (duo o a b) x = elim (numbered a) [ none ↦ none | some p ↦ elim (same (duo o a b) (duo 28 (num p.0) x)) [ some q ↦ some (p.0, q) | none ↦ none ] ]
+shift_of _ x = none
+
+-- Whether a fact says that `x` has no more than k bits. It may have the number on either side.
+abbrev pub says_most : Exp × ℕ → Exp → ℕ → Bool
+says_most p x k = elim (numbered (right p.0)) [
+    some m ↦ elim (same p.0 (duo 17 x (num m.0))) [ some _ ↦ eqb p.1 0 && (ltb m.0 W && ltb m.0 (2 ^ k)) | none ↦ false ]
+  | none ↦ elim (numbered (left p.0)) [
+      some m ↦ elim (same p.0 (duo 16 (num m.0) x)) [ some _ ↦ eqb p.1 0 && (ltb m.0 W && ltb m.0 (2 ^ k)) | none ↦ false ]
+    | none ↦ false ] ]
+
+-- Whether a term has no more than k bits by the way it is written: a mask, or a shift to the right.
+abbrev pub tight : ℕ → Exp → Bool
+tight k (duo o a b) = elim (numbered a) [ none ↦ false | some p ↦ cond (eqb o 22) (ltb p.0 (2 ^ k)) (eqb o 28 && (ltb p.0 256 && leb 256 (p.0 + k))) ]
+tight k (atom i) = leb 160 k && cond (eqb i 0) true (eqb i 2)
+tight k _ = false
+
+-- Whether a fact says that a mask of no more than k bits leaves `x` as it is.
+abbrev pub says_clean : Exp × ℕ → Exp → ℕ → Bool
+says_clean p x k = elim (numbered (left (right p.0))) [
+    some m ↦ elim (same p.0 (duo 3 x (duo 22 (num m.0) x))) [ some _ ↦ eqb p.1 0 && (ltb m.0 W && ltb m.0 (2 ^ k)) | none ↦ false ]
+  | none ↦ false ]
+
+abbrev pub noted : Facts → ℕ → Exp → Bool
+noted [] k x = false
+noted (p ∷ f) k x = cond (says_most p x k) true (noted f k x)
+
+-- How many words this sum has, if each is below 2^64, so that it can't wrap round.
+abbrev pub tally_one : Facts → Exp → Option ℕ
+tally_one f e = cond (noted f 64 e) (some 1) none
+abbrev pub tallies : Option ℕ → Option ℕ → Option ℕ
+tallies (some n) (some m) = cond (ltb (n + m) (2 ^ 64)) (some (n + m)) none
+tallies _ _ = none
+-- Whether this is a list's number of words, moved to the left so that it is their number of bytes.
+abbrev pub enlarged : Facts → Exp → Exp → Bool
+enlarged f a b = elim (numbered a) [ none ↦ false | some s ↦ leb s.0 6 && noted f 64 b ]
+abbrev pub tally : Facts → Exp → Option ℕ
+tally f (num n) = cond (ltb n (2 ^ 64)) (some 1) none
+tally f (duo o a b) = cond (eqb o 1) (tallies (tally f a) (tally f b)) (cond (eqb o 27) (cond (enlarged f a b) (some 64) none) (tally_one f (duo o a b)))
+tally f e = tally_one f e
+
+abbrev pub alike_terms : Exp → Exp → Bool
+alike_terms x e = elim (same x e) [ some _ ↦ true | none ↦ false ]
+-- Whether `x` is one of the words of a sum.
+abbrev pub has : Exp → Exp → Bool
+has x (duo o a b) = cond (alike_terms x (duo o a b)) true (cond (eqb o 1 && cond (has x a) true (has x b)) true (eqb o 27 && alike_terms x b))
+has x e = alike_terms x e
+
+-- Whether a fact says that a sum with `x` in it is no more than a size.
+abbrev pub says_part : Facts → Exp × ℕ → Exp → ℕ → Bool
+says_part f p x k = (short (right p.0) && leb 32 k) && (eqb p.1 0 && (elim (same p.0 (duo 17 (left p.0) (right p.0))) [ some _ ↦ true | none ↦ false ] &&
+  (has x (left p.0) && elim (tally f (left p.0)) [ some _ ↦ true | none ↦ false ])))
+
+-- Whether a fact says that `x` is less than a word that is known to have no more than k bits, as the number of a word in a
+-- list is.
+abbrev pub says_less : Facts → Exp × ℕ → Exp → ℕ → Bool
+says_less f p x k = eqb p.1 1 && (elim (same p.0 (duo 16 x (right p.0))) [ some _ ↦ true | none ↦ false ] && noted f k (right p.0))
+
+-- Whether a fact says what `x` is, and that has no more than k bits.
+abbrev pub says_just : Exp × ℕ → Exp → ℕ → Bool
+says_just p x k = elim (same p.0 x) [ some _ ↦ ltb p.1 (2 ^ k) | none ↦ false ]
+
+-- Whether a fact bounds the size of a list of `x` words, so that `x` has no more than k bits.
+abbrev pub says_size : Facts → Exp × ℕ → Exp → ℕ → Bool
+says_size f p x k = elim (numbered (right p.0)) [ none ↦ false
+  | some m ↦ elim (same p.0 (duo 17 (duo 2 (num 32) x) (num m.0))) [ none ↦ false
+    | some _ ↦ (eqb p.1 0 && ltb m.0 W) && (ltb m.0 (32 * 2 ^ k) && noted f 64 x) ] ]
+
+abbrev pub says_small : Facts → Exp × ℕ → Exp → ℕ → Bool
+says_small f p x k = cond (says_most p x k) true (cond (says_just p x k) true (cond (says_clean p x k) true (cond (says_less f p x k) true (cond (says_size f p x k) true (says_part f p x k)))))
+
+-- Whether this is known to have no more than k bits.
+abbrev pub narrow : Facts → ℕ → Exp → Bool
+narrow [] k x = cond (leb 32 k && short x) true (tight k x)
+narrow (p ∷ f) k x = cond (eqb p.1 0 && (elim (shift_of p.0 x) [ some q ↦ leb q.0 k && ltb k W | none ↦ false ])) true (cond (says_small f p x k) true (narrow f k x))
+
+abbrev pub multiplied : Facts → ℕ → Exp → Bool
+multiplied f k e = leb 6 k && elim (numbered (left e)) [ none ↦ false
+  | some m ↦ elim (same e (duo 2 (num m.0) (right e))) [ none ↦ false | some _ ↦ leb m.0 64 && narrow f (k - 6) (right e) ] ]
+-- The same as `narrow`, but also for so many times a word, as the size of a list is.
+abbrev pub broad : Facts → ℕ → Exp → Bool
+broad f k e = cond (narrow f k e) true (multiplied f k e)
+
+mod _ {Rest : Type 0} (G : Scene Rest) where
+  abbrev pub Known : Facts → Type 0
+  Known [] = Unit
+  Known (p ∷ fs) = (eval G p.0 ≡ p.1 % W) × Known fs
+
+-- Each case of a test.
+pub by_case : (P : Type 0) → (t : Bool) → (t ≡ true → P) → (t ≡ false → P) → P
+by_case P true h k = h refl
+by_case P false h k = k refl
+
+pub both_true : (a b : Bool) → (a && b) ≡ true → (a ≡ true) × (b ≡ true)
+both_true true b h = (refl, h)
+both_true false b h = absurd (grind_qf h)
+
+pub either_true : (a b : Bool) → cond a true b ≡ true → (a ≡ true) ⊎ (b ≡ true)
+either_true true b h = inl refl
+either_true false b h = inr h
+
+pub binary-shift : (k x : ℕ) → k < 256 → binary 28 k x ≡ 0 → x < 2 ^ k
+unfolding binary
+binary-shift k x l h =
+  let q : x / 2 ^ k ≡ 0 = subst (λ t. cond t (x / 2 ^ k) 0 ≡ 0) ((ltb-eq-true_iff k 256).1 l) h in
+  let p : 0 < 2 ^ k = one-le-pow k 2 omega in
+  subst (λ t. x < t) {x = 2 ^ k * 1} omega (div-lt q p)
+  where
+    div-lt : x / 2 ^ k ≡ 0 → 0 < 2 ^ k → x < 2 ^ k * 1
+    div-lt q p = omega (mod-add-div x (2 ^ k), mod-lt x {m = 2 ^ k} p, ap (λ t. 2 ^ k * t) q)
+
+pub less-not : (a b : ℕ) → binary 16 a b ≡ 0 → b ≤ a
+unfolding binary
+less-not a b h = by_case _ (ltb a b) (λ q. absurd (grind_qf (sym (ap lifter.World.bit q) ∙ h))) (λ q. (ltb-eq-false_iff a b).0 q)
+
+pub moved-left : (s y : ℕ) → s ≤ 6 → y < 2 ^ 64 → (y ≤ binary 27 (s % W) y) × (binary 27 (s % W) y < 64 * 2 ^ 64)
+unfolding binary
+moved-left s y h l = subst (λ t. (y ≤ t) × (t < 64 * 2 ^ 64)) (sym same_as) (sized (2 ^ s) (one-le-pow s 2 omega) (pow-le-pow_right {n = 2} omega {i = s} {j = 6} h))
+  where
+    sized : (t : ℕ) → 1 ≤ t → t ≤ 2 ^ 6 → (y ≤ y * t % W) × (y * t % W < 64 * 2 ^ 64)
+    sized t a b = let d : y * t ≡ y + y * (t - 1) = let e : y * (1 + (t - 1)) ≡ y + y * (t - 1) = grind in ap (λ z. y * z) {x = t} {y = 1 + (t - 1)} (omega a) ∙ e in
+      let u : y * t ≤ y * 64 = mul-le-mul {n₁ = y} {m₁ = t} {n₂ = y} {m₂ = 64} omega b in omega (d, u, l)
+    same_as : cond (ltb (s % W) 256) (y * 2 ^ (s % W) % W) 0 ≡ y * 2 ^ s % W
+    same_as = ap (λ t. cond (ltb t 256) (y * 2 ^ t % W) 0) {x = s % W} {y = s} (mod-eq_of_lt {n = s} {m = W} omega) ∙ ap (λ t. cond t (y * 2 ^ s % W) 0) ((ltb-eq-true_iff s 256).1 omega)
+
+pub times-small : (m y : ℕ) → m ≤ 64 → binary 2 (m % W) y ≤ 64 * y
+unfolding binary
+times-small m y h = omega (mul-le-mul {n₁ = m} {m₁ = y} {n₂ = 64} {m₂ = y} h omega, mod-eq_of_lt {n = m} {m = W} omega, mod-le (m * y) W, ap (λ t. t * y % W) {x = m % W} {y = m} (mod-eq_of_lt {n = m} {m = W} omega))
+
+pub more-not : (a b : ℕ) → binary 17 a b ≡ 0 → a ≤ b
+unfolding binary
+more-not a b h = by_case _ (ltb b a) (λ q. absurd (grind_qf (sym (ap lifter.World.bit q) ∙ h))) (λ q. (ltb-eq-false_iff b a).0 q)
+
+mod _ {Rest : Type 0} (G : Scene Rest) (fair : Fair G) where
+  abbrev va : Exp → ℕ
+  va = eval G
+
+  pub short-is : (e : Exp) → short e ≡ true → va e < 2 ^ 32
+  short-is (long i) h = fair.sizes i
+  short-is (atom (suc (suc (suc zero)))) h = fair.size
+  short-is (atom zero) h = absurd (grind_qf h)
+  short-is (atom (suc zero)) h = absurd (grind_qf h)
+  short-is (atom (suc (suc zero))) h = absurd (grind_qf h)
+  short-is (atom (suc (suc (suc (suc i))))) h = absurd (grind_qf h)
+  short-is (uno o a) h = absurd (grind_qf h)
+  short-is (duo o a b) h = absurd (grind_qf h)
+  short-is (num a) h = absurd (grind_qf h)
+  short-is (input a) h = absurd (grind_qf h)
+  short-is (code_at a) h = absurd (grind_qf h)
+  short-is (recalled a) h = absurd (grind_qf h)
+  short-is (held k a) h = absurd (grind_qf h)
+  short-is (kept k a) h = absurd (grind_qf h)
+  short-is (got a) h = absurd (grind_qf h)
+  short-is (reply k a) h = absurd (grind_qf h)
+  short-is (trio o a b m) h = absurd (grind_qf h)
+  short-is (hashed d) h = absurd (grind_qf h)
+  short-is (asked o a k i) h = absurd (grind_qf h)
+  short-is (named k a) h = absurd (grind_qf h)
+
+  says_most-is : (p : Exp × ℕ) → va p.0 ≡ p.1 % W → (x : Exp) → (k : ℕ) → says_most p x k ≡ true → va x < 2 ^ k
+  says_most-is p kn x k h = go (numbered (right p.0)) h
+    where
+      Left : Bool
+      Left = elim (numbered (left p.0)) [
+          some m ↦ elim (same p.0 (duo 16 (num m.0) x)) [ some _ ↦ eqb p.1 0 && (ltb m.0 W && ltb m.0 (2 ^ k)) | none ↦ false ]
+        | none ↦ false ]
+      turned : (o : Option ((m : ℕ) × (left p.0 ≡ num m))) → elim o [
+          some m ↦ elim (same p.0 (duo 16 (num m.0) x)) [ some _ ↦ eqb p.1 0 && (ltb m.0 W && ltb m.0 (2 ^ k)) | none ↦ false ]
+        | none ↦ false ] ≡ true → va x < 2 ^ k
+      turned none h = absurd (grind_qf h)
+      turned (some m) h = inner (same p.0 (duo 16 (num m.0) x)) h
+        where
+          inner : (o : Option (p.0 ≡ duo 16 (num m.0) x)) → elim o [ some _ ↦ eqb p.1 0 && (ltb m.0 W && ltb m.0 (2 ^ k)) | none ↦ false ] ≡ true → va x < 2 ^ k
+          inner none h = absurd (grind_qf h)
+          inner (some q) h = let a : _ = both_true _ _ h in let b : _ = both_true _ _ (a.1) in
+            let l : va x ≤ m.0 % W = less-not (m.0 % W) (va x) (sym (ap va q) ∙ kn ∙ ap (λ t. t % W) ((eqb-eq-true_iff p.1 0).0 (a.0))) in
+            omega (l, mod-eq_of_lt {n = m.0} {m = W} ((ltb-eq-true_iff m.0 W).0 (b.0)), (ltb-eq-true_iff m.0 (2 ^ k)).0 (b.1))
+      go : (o : Option ((m : ℕ) × (right p.0 ≡ num m))) → elim o [
+          some m ↦ elim (same p.0 (duo 17 x (num m.0))) [ some _ ↦ eqb p.1 0 && (ltb m.0 W && ltb m.0 (2 ^ k)) | none ↦ false ]
+        | none ↦ Left ] ≡ true → va x < 2 ^ k
+      go none h = turned (numbered (left p.0)) h
+      go (some m) h = inner (same p.0 (duo 17 x (num m.0))) h
+        where
+          inner : (o : Option (p.0 ≡ duo 17 x (num m.0))) → elim o [ some _ ↦ eqb p.1 0 && (ltb m.0 W && ltb m.0 (2 ^ k)) | none ↦ false ] ≡ true → va x < 2 ^ k
+          inner none h = absurd (grind_qf h)
+          inner (some q) h = let a : _ = both_true _ _ h in let b : _ = both_true _ _ (a.1) in
+            let z : va p.0 ≡ 0 = kn ∙ ap (λ t. t % W) ((eqb-eq-true_iff p.1 0).0 (a.0)) in
+            let l : va x ≤ m.0 % W = more-not (va x) (m.0 % W) (sym (ap va q) ∙ z) in
+            omega (l, mod-eq_of_lt {n = m.0} {m = W} ((ltb-eq-true_iff m.0 W).0 (b.0)), (ltb-eq-true_iff m.0 (2 ^ k)).0 (b.1))
+
+  says_clean-is : (p : Exp × ℕ) → va p.0 ≡ p.1 % W → (x : Exp) → (k : ℕ) → says_clean p x k ≡ true → va x < 2 ^ k
+  unfolding binary
+  says_clean-is p kn x k h = go (numbered (left (right p.0))) h
+    where
+      kept_whole : (m y : ℕ) → m < W → y < W → (y + W - bit_and (m % W) y) % W ≡ 0 → y ≤ m
+      kept_whole m y l u z = omega (bit_and-le_left (m % W) y, native.Bits.bit_and-le_right (m % W) y, mod-eq_of_lt {n = m} {m = W} l, z, u)
+      go : (o : Option ((m : ℕ) × (left (right p.0) ≡ num m))) → elim o [
+          some m ↦ elim (same p.0 (duo 3 x (duo 22 (num m.0) x))) [ some _ ↦ eqb p.1 0 && (ltb m.0 W && ltb m.0 (2 ^ k)) | none ↦ false ]
+        | none ↦ false ] ≡ true → va x < 2 ^ k
+      go none h = absurd (grind_qf h)
+      go (some m) h = inner (same p.0 (duo 3 x (duo 22 (num m.0) x))) h
+        where
+          inner : (o : Option (p.0 ≡ duo 3 x (duo 22 (num m.0) x))) → elim o [ some _ ↦ eqb p.1 0 && (ltb m.0 W && ltb m.0 (2 ^ k)) | none ↦ false ] ≡ true → va x < 2 ^ k
+          inner none h = absurd (grind_qf h)
+          inner (some q) h = let a : _ = both_true _ _ h in let b : _ = both_true _ _ (a.1) in
+            let z : va p.0 ≡ 0 = kn ∙ ap (λ t. t % W) ((eqb-eq-true_iff p.1 0).0 (a.0)) in
+            let l : va x ≤ m.0 = kept_whole m.0 (va x) ((ltb-eq-true_iff m.0 W).0 (b.0)) (eval-small G fair x) (sym (ap va q) ∙ z) in
+            omega (l, (ltb-eq-true_iff m.0 (2 ^ k)).0 (b.1))
+
+  noted-is : (f : Facts) → Known G f → (k : ℕ) → (x : Exp) → noted f k x ≡ true → va x < 2 ^ k
+  noted-is [] kn k x h = absurd (grind_qf h)
+  noted-is (p ∷ f) kn k x h = go (noted-is f (kn.1) k x) (either_true (says_most p x k) (noted f k x) h)
+    where
+      go : (noted f k x ≡ true → va x < 2 ^ k) → (says_most p x k ≡ true) ⊎ (noted f k x ≡ true) → va x < 2 ^ k
+      go rest (inl q) = says_most-is p (kn.0) x k q
+      go rest (inr q) = rest q
+
+  -- A sum of so many words, and what is known of one of them.
+  abbrev Tallied : Facts → Exp → Type 0
+  Tallied f e = (n : ℕ) → tally f e ≡ some n → (va e < n * 2 ^ 64) × ((n < 2 ^ 65) × ((x : Exp) → has x e ≡ true → va x ≤ va e))
+
+  alike_terms-is : (x e : Exp) → alike_terms x e ≡ true → va x ≡ va e
+  alike_terms-is x e h = go (same x e) h
+    where
+      go : (o : Option (x ≡ e)) → elim o [ some _ ↦ true | none ↦ false ] ≡ true → va x ≡ va e
+      go none h = absurd (grind_qf h)
+      go (some q) h = ap va q
+
+  tallied_one : (f : Facts) → Known G f → (e : Exp) → (n : ℕ) → tally_one f e ≡ some n → (va e < n * 2 ^ 64) × (n < 2 ^ 65)
+  tallied_one f kn e n h = by_case _ (noted f 64 e)
+    (λ q. let one : 1 ≡ n = grind_qf (subst (λ t. cond t (some 1) none ≡ some n) q h) in (omega (noted-is f kn 64 e q, one), omega one))
+    (λ q. absurd (grind_qf (subst (λ t. cond t (some 1) none ≡ some n) q h)))
+
+  plain : (f : Facts) → Known G f → (e : Exp) → (n : ℕ) → tally_one f e ≡ some n → (va e < n * 2 ^ 64) × ((n < 2 ^ 65) × ((x : Exp) → alike_terms x e ≡ true → va x ≤ va e))
+  plain f kn e n h = let u : _ = tallied_one f kn e n h in (u.0, (u.1, λ x q. omega (alike_terms-is x e q)))
+
+  tally-is : (f : Facts) → Known G f → (e : Exp) → Tallied f e
+  unfolding binary
+  tally-is f kn (num m) n h = by_case _ (ltb m (2 ^ 64))
+    (λ q. let one : 1 ≡ n = grind_qf (subst (λ t. cond t (some 1) none ≡ some n) q h) in
+      (omega ((ltb-eq-true_iff m (2 ^ 64)).0 q, mod-le m W, one), (omega one, λ x q. omega (alike_terms-is x (num m) q))))
+    (λ q. absurd (grind_qf (subst (λ t. cond t (some 1) none ≡ some n) q h)))
+  tally-is f kn (duo o a b) n h = by_case _ (eqb o 1)
+    (λ q. let one : o ≡ 1 = (eqb-eq-true_iff o 1).0 q in sum one (tally f a) (tally f b) (tally-is f kn a) (tally-is f kn b) (subst (λ t. cond t (tallies (tally f a) (tally f b)) Other ≡ some n) q h))
+    (λ q. other q (subst (λ t. cond t (tallies (tally f a) (tally f b)) Other ≡ some n) q h))
+    where
+      Other : Option ℕ
+      Other = cond (eqb o 27) (cond (enlarged f a b) (some 64) none) (tally_one f (duo o a b))
+      Inside : Exp → Bool
+      Inside x = cond (eqb o 1 && cond (has x a) true (has x b)) true (eqb o 27 && alike_terms x b)
+      Told : Type 0
+      Told = (va (duo o a b) < n * 2 ^ 64) × ((n < 2 ^ 65) × ((x : Exp) → has x (duo o a b) ≡ true → va x ≤ va (duo o a b)))
+      whole : (x : Exp) → eqb o 1 ≡ false → eqb o 27 ≡ false → (alike_terms x (duo o a b) ≡ true) ⊎ (Inside x ≡ true) → va x ≤ va (duo o a b)
+      whole x q r (inl s) = omega (alike_terms-is x (duo o a b) s)
+      whole x q r (inr s) = none (either_true _ _ s)
+        where
+          none : ((eqb o 1 && cond (has x a) true (has x b)) ≡ true) ⊎ ((eqb o 27 && alike_terms x b) ≡ true) → va x ≤ va (duo o a b)
+          none (inl s) = absurd (grind_qf (sym q ∙ (both_true _ _ s).0))
+          none (inr s) = absurd (grind_qf (sym r ∙ (both_true _ _ s).0))
+      bytes : eqb o 1 ≡ false → o ≡ 27 → (s : Option ((k : ℕ) × (a ≡ num k))) → elim s [ none ↦ false | some s ↦ leb s.0 6 && noted f 64 b ] ≡ true → 64 ≡ n → Told
+      bytes q e none h l = absurd (grind_qf h)
+      bytes q e (some s) h l = let u : _ = both_true _ _ h in
+        let v : (va b ≤ va (duo o a b)) × (va (duo o a b) < 64 * 2 ^ 64) = subst (λ o. (va b ≤ binary o (va a) (va b)) × (binary o (va a) (va b) < 64 * 2 ^ 64)) (sym e)
+          (subst (λ t. (va b ≤ binary 27 t (va b)) × (binary 27 t (va b) < 64 * 2 ^ 64)) (sym (ap va (s.1))) (moved-left s.0 (va b) ((leb-eq-true_iff _ _).0 (u.0)) (noted-is f kn 64 b (u.1)))) in
+        (omega (v.1, l), (omega l, λ x r. in_it x (v.0) (either_true _ _ r)))
+        where
+          in_it : (x : Exp) → va b ≤ va (duo o a b) → (alike_terms x (duo o a b) ≡ true) ⊎ (Inside x ≡ true) → va x ≤ va (duo o a b)
+          in_it x v (inl r) = omega (alike_terms-is x (duo o a b) r)
+          in_it x v (inr r) = deeper (either_true _ _ r)
+            where
+              deeper : ((eqb o 1 && cond (has x a) true (has x b)) ≡ true) ⊎ ((eqb o 27 && alike_terms x b) ≡ true) → va x ≤ va (duo o a b)
+              deeper (inl s) = absurd (grind_qf (sym q ∙ (both_true _ _ s).0))
+              deeper (inr s) = omega (alike_terms-is x b (both_true _ _ s).1, v)
+      other : eqb o 1 ≡ false → Other ≡ some n → Told
+      other q h = by_case _ (eqb o 27)
+        (λ r. by_case _ (enlarged f a b)
+          (λ e. bytes q ((eqb-eq-true_iff o 27).0 r) (numbered a) e (grind_qf (subst (λ t. cond t (some 64) none ≡ some n) e (subst (λ t. cond t (cond (enlarged f a b) (some 64) none) (tally_one f (duo o a b)) ≡ some n) r h))))
+          (λ e. absurd (grind_qf (subst (λ t. cond t (some 64) none ≡ some n) e (subst (λ t. cond t (cond (enlarged f a b) (some 64) none) (tally_one f (duo o a b)) ≡ some n) r h)))))
+        (λ r. let u : _ = tallied_one f kn (duo o a b) n (subst (λ t. cond t (cond (enlarged f a b) (some 64) none) (tally_one f (duo o a b)) ≡ some n) r h) in
+          (u.0, (u.1, λ x s. whole x q r (either_true _ _ s))))
+      sum : o ≡ 1 → (s t : Option ℕ) → ((n : ℕ) → s ≡ some n → (va a < n * 2 ^ 64) × ((n < 2 ^ 65) × ((x : Exp) → has x a ≡ true → va x ≤ va a))) →
+        ((n : ℕ) → t ≡ some n → (va b < n * 2 ^ 64) × ((n < 2 ^ 65) × ((x : Exp) → has x b ≡ true → va x ≤ va b))) → tallies s t ≡ some n →
+        (va (duo o a b) < n * 2 ^ 64) × ((n < 2 ^ 65) × ((x : Exp) → has x (duo o a b) ≡ true → va x ≤ va (duo o a b)))
+      sum one none t ha hb h = absurd (grind_qf h)
+      sum one (some i) none ha hb h = absurd (grind_qf h)
+      sum one (some i) (some j) ha hb h = by_case _ (ltb (i + j) (2 ^ 64))
+        (λ q. let e : i + j ≡ n = grind_qf (subst (λ t. cond t (some (i + j)) none ≡ some n) q h) in
+          let l : i + j < 2 ^ 64 = (ltb-eq-true_iff (i + j) (2 ^ 64)).0 q in
+          let u : _ = ha i refl in let v : _ = hb j refl in
+          let s : va (duo o a b) ≡ va a + va b = ap (λ t. binary t (va a) (va b)) one ∙ mod-eq_of_lt {n = va a + va b} {m = W} (omega (u.0, v.0, l)) in
+          (omega (s, u.0, v.0, e), (omega (e, l), λ x r. inside x s (u.1.1) (v.1.1) (either_true _ _ r))))
+        (λ q. absurd (grind_qf (subst (λ t. cond t (some (i + j)) none ≡ some n) q h)))
+        where
+          inside : (x : Exp) → va (duo o a b) ≡ va a + va b → ((x : Exp) → has x a ≡ true → va x ≤ va a) → ((x : Exp) → has x b ≡ true → va x ≤ va b) →
+            (alike_terms x (duo o a b) ≡ true) ⊎ (Inside x ≡ true) → va x ≤ va (duo o a b)
+          inside x s ka kb (inl r) = omega (alike_terms-is x (duo o a b) r)
+          inside x s ka kb (inr r) = which (either_true _ _ r)
+            where
+              side : (has x a ≡ true) ⊎ (has x b ≡ true) → va x ≤ va (duo o a b)
+              side (inl r) = omega (s, ka x r)
+              side (inr r) = omega (s, kb x r)
+              which : ((eqb o 1 && cond (has x a) true (has x b)) ≡ true) ⊎ ((eqb o 27 && alike_terms x b) ≡ true) → va x ≤ va (duo o a b)
+              which (inl r) = side (either_true _ _ ((both_true _ _ r).1))
+              which (inr r) = absurd (omega (one, (eqb-eq-true_iff o 27).0 (both_true _ _ r).0))
+  tally-is f kn (atom a) n h = plain f kn (atom a) n h
+  tally-is f kn (input a) n h = plain f kn (input a) n h
+  tally-is f kn (code_at a) n h = plain f kn (code_at a) n h
+  tally-is f kn (recalled a) n h = plain f kn (recalled a) n h
+  tally-is f kn (held i a) n h = plain f kn (held i a) n h
+  tally-is f kn (kept i a) n h = plain f kn (kept i a) n h
+  tally-is f kn (got a) n h = plain f kn (got a) n h
+  tally-is f kn (long a) n h = plain f kn (long a) n h
+  tally-is f kn (reply i a) n h = plain f kn (reply i a) n h
+  tally-is f kn (uno o a) n h = plain f kn (uno o a) n h
+  tally-is f kn (trio o a b m) n h = plain f kn (trio o a b m) n h
+  tally-is f kn (hashed d) n h = plain f kn (hashed d) n h
+  tally-is f kn (asked o a i j) n h = plain f kn (asked o a i j) n h
+  tally-is f kn (named i a) n h = plain f kn (named i a) n h
+
+  says_part-is : (f : Facts) → Known G f → (p : Exp × ℕ) → va p.0 ≡ p.1 % W → (x : Exp) → (k : ℕ) → says_part f p x k ≡ true → va x < 2 ^ k
+  says_part-is f kn p kp x k h =
+    let a : _ = both_true _ _ h in let b : _ = both_true _ _ (a.0) in let c : _ = both_true _ _ (a.1) in let d : _ = both_true _ _ (c.1) in let e : _ = both_true _ _ (d.1) in
+    go (same p.0 (duo 17 (left p.0) (right p.0))) (d.0) (tally f (left p.0)) (tally-is f kn (left p.0)) (e.1) (short-is (right p.0) (b.0)) ((leb-eq-true_iff 32 k).0 (b.1)) ((eqb-eq-true_iff p.1 0).0 (c.0)) (e.0)
+    where
+      go : (o : Option (p.0 ≡ duo 17 (left p.0) (right p.0))) → elim o [ some _ ↦ true | none ↦ false ] ≡ true →
+        (q : Option ℕ) → ((n : ℕ) → q ≡ some n → (va (left p.0) < n * 2 ^ 64) × ((n < 2 ^ 65) × ((x : Exp) → has x (left p.0) ≡ true → va x ≤ va (left p.0)))) →
+        elim q [ some _ ↦ true | none ↦ false ] ≡ true → va (right p.0) < 2 ^ 32 → 32 ≤ k → p.1 ≡ 0 → has x (left p.0) ≡ true → va x < 2 ^ k
+      go none h q t u l z s g = absurd (grind_qf h)
+      go (some e) h none t u l z s g = absurd (grind_qf u)
+      go (some e) h (some n) t u l z s g =
+        let le : va (left p.0) ≤ va (right p.0) = more-not _ _ (sym (ap va e) ∙ kp ∙ ap (λ t. t % W) s) in
+        omega ((t n refl).1.1 x g, le, l, pow-le-pow_right {n = 2} omega {i = 32} {j = k} z)
+
+  says_less-is : (f : Facts) → Known G f → (p : Exp × ℕ) → va p.0 ≡ p.1 % W → (x : Exp) → (k : ℕ) → says_less f p x k ≡ true → va x < 2 ^ k
+  unfolding binary
+  says_less-is f kn p kp x k h = let u : _ = both_true _ _ h in let v : _ = both_true _ _ (u.1) in
+      go (same p.0 (duo 16 x (right p.0))) (v.0) ((eqb-eq-true_iff p.1 1).0 (u.0)) (noted-is f kn k (right p.0) (v.1))
+    where
+      less : (a b : ℕ) → bit (ltb a b) ≡ 1 → a < b
+      less a b h = by_case _ (ltb a b) (λ q. (ltb-eq-true_iff a b).0 q) (λ q. absurd (grind_qf (ap bit (sym q) ∙ h)))
+      go : (o : Option (p.0 ≡ duo 16 x (right p.0))) → elim o [ some _ ↦ true | none ↦ false ] ≡ true → p.1 ≡ 1 → va (right p.0) < 2 ^ k → va x < 2 ^ k
+      go none h q l = absurd (grind_qf h)
+      go (some e) h q l = omega (less (va x) (va (right p.0)) (sym (ap va e) ∙ kp ∙ ap (λ t. t % W) q), l)
+
+  says_size-is : (f : Facts) → Known G f → (p : Exp × ℕ) → va p.0 ≡ p.1 % W → (x : Exp) → (k : ℕ) → says_size f p x k ≡ true → va x < 2 ^ k
+  unfolding binary
+  says_size-is f kn p kp x k h = go (numbered (right p.0)) h
+    where
+      whole : (y : ℕ) → y < 2 ^ 64 → 32 % W * y % W ≡ 32 * y
+      whole y l = omega (mod-eq_of_lt {n = 32 * y} {m = W} (omega l))
+      it : (m : ℕ) → (o : Option (p.0 ≡ duo 17 (duo 2 (num 32) x) (num m))) → elim o [ none ↦ false
+        | some _ ↦ (eqb p.1 0 && ltb m W) && (ltb m (32 * 2 ^ k) && noted f 64 x) ] ≡ true → va x < 2 ^ k
+      it m none h = absurd (grind_qf h)
+      it m (some e) h = let u : _ = both_true _ _ h in let a : _ = both_true _ _ (u.0) in let b : _ = both_true _ _ (u.1) in
+        omega (more-not (binary 2 (32 % W) (va x)) (m % W) (sym (ap va e) ∙ kp ∙ ap (λ t. t % W) ((eqb-eq-true_iff _ _).0 (a.0))),
+          mod-eq_of_lt {n = m} {m = W} ((ltb-eq-true_iff _ _).0 (a.1)), (ltb-eq-true_iff _ _).0 (b.0), whole (va x) (noted-is f kn 64 x (b.1)))
+      go : (o : Option ((m : ℕ) × (right p.0 ≡ num m))) → elim o [ none ↦ false
+        | some m ↦ elim (same p.0 (duo 17 (duo 2 (num 32) x) (num m.0))) [ none ↦ false
+          | some _ ↦ (eqb p.1 0 && ltb m.0 W) && (ltb m.0 (32 * 2 ^ k) && noted f 64 x) ] ] ≡ true → va x < 2 ^ k
+      go none h = absurd (grind_qf h)
+      go (some m) h = it m.0 (same p.0 (duo 17 (duo 2 (num 32) x) (num m.0))) h
+
+  says_small-is : (f : Facts) → Known G f → (p : Exp × ℕ) → va p.0 ≡ p.1 % W → (x : Exp) → (k : ℕ) → says_small f p x k ≡ true → va x < 2 ^ k
+  says_small-is f kn p kp x k h = go (either_true _ _ h)
+    where
+      later : (says_size f p x k ≡ true) ⊎ (says_part f p x k ≡ true) → va x < 2 ^ k
+      later (inl q) = says_size-is f kn p kp x k q
+      later (inr q) = says_part-is f kn p kp x k q
+      last : (says_less f p x k ≡ true) ⊎ (cond (says_size f p x k) true (says_part f p x k) ≡ true) → va x < 2 ^ k
+      last (inl q) = says_less-is f kn p kp x k q
+      last (inr q) = later (either_true _ _ q)
+      deeper : (says_clean p x k ≡ true) ⊎ (cond (says_less f p x k) true (cond (says_size f p x k) true (says_part f p x k)) ≡ true) → va x < 2 ^ k
+      deeper (inl q) = says_clean-is p kp x k q
+      deeper (inr q) = last (either_true _ _ q)
+      just : (o : Option (p.0 ≡ x)) → elim o [ some _ ↦ ltb p.1 (2 ^ k) | none ↦ false ] ≡ true → va x < 2 ^ k
+      just none h = absurd (grind_qf h)
+      just (some q) h = omega (ap va q, kp, (ltb-eq-true_iff _ _).0 h, mod-le p.1 W)
+      deep : (says_just p x k ≡ true) ⊎ (cond (says_clean p x k) true (cond (says_less f p x k) true (cond (says_size f p x k) true (says_part f p x k))) ≡ true) → va x < 2 ^ k
+      deep (inl q) = just (same p.0 x) q
+      deep (inr q) = deeper (either_true _ _ q)
+      go : (says_most p x k ≡ true) ⊎ (cond (says_just p x k) true (cond (says_clean p x k) true (cond (says_less f p x k) true (cond (says_size f p x k) true (says_part f p x k)))) ≡ true) → va x < 2 ^ k
+      go (inl q) = says_most-is p kp x k q
+      go (inr q) = deep (either_true _ _ q)
+
+  pub shifted-is : (j k : ℕ) → (e x : Exp) → e ≡ duo 28 (num j) x → va e ≡ 0 → j ≤ k → k < W → j < 256 ⊎ (256 ≤ j) → va x < 2 ^ k
+  shifted-is j k e x q z l u (inl h) =
+    omega (binary-shift j (va x) h (ap (λ t. binary 28 t (va x)) (sym (mod-eq_of_lt {n = j} {m = W} (omega h))) ∙ sym (ap va q) ∙ z), pow-le-pow_right {n = 2} omega {i = j} {j = k} l)
+  shifted-is j k e x q z l u (inr h) = omega (eval-small G fair x, pow-le-pow_right {n = 2} omega {i = 256} {j = k} (omega (h, l)))
+
+  tight-is : (k : ℕ) → (x : Exp) → tight k x ≡ true → va x < 2 ^ k
+  unfolding binary
+  tight-is k (duo o a b) h = go (numbered a) h
+    where
+      mask : (m : ℕ) → a ≡ num m → m < 2 ^ k → bit_and (va a) (va b) < 2 ^ k
+      mask m q l = omega (bit_and-le_left (va a) (va b), ap va q, mod-le m W, l)
+      moved : (m : ℕ) → a ≡ num m → m < 256 → 256 ≤ m + k → binary 28 (va a) (va b) < 2 ^ k
+      moved m q l u =
+        let v : va a ≡ m = ap va q ∙ mod-eq_of_lt {n = m} {m = W} (omega l) in
+        let e : binary 28 (va a) (va b) ≡ va b / 2 ^ m = ap (λ t. binary 28 t (va b)) v ∙ ap (λ t. cond t (va b / 2 ^ m) 0) ((ltb-eq-true_iff m 256).1 l) in
+        let r : 2 ^ 256 ≤ 2 ^ (m + k) = pow-le-pow_right {n = 2} omega {i = 256} {j = m + k} u in
+        let s : va b < 2 ^ k * 2 ^ m = omega (eval-small G fair b, r, pow-add 2 m k, mul_comm (2 ^ m) (2 ^ k)) in
+        subst (λ t. t < 2 ^ k) (sym e) ((div-lt_iff_lt-mul {k = 2 ^ m} {x = va b} {y = 2 ^ k} (one-le-pow m 2 omega)).1 s)
+      go : (q : Option ((m : ℕ) × (a ≡ num m))) → elim q [ none ↦ false | some p ↦ cond (eqb o 22) (ltb p.0 (2 ^ k)) (eqb o 28 && (ltb p.0 256 && leb 256 (p.0 + k))) ] ≡ true → binary o (va a) (va b) < 2 ^ k
+      go none h = absurd (grind_qf h)
+      go (some p) h = by_case _ (eqb o 22)
+        (λ q. subst (λ t. binary t (va a) (va b) < 2 ^ k) (sym ((eqb-eq-true_iff o 22).0 q))
+          (mask p.0 (p.1) ((ltb-eq-true_iff p.0 (2 ^ k)).0 (subst (λ t. cond t (ltb p.0 (2 ^ k)) (eqb o 28 && (ltb p.0 256 && leb 256 (p.0 + k))) ≡ true) q h))))
+        (λ q. let u : _ = both_true (eqb o 28) _ (subst (λ t. cond t (ltb p.0 (2 ^ k)) (eqb o 28 && (ltb p.0 256 && leb 256 (p.0 + k))) ≡ true) q h) in let w : _ = both_true _ _ (u.1) in
+          subst (λ t. binary t (va a) (va b) < 2 ^ k) (sym ((eqb-eq-true_iff o 28).0 (u.0)))
+            (moved p.0 (p.1) ((ltb-eq-true_iff p.0 256).0 (w.0)) ((leb-eq-true_iff 256 (p.0 + k)).0 (w.1))))
+  tight-is k (num a) h = absurd (grind_qf h)
+  tight-is k (atom i) h = let u : _ = both_true _ _ h in
+    let r : 2 ^ 160 ≤ 2 ^ k = pow-le-pow_right {n = 2} omega {i = 160} {j = k} ((leb-eq-true_iff 160 k).0 (u.0)) in
+    by_case _ (eqb i 0) (λ q. subst (λ t. va (atom t) < 2 ^ k) {x = 0} {y = i} (sym ((eqb-eq-true_iff i 0).0 q)) (omega (fair.caller, r)))
+      (λ q. subst (λ t. va (atom t) < 2 ^ k) {x = 2} {y = i} (sym ((eqb-eq-true_iff i 2).0 (subst (λ t. cond t true (eqb i 2) ≡ true) q (u.1)))) (omega (fair.self, r)))
+  tight-is k (input a) h = absurd (grind_qf h)
+  tight-is k (code_at a) h = absurd (grind_qf h)
+  tight-is k (recalled a) h = absurd (grind_qf h)
+  tight-is k (held i a) h = absurd (grind_qf h)
+  tight-is k (kept i a) h = absurd (grind_qf h)
+  tight-is k (got a) h = absurd (grind_qf h)
+  tight-is k (long a) h = absurd (grind_qf h)
+  tight-is k (reply i a) h = absurd (grind_qf h)
+  tight-is k (uno o a) h = absurd (grind_qf h)
+  tight-is k (trio o a b m) h = absurd (grind_qf h)
+  tight-is k (hashed d) h = absurd (grind_qf h)
+  tight-is k (asked o a i j) h = absurd (grind_qf h)
+  tight-is k (named i a) h = absurd (grind_qf h)
+
+  pub narrow-is : (f : Facts) → Known G f → (k : ℕ) → (x : Exp) → narrow f k x ≡ true → va x < 2 ^ k
+  narrow-is [] kn k x h = go (either_true (leb 32 k && short x) (tight k x) h)
+    where
+      go : ((leb 32 k && short x) ≡ true) ⊎ (tight k x ≡ true) → va x < 2 ^ k
+      go (inl q) = let p : _ = both_true _ _ q in omega (short-is x (p.1), pow-le-pow_right {n = 2} omega {i = 32} {j = k} ((leb-eq-true_iff 32 k).0 (p.0)))
+      go (inr q) = tight-is k x q
+  narrow-is (p ∷ f) kn k x h = go (λ q. most (narrow-is f (kn.1) k x) (either_true (says_small f p x k) (narrow f k x) q)) (shift_of p.0 x) h
+    where
+      most : (narrow f k x ≡ true → va x < 2 ^ k) → (says_small f p x k ≡ true) ⊎ (narrow f k x ≡ true) → va x < 2 ^ k
+      most rest (inl q) = says_small-is f (kn.1) p (kn.0) x k q
+      most rest (inr q) = rest q
+      size_class : (j : ℕ) → (j < 256) ⊎ (256 ≤ j)
+      size_class j = by_case _ (ltb j 256) (λ q. inl ((ltb-eq-true_iff j 256).0 q)) (λ q. inr ((ltb-eq-false_iff j 256).0 q))
+      others : Bool
+      others = cond (says_small f p x k) true (narrow f k x)
+      go : (others ≡ true → va x < 2 ^ k) → (o : Option ((j : ℕ) × (p.0 ≡ duo 28 (num j) x))) →
+        cond (eqb p.1 0 && (elim o [ some q ↦ leb q.0 k && ltb k W | none ↦ false ])) true others ≡ true → va x < 2 ^ k
+      go rest none h = either_go (either_true _ _ h)
+        where
+          either_go : ((eqb p.1 0 && false) ≡ true) ⊎ (others ≡ true) → va x < 2 ^ k
+          either_go (inl q) = absurd (grind_qf (both_true (eqb p.1 0) false q))
+          either_go (inr q) = rest q
+      go rest (some s) h = either_go (either_true _ _ h)
+        where
+          either_go : ((eqb p.1 0 && (leb s.0 k && ltb k W)) ≡ true) ⊎ (others ≡ true) → va x < 2 ^ k
+          either_go (inl q) = let a : _ = both_true _ _ q in let b : _ = both_true _ _ (a.1) in
+            shifted-is s.0 k p.0 x (s.1) ((kn.0) ∙ ap (λ t. t % W) ((eqb-eq-true_iff p.1 0).0 (a.0))) ((leb-eq-true_iff s.0 k).0 (b.0)) ((ltb-eq-true_iff k W).0 (b.1)) (size_class s.0)
+          either_go (inr q) = rest q
+
+
+  pub broad-is : (f : Facts) → Known G f → (k : ℕ) → (x : Exp) → broad f k x ≡ true → va x < 2 ^ k
+  broad-is f kn k x h = go (either_true _ _ h)
+    where
+      go : (narrow f k x ≡ true) ⊎ (multiplied f k x ≡ true) → va x < 2 ^ k
+      go (inl r) = narrow-is f kn k x r
+      go (inr r) = let u : _ = both_true _ _ r in some_times (numbered (left x)) ((leb-eq-true_iff _ _).0 (u.0)) (u.1)
+        where
+          some_times : (o : Option ((v : ℕ) × (left x ≡ num v))) → 6 ≤ k → elim o [ none ↦ false
+            | some m ↦ elim (same x (duo 2 (num m.0) (right x))) [ none ↦ false | some _ ↦ leb m.0 64 && narrow f (k - 6) (right x) ] ] ≡ true → va x < 2 ^ k
+          some_times none l h = absurd (grind_qf h)
+          some_times (some m) l h = it (same x (duo 2 (num m.0) (right x))) h
+            where
+              it : (o : Option (x ≡ duo 2 (num m.0) (right x))) → elim o [ none ↦ false | some _ ↦ leb m.0 64 && narrow f (k - 6) (right x) ] ≡ true → va x < 2 ^ k
+              it none h = absurd (grind_qf h)
+              it (some q) h = let u : _ = both_true _ _ h in
+                omega (ap va q, times-small m.0 (va (right x)) ((leb-eq-true_iff _ _).0 (u.0)), narrow-is f kn (k - 6) (right x) (u.1), pow-add 2 6 (k - 6), ap (λ t. 2 ^ t) {x = 6 + (k - 6)} {y = k} (omega l))
+
+pub record Place : Type 0 where
+  pub base : List Exp
+  pub off : ℕ
+
+-- Rounds down to a multiple of 32, as a mask.
+abbrev pub FLOOR : ℕ
+FLOOR = W - 32
+
+-- The next multiple of 32, as compilers have it.
+abbrev pub ceil : Exp → Exp
+ceil n = duo 22 (num FLOOR) (duo 1 (num 31) n)
+
+abbrev pub ceil_arg : (e : Exp) → Option ((n : Exp) × (e ≡ ceil n))
+ceil_arg e = elim (same e (ceil (right (right e)))) [ some q ↦ some (right (right e), q) | none ↦ none ]
+
+-- Whether a mask leaves only multiples of 32.
+abbrev pub evens : Exp → Bool
+evens e = elim (numbered (left e)) [ none ↦ false | some m ↦ elim (same e (duo 22 (num m.0) (right e))) [ none ↦ false | some _ ↦ eqb (m.0 % W % 32) 0 ] ]
+
+-- Whether it is a multiple of 32, by the way it is written.
+abbrev pub is_ceil : Exp → Bool
+is_ceil e = cond (elim (ceil_arg e) [ some _ ↦ true | none ↦ false ]) true (evens e)
+
+abbrev pub tame : Facts → Exp → Bool
+tame f e = narrow f 64 e
+
+-- One that may be a bit more, as a place in memory and a small number are.
+abbrev pub roomy : Facts → Exp → Bool
+roomy f e = broad f 65 e
+
+abbrev pub tame_ceil : Facts → Exp → Bool
+tame_ceil f e = elim (ceil_arg e) [ some p ↦ tame f p.0 | none ↦ false ]
+
+-- The words of a sum are below this, and the sum is below ROOM.
+abbrev pub EACH : ℕ
+EACH = 2 ^ 65
+abbrev pub ROOM : ℕ
+ROOM = 2 ^ 96
+
+abbrev pub fitting : Place → Option Place
+fitting p = cond (ltb (p.off + len p.base * EACH) ROOM) (some p) none
+
+abbrev pub alone : Facts → Exp → Option Place
+alone f e = cond (cond (roomy f e) true (tame_ceil f e)) (some (record { base = e ∷ []; off = 0 })) none
+
+abbrev pub merged : Option Place → Option Place → Option Place
+merged (some p) (some q) = fitting (record { base = p.base ++ q.base; off = p.off + q.off })
+merged _ _ = none
+
+abbrev pub all_ceil : List Exp → Bool
+all_ceil [] = true
+all_ceil (x ∷ xs) = is_ceil x && all_ceil xs
+
+-- One word that isn't a multiple of 32 may be rounded up, if 31 comes with it.
+abbrev pub round_first : Facts → List Exp → ℕ → Option Place
+round_first f [] n = none
+round_first f (x ∷ xs) n = cond (tame f x && (all_ceil xs && eqb (n % 32) 31)) (some (record { base = ceil x ∷ xs; off = n - 31 })) none
+
+abbrev pub floored : Facts → Option Place → Option Place
+floored f none = none
+floored f (some p) = cond (all_ceil p.base) (some (record { base = p.base; off = p.off / 32 * 32 })) (round_first f p.base p.off)
+
+abbrev pub place_or : Option Place → Option Place → Option Place
+place_or (some p) o = some p
+place_or none o = o
+
+abbrev pub is_floor : Exp → Bool
+is_floor e = elim (same e (num FLOOR)) [ some _ ↦ true | none ↦ false ]
+
+-- Whether this mask rounds the word down so. It may have fewer bits, if the word has no more.
+abbrev pub floors : Facts → Exp → Exp → Bool
+floors f a b = cond (is_floor a) true (elim (numbered a) [
+    some m ↦ let k : ℕ = log2 (m.0 + 32) in (leb 5 k && ltb k 256) && (eqb (2 ^ k) (m.0 + 32) && narrow f k b)
+  | none ↦ false ])
+
+-- A word as such a sum, if it is one. If its parts may be too long, but it isn't, it is one word.
+abbrev pub place_of : Facts → Exp → Option Place
+place_of f (num k) = cond (ltb k ROOM) (some (record { base = []; off = k })) none
+place_of f (duo o a b) = cond (eqb o 1) (place_or (merged (place_of f a) (place_of f b)) (alone f (duo o a b))) (cond (eqb o 22 && floors f a b) (place_or (floored f (place_of f b)) (alone f (duo o a b))) (alone f (duo o a b)))
+place_of f e = alone f e
+
+abbrev pub plus : List Exp → Exp
+plus [] = num 0
+plus (x ∷ []) = x
+plus (x ∷ y ∷ ys) = duo 1 x (plus (y ∷ ys))
+
+abbrev pub exp_of : Place → Exp
+exp_of p = elim p.base [ [] ↦ num p.off | ◌∷◌ x xs ↦ cond (eqb p.off 0) (plus p.base) (duo 1 (num p.off) (plus p.base)) ]
+
+-- One way to write an address.
+abbrev pub neat : Facts → Exp → Exp
+neat f e = elim (place_of f e) [ some p ↦ exp_of p | none ↦ e ]
+
+-- Whether x is no more than y.
+abbrev pub covers : Facts → Exp → Exp → Bool
+covers f x y = elim (same x y) [ some _ ↦ true | none ↦ elim (same (ceil x) y) [ some _ ↦ tame f x | none ↦ false ] ]
+
+abbrev pub or_else : Exp → Option (List Exp) → Option (List Exp)
+or_else y none = none
+or_else y (some ys) = some (y ∷ ys)
+
+-- What is left of a sum without one word that covers this one.
+abbrev pub take : Facts → Exp → List Exp → Option (List Exp)
+take f x [] = none
+take f x (y ∷ ys) = cond (covers f x y) (some ys) (or_else y (take f x ys))
+
+-- Whether the first sum is no more than the second.
+abbrev pub within : Facts → List Exp → List Exp → Bool
+within f [] ys = true
+within f (x ∷ xs) ys = elim (take f x ys) [ some zs ↦ within f xs zs | none ↦ false ]
+
+abbrev pub level : Facts → List Exp → List Exp → Bool
+level f xs ys = within f xs ys && within f ys xs
+
+-- Whether a fact says that `n` is at least `k`.
+abbrev pub says_least : Exp × ℕ → Exp → ℕ → Bool
+says_least p n k = elim (same p.0 n) [
+    some _ ↦ leb k (p.1 % W)
+  | none ↦ elim (numbered (right p.0)) [
+      some m ↦ elim (same p.0 (duo 16 n (num m.0))) [ some _ ↦ eqb p.1 0 && (ltb m.0 W && leb k m.0) | none ↦ false ]
+    | none ↦ elim (numbered (left p.0)) [
+        some m ↦ elim (same p.0 (duo 17 (num m.0) n)) [ some _ ↦ eqb p.1 0 && (ltb m.0 W && leb k m.0) | none ↦ false ]
+      | none ↦ false ] ] ]
+
+abbrev pub said_least : Facts → Exp → ℕ → Bool
+said_least [] n k = eqb k 0
+said_least (p ∷ f) n k = cond (says_least p n k) true (said_least f n k)
+
+abbrev pub at_least : Facts → Exp → ℕ → Bool
+at_least f n k = elim (numbered n) [ some v ↦ leb k (v.0 % W) | none ↦ said_least f n k ]
+
+-- Whether any word of the second sum is known to be enough for the first, which is a number.
+abbrev pub starts : Facts → ℕ → List Exp → ℕ → List Exp → Bool
+starts f a [] b (y ∷ ys) = cond (at_least f y (a - b)) true (starts f a [] b ys)
+starts f a _ b _ = false
+
+abbrev pub or_more : Exp → Option (List Exp) → Option (List Exp)
+or_more y none = none
+or_more y (some ys) = some (y ∷ ys)
+
+-- What is left of a sum without this word, and without all these.
+abbrev pub drop_one : Exp → List Exp → Option (List Exp)
+drop_one x [] = none
+drop_one x (y ∷ ys) = elim (same x y) [ some _ ↦ some ys | none ↦ or_more y (drop_one x ys) ]
+
+abbrev pub drop_all : List Exp → List Exp → Option (List Exp)
+drop_all [] ys = some ys
+drop_all (x ∷ xs) ys = elim (drop_one x ys) [ some zs ↦ drop_all xs zs | none ↦ none ]
+
+-- Whether a word is known to be at least so much. One that was rounded up may be more than what it was made of.
+abbrev pub reach : Facts → Exp → ℕ → Bool
+reach f y d = cond (at_least f y d) true (elim (ceil_arg y) [ some p ↦ tame f p.0 && at_least f p.0 (suc ((d - 1) / 32 * 32)) | none ↦ false ])
+
+abbrev pub one_reaches : Facts → List Exp → ℕ → Bool
+one_reaches f [] d = false
+one_reaches f (y ∷ ys) d = cond (reach f y d) true (one_reaches f ys d)
+
+-- Whether a fact says that a word of the second sum is so far behind the first, which is one word and a number.
+abbrev among : Exp → List Exp → Bool
+among y [] = false
+among y (z ∷ zs) = elim (same y z) [ some _ ↦ true | none ↦ among y zs ]
+abbrev says_behind : Facts → Exp × ℕ → Exp → ℕ → List Exp → ℕ → Bool
+says_behind f p x a T b = elim (numbered (left (right p.0))) [ none ↦ false
+  | some m ↦ elim (same p.0 (duo 16 (left p.0) (duo 1 (num m.0) x))) [ none ↦ false
+    | some _ ↦ (eqb p.1 0 && (ltb m.0 ROOM && leb a (m.0 + b))) && (among (left p.0) T && roomy f x) ] ]
+abbrev one_behind : Facts → Facts → Exp → ℕ → List Exp → ℕ → Bool
+one_behind f [] x a T b = false
+one_behind f (p ∷ g) x a T b = cond (says_behind f p x a T b) true (one_behind f g x a T b)
+abbrev said_behind : Facts → List Exp → ℕ → List Exp → ℕ → Bool
+said_behind f (x ∷ []) a T b = one_behind f f x a T b
+said_behind f _ a T b = false
+
+-- Whether the first is no more than the second, as that has one more word, which is enough, or as a fact says so.
+abbrev pub past : Facts → List Exp → ℕ → List Exp → ℕ → Bool
+past f S a T b = cond (elim (drop_all S T) [ some zs ↦ one_reaches f zs (a - b) | none ↦ false ]) true (said_behind f S a T b)
+
+-- What such a sum comes to at most.
+abbrev low_ceil : Facts → Exp → Bool
+low_ceil f e = elim (ceil_arg e) [ some p ↦ narrow f 40 p.0 | none ↦ false ]
+abbrev most_word : Facts → Exp → ℕ
+most_word f x = cond (tame f x) (2 ^ 64) (cond (tame_ceil f x) (2 ^ 64 + 32) EACH)
+abbrev pub most_of : Facts → List Exp → ℕ
+most_of f [] = 0
+most_of f (x ∷ xs) = cond (broad f 33 x) (2 ^ 33) (cond (cond (broad f 40 x) true (low_ceil f x)) (2 ^ 41) (cond (broad f 44 x) (2 ^ 44) (most_word f x))) + most_of f xs
+
+-- Whether the first is no more than the second.
+abbrev pub under : Facts → Place → Place → Bool
+under f p q = cond (leb p.off q.off && within f p.base q.base) true (
+  cond (leb (p.off + most_of f p.base) q.off) true (cond (starts f p.off p.base q.off q.base) true (said_behind f p.base p.off q.base q.off)))
+
+-- One if the first is more than the second, and zero if it isn't.
+abbrev pub ranked : Facts → Option Place → Option Place → Option ℕ
+ranked f (some p) (some q) = cond (under f p q) (some 0) (cond (under f (record { base = q.base; off = suc q.off }) p) (some 1) none)
+ranked f _ _ = none
+
+-- Whether the first is a number, and a fact says that the second is more.
+abbrev pub less_said : Facts → Exp → Exp → Bool
+less_said f a b = elim (numbered a) [ some v ↦ said_least f b (suc (v.0 % W)) | none ↦ false ]
+
+-- A term as a sum of another one and a number, which is 0 if it isn't written so.
+abbrev pub base_of : Exp → Exp × ℕ
+base_of (duo o a b) = elim (numbered a) [ none ↦ (duo o a b, 0) | some p ↦ cond (eqb o 1) (b, p.0 % W) (duo o a b, 0) ]
+base_of (num n) = (num 0, n % W)
+base_of e = (e, 0)
+
+-- Whether these are the same term with other numbers added.
+abbrev pub offset : Exp → Exp → Bool
+offset a b = elim (same (base_of a).0 (base_of b).0) [ some _ ↦ cond (eqb (base_of a).1 (base_of b).1) false true | none ↦ false ]
+
+-- That x isn't y with a number added that is less than 65536, unless they are the same.
+abbrev pub near : Exp → Exp → Exp
+near x y = duo 16 (duo 3 (duo 3 x y) (num 1)) (num 65535)
+
+-- Whether the facts say that this is 0.
+abbrev pub denied : Facts → Exp → Bool
+denied [] e = false
+denied (p ∷ f) e = cond (eqb p.1 0 && elim (same p.0 e) [ some _ ↦ true | none ↦ false ]) true (denied f e)
+
+-- Whether the facts keep these apart: sums of other terms and of small numbers.
+abbrev pub remote : Facts → Exp → Exp → Bool
+remote f a b = let x : Exp × ℕ = base_of a in let y : Exp × ℕ = base_of b in
+  cond (eqb x.1 y.1) (cond (denied f (duo 20 x.0 y.0)) true (denied f (duo 20 y.0 x.0)))
+    (cond (ltb x.1 y.1) (ltb (y.1 - x.1) 65536 && denied f (near x.0 y.0)) (ltb (x.1 - y.1) 65536 && denied f (near y.0 x.0)))
+
+-- What the facts say of this term.
+abbrev pub told : Facts → Exp → Option ℕ
+told [] e = none
+told (p ∷ f) e = elim (same p.0 e) [ some _ ↦ some (p.1 % W) | none ↦ told f e ]
+
+abbrev pub first_known : Option ℕ → Option ℕ → Option ℕ
+first_known (some v) q = some v
+first_known none q = q
+
+-- That a difference is more than zero, if the facts say that its first word is the larger one.
+abbrev pub positive : Facts → Exp → Exp → Option ℕ
+positive f a b = elim (same b (num 0)) [ none ↦ none | some _ ↦ elim (same a (duo 3 (left a) (right a))) [ none ↦ none
+  | some _ ↦ elim (told f (duo 17 (left a) (right a))) [ none ↦ none | some v ↦ cond (eqb v 1) (some 1) none ] ] ]
+
+-- What a comparison gives, if that is clear from the places or the facts. They may have it the other way round.
+abbrev pub decided : Facts → ℕ → Exp → Exp → Option ℕ
+decided f o a b = cond (eqb o 17) (first_known (ranked f (place_of f a) (place_of f b)) (first_known (told f (duo 16 b a)) (positive f a b)))
+  (cond (eqb o 16) (first_known (ranked f (place_of f b) (place_of f a)) (told f (duo 17 b a)))
+  (cond (eqb o 20 && cond (offset a b) true (cond (cond (less_said f a b) true (less_said f b a)) true (remote f a b))) (some 0) none))
+
+-- 32 bytes of a source, so far behind this address.
+abbrev pub number_place : ℕ → Option Place
+number_place d = cond (ltb d ROOM) (some (record { base = []; off = d })) none
+
+abbrev pub peek : Facts → Source → Exp → ℕ → Option Exp
+peek f r a d = elim (merged (place_of f a) (number_place d)) [
+    none ↦ none
+  | some p ↦ elim r [ sent ↦ some (input (exp_of p)) | coded ↦ some (code_at (exp_of p)) | answered i ↦ elim p.base [ [] ↦ some (reply i p.off) | ◌∷◌ x xs ↦ none ]  | theirs _ _ _ ↦ none ] ]
+
+floor-part : (k x : ℕ) → 5 ≤ k → x < 2 ^ k → bit_and (2 ^ k - 32) x ≡ x / 32 * 32
+floor-part k x l h =
+  let big : 32 ≤ 2 ^ k = pow-le-pow_right {n = 2} omega {i = 5} {j = k} l in
+  let s : bit_and x (bit_not k 31) + bit_and x 31 % 2 ^ k ≡ x % 2 ^ k = bit_and-bit_not-add k x 31 in
+  let low : bit_and x 31 ≡ x % 32 = bit_and-two-pow-sub-one 5 x in
+  let mask : bit_and (2 ^ k - 32) x ≡ bit_and x (bit_not k 31) = bit_and_comm (2 ^ k - 32) x ∙ ap (bit_and x) (omega big ∙ sym (bit_not_of_lt k 31 (omega big))) in
+  mask ∙ omega (s, ap (λ t. t % 2 ^ k) low, mod-eq_of_lt {n = x} {m = 2 ^ k} h, mod-eq_of_lt {n = x % 32} {m = 2 ^ k} (omega big))
+
+pub floor-is : (x : ℕ) → x < W → bit_and FLOOR x ≡ x / 32 * 32
+floor-is x h =
+  let s : bit_and x (bit_not 256 31) + bit_and x 31 % 2 ^ 256 ≡ x % 2 ^ 256 = bit_and-bit_not-add 256 x 31 in
+  let low : bit_and x 31 ≡ x % 32 = bit_and-two-pow-sub-one 5 x in
+  let mask : bit_and FLOOR x ≡ bit_and x (bit_not 256 31) = bit_and_comm FLOOR x in
+  omega (s, low, mask, h)
+
+mod _ {Rest : Type 0} (G : Scene Rest) where
+  abbrev pub sums : List Exp → ℕ
+  sums [] = 0
+  sums (x ∷ xs) = eval G x + sums xs
+
+  abbrev pub spot : Place → ℕ
+  spot p = p.off + sums p.base
+
+  abbrev pub Below : List Exp → Type 0
+  Below [] = Unit
+  Below (x ∷ xs) = (eval G x < EACH) × Below xs
+
+  abbrev pub Good : Place → Type 0
+  Good p = Below p.base × (p.off + len p.base * EACH < ROOM)
+
+  sums-app : (xs ys : List Exp) → sums (xs ++ ys) ≡ sums xs + sums ys
+  sums-app [] ys = omega
+  sums-app (x ∷ xs) ys = omega (sums-app xs ys)
+
+  below-app : (xs ys : List Exp) → Below xs → Below ys → Below (xs ++ ys)
+  below-app [] ys h k = k
+  below-app (x ∷ xs) ys h k = (h.0, below-app xs ys (h.1) k)
+
+  sums-small : (xs : List Exp) → Below xs → sums xs ≤ len xs * EACH
+  sums-small [] h = omega
+  sums-small (x ∷ xs) h = omega (h.0, sums-small xs (h.1))
+
+  pub good-small : (p : Place) → Good p → spot p < ROOM
+  good-small p g = omega (sums-small p.base (g.0), g.1)
+
+  all_ceil-is : (xs : List Exp) → Below xs → ((x : Exp) → is_ceil x ≡ true → eval G x % 32 ≡ 0) → all_ceil xs ≡ true → sums xs % 32 ≡ 0
+  all_ceil-is [] b k h = refl
+  all_ceil-is (x ∷ xs) b k h = let p : _ = both_true _ _ h in omega (k x (p.0), all_ceil-is xs (b.1) k (p.1))
+
+pub some-is : {A : Type 0} → (a b : A) → some a ≡ some b → a ≡ b
+some-is a b h = grind_qf h
+
+pub none-not : {A : Type 0} → (a : A) → none ≡ some a → ⊥
+none-not a h = grind_qf h
+
+-- What a test lets through.
+pub passes : {A : Type 0} → (t : Bool) → (o : Option A) → (a : A) → cond t o none ≡ some a → (t ≡ true) × (o ≡ some a)
+passes true o a h = (refl, h)
+passes false o a h = absurd (none-not a h)
+
+mod _ {Rest : Type 0} (G : Scene Rest) (fair : Fair G) where
+  abbrev val : Exp → ℕ
+  val = eval G
+
+  num-is : (n : ℕ) → n < W → val (num n) ≡ n
+  num-is n h = mod-eq_of_lt h
+
+  pub tame-is : (f : Facts) → Known G f → (x : Exp) → tame f x ≡ true → val x < 2 ^ 64
+  tame-is f kn x h = narrow-is G fair f kn 64 x h
+
+  ceil-up : (x : Exp) → val x < EACH → val (ceil x) ≡ up (val x)
+  unfolding binary
+  ceil-up x h = let y : ℕ = val x in
+    ap (bit_and FLOOR) (mod-eq_of_lt {n = 31 + y} {m = W} (omega h)) ∙ floor-is (31 + y) (omega h) ∙ ap (λ t. t / 32 * 32) {x = 31 + y} {y = y + 31} omega
+
+  pub ceil-is : (f : Facts) → Known G f → (x : Exp) → tame f x ≡ true → val (ceil x) ≡ up (val x)
+  ceil-is f kn x h = ceil-up x (omega (tame-is f kn x h))
+
+  pub floor-word : (x : ℕ) → x < W → binary 22 (FLOOR % W) x ≡ x / 32 * 32
+  unfolding binary
+  floor-word x h = floor-is x h
+
+  is_ceil-is : (x : Exp) → is_ceil x ≡ true → val x % 32 ≡ 0
+  unfolding binary
+  is_ceil-is x h = either (either_true _ _ h)
+    where
+      M : ℕ → ℕ
+      M m = m % W % 32
+      even : (m : ℕ) → x ≡ duo 22 (num m) (right x) → M m ≡ 0 → val x % 32 ≡ 0
+      even m q z = ap (λ t. val t % 32) q ∙ bit_and-mod-two-pow 5 (m % W) (val (right x)) ∙ ap (λ t. bit_and t (val (right x) % 32)) z ∙ zero-bit_and (val (right x) % 32)
+      masked : (m : ℕ) → (o : Option (x ≡ duo 22 (num m) (right x))) → elim o [ none ↦ false | some _ ↦ eqb (M m) 0 ] ≡ true → val x % 32 ≡ 0
+      masked m none h = absurd (grind_qf h)
+      masked m (some q) h = even m q ((eqb-eq-true_iff _ _).0 h)
+      second : (o : Option ((m : ℕ) × (left x ≡ num m))) → elim o [ none ↦ false | some m ↦ elim (same x (duo 22 (num m.0) (right x))) [ none ↦ false | some _ ↦ eqb (M (m.0)) 0 ] ] ≡ true → val x % 32 ≡ 0
+      second none h = absurd (grind_qf h)
+      second (some m) h = masked m.0 (same x (duo 22 (num m.0) (right x))) h
+      go : (o : Option ((n : Exp) × (x ≡ ceil n))) → elim o [ some _ ↦ true | none ↦ false ] ≡ true → val x % 32 ≡ 0
+      go none h = absurd (grind_qf h)
+      go (some p) h =
+        let z : ℕ = val (duo 1 (num 31) p.0) in
+        let e : val x ≡ z / 32 * 32 = ap val (p.1) ∙ floor-word z (eval-small G fair (duo 1 (num 31) p.0)) in
+        omega e
+      either : (elim (ceil_arg x) [ some _ ↦ true | none ↦ false ] ≡ true) ⊎ (evens x ≡ true) → val x % 32 ≡ 0
+      either (inl q) = go (ceil_arg x) q
+      either (inr q) = second (numbered (left x)) q
+
+  pub tame_ceil-is : (f : Facts) → Known G f → (x : Exp) → tame_ceil f x ≡ true → val x < EACH
+  tame_ceil-is f kn x h = go (ceil_arg x) h
+    where
+      go : (o : Option ((n : Exp) × (x ≡ ceil n))) → elim o [ some p ↦ tame f p.0 | none ↦ false ] ≡ true → val x < EACH
+      go none h = absurd (grind_qf h)
+      go (some p) h = omega (ap val (p.1) ∙ ceil-is f kn p.0 h, tame-is f kn p.0 h)
+
+  -- What a sum that was found is.
+  abbrev pub Sum : ℕ → Option Place → Type 0
+  Sum n o = (p : Place) → o ≡ some p → (n ≡ spot G p) × Good G p
+
+  pub sum-of : (n : ℕ) → (p : Place) → n ≡ spot G p → Good G p → Sum n (some p)
+  sum-of n p h g q e = subst (λ t. (n ≡ spot G t) × Good G t) (some-is p q e) (h, g)
+
+  alone-is : (f : Facts) → Known G f → (e : Exp) → Sum (val e) (alone f e)
+  alone-is f kn e q h =
+    let r : _ = passes (cond (roomy f e) true (tame_ceil f e)) _ q h in
+    let l : val e < EACH = either (either_true _ _ (r.0)) in
+    sum-of (val e) _ omega ((l, tt), omega) q (r.1)
+    where
+      either : ((roomy f e ≡ true) ⊎ (tame_ceil f e ≡ true)) → val e < EACH
+      either (inl h) = broad-is G fair f kn 65 e h
+      either (inr h) = tame_ceil-is f kn e h
+
+  pub merged-is : (n m : ℕ) → (o q : Option Place) → Sum n o → Sum m q → Sum (n + m) (merged o q)
+  merged-is n m none q h k p e = absurd (none-not p e)
+  merged-is n m (some a) none h k p e = absurd (none-not p e)
+  merged-is n m (some a) (some b) h k p e =
+    let r : _ = passes (ltb (a.off + b.off + len (a.base ++ b.base) * EACH) ROOM) _ p e in
+    let x : _ = h a refl in let y : _ = k b refl in
+    sum-of (n + m) _ (omega (x.0, y.0, sums-app G a.base b.base)) (below-app G a.base b.base (x.1.0) (y.1.0), (ltb-eq-true_iff _ _).0 (r.0)) p (r.1)
+
+  round_first-is : (f : Facts) → Known G f → (xs : List Exp) → (n : ℕ) → Good G (record { base = xs; off = n }) → Sum ((n + sums G xs) / 32 * 32) (round_first f xs n)
+  round_first-is f kn [] n g p e = absurd (none-not p e)
+  round_first-is f kn (x ∷ xs) n g p e =
+    let r : _ = passes (tame f x && (all_ceil xs && eqb (n % 32) 31)) _ p e in
+    let a : _ = both_true _ _ (r.0) in let b : _ = both_true _ _ (a.1) in
+    let tamed : val x < 2 ^ 64 = tame-is f kn x (a.0) in
+    let c : val (ceil x) ≡ up (val x) = ceil-is f kn x (a.0) in
+    let even : sums G xs % 32 ≡ 0 = all_ceil-is G xs (g.0.1) is_ceil-is (b.0) in
+    let last : n % 32 ≡ 31 = (eqb-eq-true_iff _ _).0 (b.1) in
+    sum-of _ _ (omega (c, even, last)) ((omega (c, tamed), g.0.1), omega (g.1)) p (r.1)
+
+  floored-is : (f : Facts) → Known G f → (n : ℕ) → (o : Option Place) → Sum n o → Sum (n / 32 * 32) (floored f o)
+  floored-is f kn n none h p e = absurd (none-not p e)
+  floored-is f kn n (some a) h p e =
+    let x : _ = h a refl in
+    by_case _ (all_ceil a.base)
+      (λ q. let even : sums G a.base % 32 ≡ 0 = all_ceil-is G a.base (x.1.0) is_ceil-is q in
+        sum-of _ _ (omega (x.0, even)) (x.1.0, omega (x.1.1)) p (subst (λ t. cond t (some (record { base = a.base; off = a.off / 32 * 32 })) (round_first f a.base a.off) ≡ some p) q e))
+      (λ q. subst (λ t. (t / 32 * 32 ≡ spot G p) × Good G p) (sym (x.0)) (round_first-is f kn a.base a.off (x.1) p
+        (subst (λ t. cond t (some (record { base = a.base; off = a.off / 32 * 32 })) (round_first f a.base a.off) ≡ some p) q e)))
+
+  place_or-is : (n : ℕ) → (o q : Option Place) → Sum n o → Sum n q → Sum n (place_or o q)
+  place_or-is n (some a) q h k = h
+  place_or-is n none q h k = k
+
+  is_floor-is : (a : Exp) → is_floor a ≡ true → val a ≡ FLOOR
+  is_floor-is a h = go (same a (num FLOOR)) h
+    where
+      go : (o : Option (a ≡ num FLOOR)) → elim o [ some _ ↦ true | none ↦ false ] ≡ true → val a ≡ FLOOR
+      go none h = absurd (grind_qf h)
+      go (some p) h = ap val p
+
+  floors-is : (f : Facts) → Known G f → (a b : Exp) → floors f a b ≡ true → binary 22 (val a) (val b) ≡ val b / 32 * 32
+  unfolding binary
+  floors-is f kn a b h = first (either_true (is_floor a) _ h)
+    where
+      Some : Option ((m : ℕ) × (a ≡ num m)) → Bool
+      Some o = elim o [ some m ↦ let k : ℕ = log2 (m.0 + 32) in (leb 5 k && ltb k 256) && (eqb (2 ^ k) (m.0 + 32) && narrow f k b) | none ↦ false ]
+      other : (o : Option ((m : ℕ) × (a ≡ num m))) → Some o ≡ true → bit_and (val a) (val b) ≡ val b / 32 * 32
+      other none h = absurd (grind_qf h)
+      other (some m) h =
+        let k : ℕ = log2 (m.0 + 32) in
+        let x : _ = both_true _ _ h in let y : _ = both_true _ _ (x.0) in let z : _ = both_true _ _ (x.1) in
+        let k5 : 5 ≤ k = (leb-eq-true_iff 5 k).0 (y.0) in let ku : k < 256 = (ltb-eq-true_iff k 256).0 (y.1) in
+        let e : 2 ^ k ≡ m.0 + 32 = (eqb-eq-true_iff _ _).0 (z.0) in
+        let l : 2 ^ k ≤ W = pow-le-pow_right {n = 2} omega {i = k} {j = 256} (omega ku) in
+        let v : val a ≡ 2 ^ k - 32 = ap val (m.1) ∙ mod-eq_of_lt {n = m.0} {m = W} (omega (e, l)) ∙ omega e in
+        ap (λ t. bit_and t (val b)) v ∙ floor-part k (val b) k5 (narrow-is G fair f kn k b (z.1))
+      first : (is_floor a ≡ true) ⊎ (Some (numbered a) ≡ true) → bit_and (val a) (val b) ≡ val b / 32 * 32
+      first (inl q) = ap (λ t. bit_and t (val b)) (is_floor-is a q) ∙ floor-is (val b) (eval-small G fair b)
+      first (inr q) = other (numbered a) q
+
+  pub place-is : (f : Facts) → Known G f → (e : Exp) → Sum (val e) (place_of f e)
+  unfolding binary
+  place-is f kn (num k) p h =
+    let r : _ = passes (ltb k ROOM) _ p h in let l : k < ROOM = (ltb-eq-true_iff _ _).0 (r.0) in
+    sum-of _ _ (num-is k (omega l) ∙ omega) (tt, omega l) p (r.1)
+  place-is f kn (duo o a b) p h =
+    by_case _ (eqb o 1)
+      (λ q. place_or-is (val (duo o a b)) (merged (place_of f a) (place_of f b)) (alone f (duo o a b))
+          (λ p h. let s : _ = merged-is (val a) (val b) _ _ (place-is f kn a) (place-is f kn b) p h in
+            ((λ i. binary ((eqb-eq-true_iff o 1).0 q i) (val a) (val b)) ∙ mod-eq_of_lt {n = val a + val b} {m = W} (omega (s.0, good-small G p (s.1))) ∙ s.0, s.1))
+          (alone-is f kn (duo o a b)) p (subst (λ t. cond t added (last (eqb o 22 && floors f a b)) ≡ some p) q h))
+      (λ q. let h1 : last (eqb o 22 && floors f a b) ≡ some p = subst (λ t. cond t added (last (eqb o 22 && floors f a b)) ≡ some p) q h in
+        by_case _ (eqb o 22 && floors f a b)
+          (λ r. let t : _ = both_true _ _ r in
+            let v : val (duo o a b) ≡ val b / 32 * 32 = (λ i. binary ((eqb-eq-true_iff o 22).0 (t.0) i) (val a) (val b)) ∙ floors-is f kn a b (t.1) in
+            place_or-is (val (duo o a b)) (floored f (place_of f b)) (alone f (duo o a b))
+              (subst (λ n. Sum n (floored f (place_of f b))) (sym v) (floored-is f kn (val b) _ (place-is f kn b))) (alone-is f kn (duo o a b))
+              p (subst (λ t. last t ≡ some p) r h1))
+          (λ r. alone-is f kn (duo o a b) p (subst (λ t. last t ≡ some p) r h1)))
+    where
+      added : Option Place
+      added = place_or (merged (place_of f a) (place_of f b)) (alone f (duo o a b))
+      last : Bool → Option Place
+      last t = cond t (place_or (floored f (place_of f b)) (alone f (duo o a b))) (alone f (duo o a b))
+  place-is f kn (atom i) p h = alone-is f kn (atom i) p h
+  place-is f kn (input a) p h = alone-is f kn (input a) p h
+  place-is f kn (code_at a) p h = alone-is f kn (code_at a) p h
+  place-is f kn (recalled a) p h = alone-is f kn (recalled a) p h
+  place-is f kn (held k a) p h = alone-is f kn (held k a) p h
+  place-is f kn (kept k a) p h = alone-is f kn (kept k a) p h
+  place-is f kn (got i) p h = alone-is f kn (got i) p h
+  place-is f kn (long i) p h = alone-is f kn (long i) p h
+  place-is f kn (reply i a) p h = alone-is f kn (reply i a) p h
+  place-is f kn (uno o a) p h = alone-is f kn (uno o a) p h
+  place-is f kn (trio o a b m) p h = alone-is f kn (trio o a b m) p h
+  place-is f kn (hashed d) p h = alone-is f kn (hashed d) p h
+  place-is f kn (asked o a k i) p h = alone-is f kn (asked o a k i) p h
+  place-is f kn (named k a) p h = alone-is f kn (named k a) p h
+
+  add-is : (a b : Exp) → val a + val b < W → val (duo 1 a b) ≡ val a + val b
+  unfolding binary
+  add-is a b h = mod-eq_of_lt h
+
+  plus-is : (xs : List Exp) → sums G xs < W → val (plus xs) ≡ sums G xs
+  plus-is [] h = refl
+  plus-is (x ∷ []) h = omega
+  plus-is (x ∷ y ∷ ys) h = let r : val (plus (y ∷ ys)) ≡ sums G (y ∷ ys) = plus-is (y ∷ ys) (omega h) in add-is x (plus (y ∷ ys)) (omega (r, h)) ∙ omega r
+
+  pub exp_of-is : (p : Place) → Good G p → val (exp_of p) ≡ spot G p
+  exp_of-is p g = go p.base p.off (good-small G p g)
+    where
+      go : (xs : List Exp) → (n : ℕ) → n + sums G xs < ROOM → val (exp_of (record { base = xs; off = n })) ≡ n + sums G xs
+      go [] n h = num-is n (omega h) ∙ omega
+      go (x ∷ xs) n h =
+        let r : val (plus (x ∷ xs)) ≡ sums G (x ∷ xs) = plus-is (x ∷ xs) (omega h) in
+        by_case _ (eqb n 0)
+          (λ q. ap (λ t. val (cond t (plus (x ∷ xs)) (duo 1 (num n) (plus (x ∷ xs))))) q ∙ omega (r, (eqb-eq-true_iff n 0).0 q))
+          (λ q. ap (λ t. val (cond t (plus (x ∷ xs)) (duo 1 (num n) (plus (x ∷ xs))))) q
+            ∙ add-is (num n) (plus (x ∷ xs)) (omega (r, h, num-is n (omega h))) ∙ omega (r, num-is n (omega h)))
+
+  pub neat-is : (f : Facts) → Known G f → (e : Exp) → val (neat f e) ≡ val e
+  neat-is f kn e = go (place_of f e) (place-is f kn e)
+    where
+      go : (o : Option Place) → Sum (val e) o → val (elim o [ some p ↦ exp_of p | none ↦ e ]) ≡ val e
+      go none h = refl
+      go (some p) h = let r : _ = h p refl in exp_of-is p (r.1) ∙ sym (r.0)
+
+  covers-is : (f : Facts) → Known G f → (x y : Exp) → covers f x y ≡ true → val x ≤ val y
+  covers-is f kn x y h = go (same x y) h
+    where
+      go2 : (o : Option (ceil x ≡ y)) → elim o [ some _ ↦ tame f x | none ↦ false ] ≡ true → val x ≤ val y
+      go2 none h = absurd (grind_qf h)
+      go2 (some p) h = omega (ap val p, ceil-is f kn x h)
+      go : (o : Option (x ≡ y)) → elim o [ some _ ↦ true | none ↦ elim (same (ceil x) y) [ some _ ↦ tame f x | none ↦ false ] ] ≡ true → val x ≤ val y
+      go (some p) h = omega (ap val p)
+      go none h = go2 (same (ceil x) y) h
+
+  take-is : (f : Facts) → Known G f → (x : Exp) → (ys zs : List Exp) → take f x ys ≡ some zs → val x + sums G zs ≤ sums G ys
+  take-is f kn x [] zs h = absurd (none-not zs h)
+  take-is f kn x (y ∷ ys) zs h =
+    by_case _ (covers f x y)
+      (λ q. omega (ap (sums G) (some-is ys zs (subst (λ t. cond t (some ys) (or_else y (take f x ys)) ≡ some zs) q h)), covers-is f kn x y q))
+      (λ q. go (take f x ys) (take-is f kn x ys) (subst (λ t. cond t (some ys) (or_else y (take f x ys)) ≡ some zs) q h))
+    where
+      go : (o : Option (List Exp)) → ((us : List Exp) → o ≡ some us → val x + sums G us ≤ sums G ys) → or_else y o ≡ some zs → val x + sums G zs ≤ sums G (y ∷ ys)
+      go none k h = absurd (none-not zs h)
+      go (some us) k h = omega (ap (sums G) (some-is (y ∷ us) zs h), k us refl)
+
+  pub within-is : (f : Facts) → Known G f → (xs ys : List Exp) → within f xs ys ≡ true → sums G xs ≤ sums G ys
+  within-is f kn [] ys h = omega
+  within-is f kn (x ∷ xs) ys h = go (within-is f kn xs) (take f x ys) (take-is f kn x ys) h
+    where
+      go : ((us : List Exp) → within f xs us ≡ true → sums G xs ≤ sums G us) → (o : Option (List Exp)) → ((us : List Exp) → o ≡ some us → val x + sums G us ≤ sums G ys) → elim o [ some zs ↦ within f xs zs | none ↦ false ] ≡ true → val x + sums G xs ≤ sums G ys
+      go rest none k h = absurd (grind_qf h)
+      go rest (some us) k h = omega (k us refl, rest us h)
+
+  pub level-is : (f : Facts) → Known G f → (xs ys : List Exp) → level f xs ys ≡ true → sums G xs ≡ sums G ys
+  level-is f kn xs ys h = let p : _ = both_true _ _ h in omega (within-is f kn xs ys (p.0), within-is f kn ys xs (p.1))
+
+  says_least-is : (p : Exp × ℕ) → val p.0 ≡ p.1 % W → (n : Exp) → (k : ℕ) → says_least p n k ≡ true → k ≤ val n
+  says_least-is p kn n k h = go (same p.0 n) h
+    where
+      bound : (m : ℕ) → (e : Exp) → p.0 ≡ e → (val e ≡ 0 → m < W → m ≤ val n) → (eqb p.1 0 && (ltb m W && leb k m)) ≡ true → k ≤ val n
+      bound m e q f h = let a : _ = both_true _ _ h in let b : _ = both_true _ _ (a.1) in
+        omega (f (sym (ap val q) ∙ kn ∙ ap (λ t. t % W) ((eqb-eq-true_iff p.1 0).0 (a.0))) ((ltb-eq-true_iff m W).0 (b.0)), (leb-eq-true_iff k m).0 (b.1))
+      third : (o : Option ((m : ℕ) × (left p.0 ≡ num m))) → elim o [ some m ↦ elim (same p.0 (duo 17 (num m.0) n)) [ some _ ↦ eqb p.1 0 && (ltb m.0 W && leb k m.0) | none ↦ false ] | none ↦ false ] ≡ true → k ≤ val n
+      third none h = absurd (grind_qf h)
+      third (some m) h = inner (same p.0 (duo 17 (num m.0) n)) h
+        where
+          inner : (o : Option (p.0 ≡ duo 17 (num m.0) n)) → elim o [ some _ ↦ eqb p.1 0 && (ltb m.0 W && leb k m.0) | none ↦ false ] ≡ true → k ≤ val n
+          inner none h = absurd (grind_qf h)
+          inner (some q) h = bound m.0 _ q (λ z l. subst (λ t. t ≤ val n) (num-is m.0 l) (more-not (val (num m.0)) (val n) z)) h
+      second : (o : Option ((m : ℕ) × (right p.0 ≡ num m))) → elim o [
+          some m ↦ elim (same p.0 (duo 16 n (num m.0))) [ some _ ↦ eqb p.1 0 && (ltb m.0 W && leb k m.0) | none ↦ false ]
+        | none ↦ elim (numbered (left p.0)) [ some m ↦ elim (same p.0 (duo 17 (num m.0) n)) [ some _ ↦ eqb p.1 0 && (ltb m.0 W && leb k m.0) | none ↦ false ] | none ↦ false ] ] ≡ true → k ≤ val n
+      second none h = third (numbered (left p.0)) h
+      second (some m) h = inner (same p.0 (duo 16 n (num m.0))) h
+        where
+          inner : (o : Option (p.0 ≡ duo 16 n (num m.0))) → elim o [ some _ ↦ eqb p.1 0 && (ltb m.0 W && leb k m.0) | none ↦ false ] ≡ true → k ≤ val n
+          inner none h = absurd (grind_qf h)
+          inner (some q) h = bound m.0 _ q (λ z l. subst (λ t. t ≤ val n) (num-is m.0 l) (less-not (val n) (val (num m.0)) z)) h
+      go : (o : Option (p.0 ≡ n)) → elim o [
+            some _ ↦ leb k (p.1 % W)
+          | none ↦ elim (numbered (right p.0)) [
+              some m ↦ elim (same p.0 (duo 16 n (num m.0))) [ some _ ↦ eqb p.1 0 && (ltb m.0 W && leb k m.0) | none ↦ false ]
+            | none ↦ elim (numbered (left p.0)) [
+                some m ↦ elim (same p.0 (duo 17 (num m.0) n)) [ some _ ↦ eqb p.1 0 && (ltb m.0 W && leb k m.0) | none ↦ false ]
+              | none ↦ false ] ] ] ≡ true → k ≤ val n
+      go (some q) h = omega ((leb-eq-true_iff k (p.1 % W)).0 h, kn, ap val q)
+      go none h = second (numbered (right p.0)) h
+
+  said_least-is : (f : Facts) → Known G f → (n : Exp) → (k : ℕ) → said_least f n k ≡ true → k ≤ val n
+  said_least-is [] kn n k h = omega ((eqb-eq-true_iff k 0).0 h)
+  said_least-is (p ∷ f) kn n k h = go (said_least-is f (kn.1) n k) (either_true (says_least p n k) (said_least f n k) h)
+    where
+      go : (said_least f n k ≡ true → k ≤ val n) → (says_least p n k ≡ true) ⊎ (said_least f n k ≡ true) → k ≤ val n
+      go rest (inl q) = says_least-is p (kn.0) n k q
+      go rest (inr q) = rest q
+
+  pub at_least-is : (f : Facts) → Known G f → (n : Exp) → (k : ℕ) → at_least f n k ≡ true → k ≤ val n
+  at_least-is f kn n k h = go (numbered n) h
+    where
+      go : (o : Option ((v : ℕ) × (n ≡ num v))) → elim o [ some v ↦ leb k (v.0 % W) | none ↦ said_least f n k ] ≡ true → k ≤ val n
+      go none h = said_least-is f kn n k h
+      go (some v) h = omega ((leb-eq-true_iff k (v.0 % W)).0 h, ap val (v.1))
+
+  number_place-is : (d : ℕ) → Sum d (number_place d)
+  number_place-is d p h = let r : _ = passes (ltb d ROOM) _ p h in sum-of d _ omega (tt, omega ((ltb-eq-true_iff d ROOM).0 (r.0))) p (r.1)
+
+  pub peek-is : (f : Facts) → Known G f → (r : Source) → (a : Exp) → (d : ℕ) → (x : Exp) → peek f r a d ≡ some x → val x ≡ fetch 32 (bytes_from G r) (val a + d)
+  peek-is f kn r a d x h = go (merged (place_of f a) (number_place d)) (merged-is (val a) d (place_of f a) (number_place d) (place-is f kn a) (number_place-is d)) r h
+    where
+      go : (o : Option Place) → Sum (val a + d) o → (r : Source) → elim o [
+            none ↦ none
+          | some p ↦ elim r [ sent ↦ some (input (exp_of p)) | coded ↦ some (code_at (exp_of p)) | answered i ↦ elim p.base [ [] ↦ some (reply i p.off) | ◌∷◌ x xs ↦ none ]  | theirs _ _ _ ↦ none ] ] ≡ some x → val x ≡ fetch 32 (bytes_from G r) (val a + d)
+      go none k r h = absurd (none-not x h)
+      go (some p) k sent h = let s : _ = k p refl in ap val (sym (some-is _ x h)) ∙ ap (fetch 32 G.call.input) (exp_of-is p (s.1) ∙ sym (s.0))
+      go (some p) k coded h = let s : _ = k p refl in ap val (sym (some-is _ x h)) ∙ ap (fetch 32 G.call.code) (exp_of-is p (s.1) ∙ sym (s.0))
+      go (some p) k (theirs _ _ _) h = absurd (none-not x h)
+      go (some p) k (answered i) h = let s : _ = k p refl in numbers p.base p.off (s.0) h
+        where
+          numbers : (b : List Exp) → (n : ℕ) → val a + d ≡ n + sums G b → elim b [ [] ↦ some (reply i n) | ◌∷◌ x xs ↦ none ] ≡ some x → val x ≡ fetch 32 (G.answers i).bytes (val a + d)
+          numbers [] n e h = ap val (sym (some-is _ x h)) ∙ ap (fetch 32 (G.answers i).bytes) {x = n} {y = val a + d} omega
+          numbers (y ∷ ys) n e h = absurd (none-not x h)
+
+  starts-is : (f : Facts) → Known G f → (a : ℕ) → (xs : List Exp) → (b : ℕ) → (ys : List Exp) → starts f a xs b ys ≡ true → a + sums G xs ≤ b + sums G ys
+  starts-is f kn a [] b (y ∷ ys) h = go (either_true _ _ h) (starts-is f kn a [] b ys)
+    where
+      go : (at_least f y (a - b) ≡ true) ⊎ (starts f a [] b ys ≡ true) → (starts f a [] b ys ≡ true → a + 0 ≤ b + sums G ys) → a + 0 ≤ b + sums G (y ∷ ys)
+      go (inl q) rest = omega (at_least-is f kn y (a - b) q)
+      go (inr q) rest = omega (rest q)
+  starts-is f kn a [] b [] h = absurd (grind_qf h)
+  starts-is f kn a (x ∷ xs) b [] h = absurd (grind_qf h)
+  starts-is f kn a (x ∷ xs) b (y ∷ ys) h = absurd (grind_qf h)
+
+  pub most_of-is : (f : Facts) → Known G f → (xs : List Exp) → Below G xs → sums G xs ≤ most_of f xs
+  most_of-is f kn [] b = omega
+  most_of-is f kn (x ∷ xs) b = least (broad f 33 x) refl (most_of-is f kn xs (b.1))
+    where
+      rounded : (k : ℕ) → k ≤ 64 → (o : Option ((n : Exp) × (x ≡ ceil n))) → elim o [ some p ↦ narrow f k p.0 | none ↦ false ] ≡ true → eval G x ≤ 2 ^ k + 32
+      rounded k l none h = absurd (grind_qf h)
+      rounded k l (some p) h = let v : eval G p.0 < 2 ^ k = narrow-is G fair f kn k p.0 h in let w : 2 ^ k ≤ 2 ^ 64 = pow-le-pow_right {n = 2} omega {i = k} {j = 64} l in
+        omega (ap (eval G) (p.1) ∙ ceil-up p.0 (omega (v, w)), v)
+      less : (t : Bool) → tame_ceil f x ≡ t → eval G x ≤ cond t (2 ^ 64 + 32) EACH
+      less true q = rounded 64 omega (ceil_arg x) q
+      less false q = omega (b.0)
+      more : (t : Bool) → tame f x ≡ t → eval G x ≤ cond t (2 ^ 64) (cond (tame_ceil f x) (2 ^ 64 + 32) EACH)
+      more true q = omega (tame-is f kn x q)
+      more false q = less (tame_ceil f x) refl
+      low : (broad f 40 x ≡ true) ⊎ (low_ceil f x ≡ true) → eval G x ≤ 2 ^ 41
+      low (inl q) = omega (broad-is G fair f kn 40 x q)
+      low (inr q) = omega (rounded 40 omega (ceil_arg x) q)
+      paid : (t : Bool) → broad f 44 x ≡ t → eval G x ≤ cond t (2 ^ 44) (most_word f x)
+      paid true q = omega (broad-is G fair f kn 44 x q)
+      paid false q = more (tame f x) refl
+      little : (t : Bool) → cond (broad f 40 x) true (low_ceil f x) ≡ t → eval G x ≤ cond t (2 ^ 41) (cond (broad f 44 x) (2 ^ 44) (most_word f x))
+      little true q = low (either_true _ _ q)
+      little false q = paid (broad f 44 x) refl
+      least : (t : Bool) → broad f 33 x ≡ t → sums G xs ≤ most_of f xs → sums G (x ∷ xs) ≤ cond t (2 ^ 33) (cond (cond (broad f 40 x) true (low_ceil f x)) (2 ^ 41) (cond (broad f 44 x) (2 ^ 44) (most_word f x))) + most_of f xs
+      least true q l = omega (broad-is G fair f kn 33 x q, l)
+      least false q l = omega (little _ refl, l)
+
+  among-is : (y : Exp) → (T : List Exp) → among y T ≡ true → val y ≤ sums G T
+  among-is y [] h = absurd (grind_qf h)
+  among-is y (z ∷ zs) h = go (same y z) h (among-is y zs)
+    where
+      go : (o : Option (y ≡ z)) → elim o [ some _ ↦ true | none ↦ among y zs ] ≡ true → (among y zs ≡ true → val y ≤ sums G zs) → val y ≤ sums G (z ∷ zs)
+      go (some q) h k = omega (ap val q)
+      go none h k = omega (k h)
+
+  -- A number and a word that don't go over.
+  no_more-than : (m x y : ℕ) → m < ROOM → x < EACH → binary 1 (m % W) x ≤ y → m + x ≤ y
+  unfolding binary
+  no_more-than m x y a b h = omega (a, b, h)
+
+  says_behind-is : (f : Facts) → Known G f → (p : Exp × ℕ) → val p.0 ≡ p.1 % W → (x : Exp) → (a : ℕ) → (T : List Exp) → (b : ℕ) → says_behind f p x a T b ≡ true → a + val x ≤ b + sums G T
+  says_behind-is f kn p kp x a T b h = go (numbered (left (right p.0))) h
+    where
+      go : (o : Option ((v : ℕ) × (left (right p.0) ≡ num v))) → elim o [ none ↦ false
+        | some m ↦ elim (same p.0 (duo 16 (left p.0) (duo 1 (num m.0) x))) [ none ↦ false
+          | some _ ↦ (eqb p.1 0 && (ltb m.0 ROOM && leb a (m.0 + b))) && (among (left p.0) T && roomy f x) ] ] ≡ true → a + val x ≤ b + sums G T
+      go none h = absurd (grind_qf h)
+      go (some m) h = inner (same p.0 (duo 16 (left p.0) (duo 1 (num m.0) x))) h
+        where
+          inner : (o : Option (p.0 ≡ duo 16 (left p.0) (duo 1 (num m.0) x))) → elim o [ none ↦ false
+            | some _ ↦ (eqb p.1 0 && (ltb m.0 ROOM && leb a (m.0 + b))) && (among (left p.0) T && roomy f x) ] ≡ true → a + val x ≤ b + sums G T
+          inner none h = absurd (grind_qf h)
+          inner (some q) h = let u : _ = both_true _ _ h in let v : _ = both_true _ _ (u.0) in let w : _ = both_true _ _ (v.1) in let z : _ = both_true _ _ (u.1) in
+            let none_less : binary 16 (val (left p.0)) (binary 1 (m.0 % W) (val x)) ≡ 0 = sym (ap val q) ∙ kp ∙ ap (λ t. t % W) ((eqb-eq-true_iff p.1 0).0 (v.0)) in
+            omega (no_more-than m.0 (val x) (val (left p.0)) ((ltb-eq-true_iff _ _).0 (w.0)) (broad-is G fair f kn 65 x (z.1)) (less-not _ _ none_less),
+              (leb-eq-true_iff _ _).0 (w.1), among-is (left p.0) T (z.0))
+
+  one_behind-is : (f : Facts) → Known G f → (g : Facts) → Known G g → (x : Exp) → (a : ℕ) → (T : List Exp) → (b : ℕ) → one_behind f g x a T b ≡ true → a + val x ≤ b + sums G T
+  one_behind-is f kn [] kg x a T b h = absurd (grind_qf h)
+  one_behind-is f kn (p ∷ g) kg x a T b h = go (either_true _ _ h) (one_behind-is f kn g (kg.1) x a T b)
+    where
+      go : (says_behind f p x a T b ≡ true) ⊎ (one_behind f g x a T b ≡ true) → (one_behind f g x a T b ≡ true → a + val x ≤ b + sums G T) → a + val x ≤ b + sums G T
+      go (inl h) k = says_behind-is f kn p (kg.0) x a T b h
+      go (inr h) k = k h
+
+  said_behind-is : (f : Facts) → Known G f → (S : List Exp) → (a : ℕ) → (T : List Exp) → (b : ℕ) → said_behind f S a T b ≡ true → a + sums G S ≤ b + sums G T
+  said_behind-is f kn [] a T b h = absurd (grind_qf h)
+  said_behind-is f kn (x ∷ []) a T b h = omega (one_behind-is f kn f kn x a T b h)
+  said_behind-is f kn (x ∷ y ∷ ys) a T b h = absurd (grind_qf h)
+
+  under-is : (f : Facts) → Known G f → (p q : Place) → Below G p.base → under f p q ≡ true → spot G p ≤ spot G q
+  under-is f kn p q b h = go (either_true (leb p.off q.off && within f p.base q.base) _ h)
+    where
+      Last : Bool
+      Last = cond (starts f p.off p.base q.off q.base) true (said_behind f p.base p.off q.base q.off)
+      least : (starts f p.off p.base q.off q.base ≡ true) ⊎ (said_behind f p.base p.off q.base q.off ≡ true) → spot G p ≤ spot G q
+      least (inl r) = starts-is f kn p.off p.base q.off q.base r
+      least (inr r) = said_behind-is f kn p.base p.off q.base q.off r
+      last : (leb (p.off + most_of f p.base) q.off ≡ true) ⊎ (Last ≡ true) → spot G p ≤ spot G q
+      last (inl r) = omega ((leb-eq-true_iff _ _).0 r, most_of-is f kn p.base b)
+      last (inr r) = least (either_true _ _ r)
+      go : ((leb p.off q.off && within f p.base q.base) ≡ true) ⊎ (cond (leb (p.off + most_of f p.base) q.off) true Last ≡ true) → spot G p ≤ spot G q
+      go (inl r) = let t : _ = both_true _ _ r in omega ((leb-eq-true_iff _ _).0 (t.0), within-is f kn p.base q.base (t.1))
+      go (inr r) = last (either_true (leb (p.off + most_of f p.base) q.off) _ r)
+
+  some-nat : (a b : ℕ) → some a ≡ some b → a ≡ b
+  some-nat a b h = grind_qf h
+
+  ranked-is : (f : Facts) → Known G f → (n m : ℕ) → (o q : Option Place) → Sum n o → Sum m q → (v : ℕ) → ranked f o q ≡ some v → lifter.World.bit (ltb m n) ≡ v
+  ranked-is f kn n m none q h k v e = absurd (grind_qf e)
+  ranked-is f kn n m (some p) none h k v e = absurd (grind_qf e)
+  ranked-is f kn n m (some p) (some q) h k v e =
+    let x : _ = h p refl in let y : _ = k q refl in
+    by_case _ (under f p q)
+      (λ t. ap lifter.World.bit ((ltb-eq-false_iff m n).1 (omega (x.0, y.0, under-is f kn p q (x.1.0) t)))
+        ∙ some-nat 0 v (subst (λ t. cond t (some 0) (cond (under f more p) (some 1) none) ≡ some v) t e))
+      (λ t. let r : _ = passes (under f more p) (some 1) v (subst (λ t. cond t (some 0) (cond (under f more p) (some 1) none) ≡ some v) t e) in
+        ap lifter.World.bit ((ltb-eq-true_iff m n).1 (omega (x.0, y.0, under-is f kn more p (y.1.0) (r.0)))) ∙ some-nat 1 v (r.1))
+    where
+      more : Place
+      more = record { base = q.base; off = suc q.off }
+
+  pub less_said-is : (f : Facts) → Known G f → (a b : Exp) → less_said f a b ≡ true → val a < val b
+  less_said-is f kn a b h = go (numbered a) h
+    where
+      go : (o : Option ((v : ℕ) × (a ≡ num v))) → elim o [ some v ↦ said_least f b (suc (v.0 % W)) | none ↦ false ] ≡ true → val a < val b
+      go none h = absurd (grind_qf h)
+      go (some v) h = omega (said_least-is f kn b (suc (v.0 % W)) h, ap val (v.1))
+
+  unlike-is : (x y : ℕ) → (x ≡ y → ⊥) → 0 ≡ binary 20 x y
+  unfolding binary
+  unlike-is x y h = sym (ap bit ((eqb-eq-false_iff x y).1 h))
+
+  whole : (x : Exp) → (val x ≡ (val x + 0) % W) × (0 < W)
+  whole x = (sym (mod-eq_of_lt {n = val x + 0} {m = W} (omega (eval-small G fair x)) ∙ omega), omega)
+
+  swapped : (x y : ℕ) → binary 1 x y ≡ (y + x) % W
+  unfolding binary
+  swapped x y = ap (λ t. t % W) {x = x + y} {y = y + x} omega
+
+  base-is : (e : Exp) → (val e ≡ (val (base_of e).0 + (base_of e).1) % W) × ((base_of e).1 < W)
+  unfolding binary
+  base-is (duo o a b) = go (numbered a)
+    where
+      go : (q : Option ((m : ℕ) × (a ≡ num m))) → let r : Exp × ℕ = elim q [ none ↦ (duo o a b, 0) | some p ↦ cond (eqb o 1) (b, p.0 % W) (duo o a b, 0) ] in (val (duo o a b) ≡ (val r.0 + r.1) % W) × (r.1 < W)
+      go none = whole (duo o a b)
+      go (some p) = by_case _ (eqb o 1)
+        (λ q. subst (λ t. let r : Exp × ℕ = cond t (b, p.0 % W) (duo o a b, 0) in (val (duo o a b) ≡ (val r.0 + r.1) % W) × (r.1 < W)) (sym q)
+          ((λ i. binary ((eqb-eq-true_iff o 1).0 q i) (val ((p.1) i)) (val b)) ∙ swapped (p.0 % W) (val b), mod-lt p.0 omega))
+        (λ q. subst (λ t. let r : Exp × ℕ = cond t (b, p.0 % W) (duo o a b, 0) in (val (duo o a b) ≡ (val r.0 + r.1) % W) × (r.1 < W)) (sym q) (whole (duo o a b)))
+  base-is (num a) = (sym (mod-eq_of_lt {n = 0 % W + a % W} {m = W} (omega (mod-lt a {m = W} omega)) ∙ omega), mod-lt a {m = W} omega)
+  base-is (atom a) = whole (atom a)
+  base-is (input a) = whole (input a)
+  base-is (code_at a) = whole (code_at a)
+  base-is (recalled a) = whole (recalled a)
+  base-is (held i a) = whole (held i a)
+  base-is (kept i a) = whole (kept i a)
+  base-is (got a) = whole (got a)
+  base-is (long a) = whole (long a)
+  base-is (reply i a) = whole (reply i a)
+  base-is (uno o a) = whole (uno o a)
+  base-is (trio o a b m) = whole (trio o a b m)
+  base-is (hashed d) = whole (hashed d)
+  base-is (asked o a i j) = whole (asked o a i j)
+  base-is (named i a) = whole (named i a)
+
+  apart-sums : (x c d : ℕ) → c < W → d < W → (c ≡ d → ⊥) → (x + c) % W ≡ (x + d) % W → ⊥
+  apart-sums x c d hc hd n e = n (omega (e, hc, hd))
+
+  pub denied-is : (f : Facts) → Known G f → (e : Exp) → denied f e ≡ true → val e ≡ 0
+  denied-is [] kn e h = absurd (grind_qf h)
+  denied-is (p ∷ f) kn e h = go (denied-is f (kn.1) e) (either_true (eqb p.1 0 && elim (same p.0 e) [ some _ ↦ true | none ↦ false ]) (denied f e) h)
+    where
+      go : (denied f e ≡ true → val e ≡ 0) → ((eqb p.1 0 && elim (same p.0 e) [ some _ ↦ true | none ↦ false ]) ≡ true) ⊎ (denied f e ≡ true) → val e ≡ 0
+      go rest (inr q) = rest q
+      go rest (inl q) = let u : _ = both_true _ _ q in found (same p.0 e) (u.1) ((eqb-eq-true_iff p.1 0).0 (u.0))
+        where
+          found : (o : Option (p.0 ≡ e)) → elim o [ some _ ↦ true | none ↦ false ] ≡ true → p.1 ≡ 0 → val e ≡ 0
+          found none q z = absurd (grind_qf q)
+          found (some r) q z = sym (ap val r) ∙ kn.0 ∙ ap (λ t. t % W) z
+
+  same-not : (x y : ℕ) → binary 20 x y ≡ 0 → x ≡ y → ⊥
+  unfolding binary
+  same-not x y h e = one-not (subst (λ t. bit t ≡ 0) ((eqb-eq-true_iff x y).1 e) h)
+    where
+      one-not : bit true ≡ 0 → ⊥
+      one-not h = grind_qf h
+
+  near-not : (x y i j : ℕ) → x < W → y < W → i < j → j - i < 65536 → j < W → binary 16 (binary 3 (binary 3 x y) (1 % W)) (65535 % W) ≡ 0 → (x + i) % W ≡ (y + j) % W → ⊥
+  unfolding binary
+  near-not x y i j hx hy l s hj h e = let k : 65535 ≤ ((x + W - y) % W + W - 1) % W = less-not _ _ h in omega (hx, hy, l, s, hj, k, e)
+
+  remote-is : (f : Facts) → Known G f → (a b : Exp) → remote f a b ≡ true → val a ≡ val b → ⊥
+  remote-is f kn a b h e =
+    by_case _ (eqb x.1 y.1)
+      (λ q. alike ((eqb-eq-true_iff _ _).0 q) (either_true (denied f (duo 20 x.0 y.0)) _ (subst (λ t. cond t first (cond (ltb x.1 y.1) second third) ≡ true) q h)))
+      (λ q. let g : cond (ltb x.1 y.1) second third ≡ true = subst (λ t. cond t first (cond (ltb x.1 y.1) second third) ≡ true) q h in
+        by_case _ (ltb x.1 y.1)
+          (λ r. let u : _ = both_true _ _ (subst (λ t. cond t second third ≡ true) r g) in
+            near-not (val x.0) (val y.0) x.1 y.1 (eval-small G fair x.0) (eval-small G fair y.0) ((ltb-eq-true_iff _ _).0 r) ((ltb-eq-true_iff _ _).0 (u.0)) (q0.1) (denied-is f kn (near x.0 y.0) (u.1)) sums)
+          (λ r. let u : _ = both_true _ _ (subst (λ t. cond t second third ≡ true) r g) in
+            near-not (val y.0) (val x.0) y.1 x.1 (eval-small G fair y.0) (eval-small G fair x.0) (other ((ltb-eq-false_iff _ _).0 r) ((eqb-eq-false_iff _ _).0 q)) ((ltb-eq-true_iff _ _).0 (u.0)) (p0.1) (denied-is f kn (near y.0 x.0) (u.1)) (sym sums)))
+    where
+      x : Exp × ℕ
+      x = base_of a
+      y : Exp × ℕ
+      y = base_of b
+      first : Bool
+      first = cond (denied f (duo 20 x.0 y.0)) true (denied f (duo 20 y.0 x.0))
+      second : Bool
+      second = ltb (y.1 - x.1) 65536 && denied f (near x.0 y.0)
+      third : Bool
+      third = ltb (x.1 - y.1) 65536 && denied f (near y.0 x.0)
+      p0 : (val a ≡ (val x.0 + x.1) % W) × (x.1 < W)
+      p0 = base-is a
+      q0 : (val b ≡ (val y.0 + y.1) % W) × (y.1 < W)
+      q0 = base-is b
+      sums : (val x.0 + x.1) % W ≡ (val y.0 + y.1) % W
+      sums = sym (p0.0) ∙ e ∙ q0.0
+      other : {i j : ℕ} → j ≤ i → (i ≡ j → ⊥) → j < i
+      other l n = omega (l, n)
+      cancel : (u v i j : ℕ) → u < W → v < W → i < W → i ≡ j → (u + i) % W ≡ (v + j) % W → u ≡ v
+      cancel u v i j hu hv hi q s = omega (hu, hv, hi, q, s)
+      alike : x.1 ≡ y.1 → (denied f (duo 20 x.0 y.0) ≡ true) ⊎ (denied f (duo 20 y.0 x.0) ≡ true) → ⊥
+      alike q r = let c : val x.0 ≡ val y.0 = cancel _ _ _ _ (eval-small G fair x.0) (eval-small G fair y.0) (p0.1) q sums in pick c r
+        where
+          pick : val x.0 ≡ val y.0 → (denied f (duo 20 x.0 y.0) ≡ true) ⊎ (denied f (duo 20 y.0 x.0) ≡ true) → ⊥
+          pick c (inl r) = same-not (val x.0) (val y.0) (denied-is f kn (duo 20 x.0 y.0) r) c
+          pick c (inr r) = same-not (val y.0) (val x.0) (denied-is f kn (duo 20 y.0 x.0) r) (sym c)
+
+  offset-is : (a b : Exp) → offset a b ≡ true → val a ≡ val b → ⊥
+  offset-is a b h e = go (same (base_of a).0 (base_of b).0) h
+    where
+      go : (o : Option ((base_of a).0 ≡ (base_of b).0)) → elim o [ some _ ↦ cond (eqb (base_of a).1 (base_of b).1) false true | none ↦ false ] ≡ true → ⊥
+      go none h = grind_qf h
+      go (some q) h = let x : _ = base-is a in let y : _ = base-is b in
+        by_case _ (eqb (base_of a).1 (base_of b).1) (λ t. absurd (grind_qf (h, t)))
+          (λ t. apart-sums (val (base_of a).0) (base_of a).1 (base_of b).1 (x.1) (y.1) ((eqb-eq-false_iff _ _).0 t) (sym (x.0) ∙ e ∙ y.0 ∙ ap (λ z. (val z + (base_of b).1) % W) (sym q)))
+
+  pub told-is : (f : Facts) → Known G f → (e : Exp) → (v : ℕ) → told f e ≡ some v → val e ≡ v
+  told-is [] kn e v h = absurd (grind_qf h)
+  told-is (p ∷ f) kn e v h = go (told-is f (kn.1) e v) (same p.0 e) h
+    where
+      go : (told f e ≡ some v → val e ≡ v) → (o : Option (p.0 ≡ e)) → elim o [ some _ ↦ some (p.1 % W) | none ↦ told f e ] ≡ some v → val e ≡ v
+      go rest none h = rest h
+      go rest (some q) h = ap val (sym q) ∙ kn.0 ∙ some-is _ v h
+
+  more-by : (x y : ℕ) → x < W → binary 17 x y ≡ 1 → binary 17 (binary 3 x y) (0 % W) ≡ 1
+  unfolding binary
+  more-by x y l h = by_case _ (ltb y x)
+    (λ q. ap lifter.World.bit ((ltb-eq-true_iff 0 ((x + W - y) % W)).1 (omega ((ltb-eq-true_iff y x).0 q, l))))
+    (λ q. absurd (grind_qf (sym (ap lifter.World.bit q) ∙ h)))
+
+  positive-is : (f : Facts) → Known G f → (a b : Exp) → (v : ℕ) → positive f a b ≡ some v → binary 17 (val a) (val b) ≡ v
+  positive-is f kn a b v = zero (same b (num 0))
+    where
+      l : Exp
+      l = left a
+      r : Exp
+      r = right a
+      T : Option ℕ → Option ℕ
+      T o = elim o [ none ↦ none | some v ↦ cond (eqb v 1) (some 1) none ]
+      D : Option (a ≡ duo 3 l r) → Option ℕ
+      D o = elim o [ none ↦ none | some _ ↦ T (told f (duo 17 l r)) ]
+      says : a ≡ duo 3 l r → b ≡ num 0 → (o : Option ℕ) → ((v : ℕ) → o ≡ some v → binary 17 (val l) (val r) ≡ v) → T o ≡ some v → binary 17 (val a) (val b) ≡ v
+      says p q none k h = absurd (grind_qf h)
+      says p q (some w) k h = by_case _ (eqb w 1)
+        (λ t. (λ i. binary 17 (val (p i)) (val (q i))) ∙ more-by (val l) (val r) (eval-small G fair l) (k w refl ∙ (eqb-eq-true_iff w 1).0 t) ∙ some-is 1 v (subst (λ t. cond t (some 1) none ≡ some v) t h))
+        (λ t. absurd (grind_qf (subst (λ t. cond t (some 1) none ≡ some v) t h)))
+      gap : b ≡ num 0 → (o : Option (a ≡ duo 3 l r)) → D o ≡ some v → binary 17 (val a) (val b) ≡ v
+      gap q none h = absurd (grind_qf h)
+      gap q (some p) h = says p q (told f (duo 17 l r)) (told-is f kn (duo 17 l r)) h
+      zero : (o : Option (b ≡ num 0)) → elim o [ none ↦ none | some _ ↦ D (same a (duo 3 l r)) ] ≡ some v → binary 17 (val a) (val b) ≡ v
+      zero none h = absurd (grind_qf h)
+      zero (some q) h = gap q (same a (duo 3 l r)) h
+
+  first_known-is : (n v : ℕ) → (p q : Option ℕ) → ((v : ℕ) → p ≡ some v → n ≡ v) → (q ≡ some v → n ≡ v) → first_known p q ≡ some v → n ≡ v
+  first_known-is n v none q f g h = g h
+  first_known-is n v (some x) q f g h = f v h
+
+  pub decided-is : (f : Facts) → Known G f → (o : ℕ) → (a b : Exp) → (v : ℕ) → decided f o a b ≡ some v → binary o (val a) (val b) ≡ v
+  unfolding binary
+  decided-is f kn o a b v h =
+    by_case _ (eqb o 17)
+      (λ q. (λ i. binary ((eqb-eq-true_iff o 17).0 q i) (val a) (val b)) ∙
+        first_known-is _ v (ranked f (place_of f a) (place_of f b)) (first_known (told f (duo 16 b a)) (positive f a b)) (ranked-is f kn _ _ _ _ (place-is f kn a) (place-is f kn b))
+          (first_known-is _ v (told f (duo 16 b a)) (positive f a b) (told-is f kn (duo 16 b a)) (positive-is f kn a b v)) (subst (λ t. cond t first second ≡ some v) q h))
+      (λ q. not_more (subst (λ t. cond t first second ≡ some v) q h))
+    where
+      first : Option ℕ
+      first = first_known (ranked f (place_of f a) (place_of f b)) (first_known (told f (duo 16 b a)) (positive f a b))
+      less : Option ℕ
+      less = first_known (ranked f (place_of f b) (place_of f a)) (told f (duo 17 b a))
+      apart : Bool
+      apart = cond (offset a b) true (cond (cond (less_said f a b) true (less_said f b a)) true (remote f a b))
+      equal : Option ℕ
+      equal = cond (eqb o 20 && apart) (some 0) none
+      second : Option ℕ
+      second = cond (eqb o 16) less equal
+      said : (less_said f a b ≡ true) ⊎ (less_said f b a ≡ true) → val a ≡ val b → ⊥
+      said (inl q) e = omega (less_said-is f kn a b q, e)
+      said (inr q) e = omega (less_said-is f kn b a q, e)
+      not_equal : (offset a b ≡ true) ⊎ (cond (cond (less_said f a b) true (less_said f b a)) true (remote f a b) ≡ true) → val a ≡ val b → ⊥
+      not_equal (inl q) = offset-is a b q
+      not_equal (inr q) = deeper (either_true (cond (less_said f a b) true (less_said f b a)) (remote f a b) q)
+        where
+          deeper : (cond (less_said f a b) true (less_said f b a) ≡ true) ⊎ (remote f a b ≡ true) → val a ≡ val b → ⊥
+          deeper (inl q) = said (either_true (less_said f a b) (less_said f b a) q)
+          deeper (inr q) = remote-is f kn a b q
+      not_more : second ≡ some v → binary o (val a) (val b) ≡ v
+      not_more h = by_case _ (eqb o 16)
+        (λ q. (λ i. binary ((eqb-eq-true_iff o 16).0 q i) (val a) (val b)) ∙
+          first_known-is _ v (ranked f (place_of f b) (place_of f a)) (told f (duo 17 b a)) (ranked-is f kn _ _ _ _ (place-is f kn b) (place-is f kn a)) (told-is f kn (duo 17 b a) v) (subst (λ t. cond t less equal ≡ some v) q h))
+        (λ q. let r : _ = passes (eqb o 20 && apart) _ v (subst (λ t. cond t less equal ≡ some v) q h) in let u : _ = both_true (eqb o 20) apart (r.0) in
+          (λ i. binary ((eqb-eq-true_iff o 20).0 (u.0) i) (val a) (val b)) ∙ sym (unlike-is (val a) (val b) (not_equal (either_true (offset a b) _ (u.1)))) ∙ some-is 0 v (r.1))
+
+mod _ {Rest : Type 0} (G : Scene Rest) where
+  abbrev meant : Exp → ℕ
+  meant = eval G
+
+  drop_one-is : (x : Exp) → (ys zs : List Exp) → drop_one x ys ≡ some zs → (sums G ys ≡ meant x + sums G zs) × ((Below G ys → Below G zs) × (len ys ≡ suc (len zs)))
+  drop_one-is x [] zs h = absurd (grind_qf h)
+  drop_one-is x (y ∷ ys) zs h = go (drop_one-is x ys) (same x y) h
+    where
+      go : ((zs : List Exp) → drop_one x ys ≡ some zs → (sums G ys ≡ meant x + sums G zs) × ((Below G ys → Below G zs) × (len ys ≡ suc (len zs)))) → (o : Option (x ≡ y)) → elim o [ some _ ↦ some ys | none ↦ or_more y (drop_one x ys) ] ≡ some zs → (sums G (y ∷ ys) ≡ meant x + sums G zs) × ((Below G (y ∷ ys) → Below G zs) × (suc (len ys) ≡ suc (len zs)))
+      go rest (some q) h = let e : ys ≡ zs = some-is ys zs h in (ap (λ t. meant y + sums G t) e ∙ ap (λ t. meant t + sums G zs) (sym q), ((λ b. subst (Below G) e (b.1)), ap (λ t. suc (len t)) e))
+      go rest none h = later (drop_one x ys) rest h
+        where
+          later : (o : Option (List Exp)) → ((zs : List Exp) → o ≡ some zs → (sums G ys ≡ meant x + sums G zs) × ((Below G ys → Below G zs) × (len ys ≡ suc (len zs)))) → or_more y o ≡ some zs →
+            (sums G (y ∷ ys) ≡ meant x + sums G zs) × ((Below G (y ∷ ys) → Below G zs) × (suc (len ys) ≡ suc (len zs)))
+          later none k h = absurd (grind_qf h)
+          later (some ws) k h = let e : y ∷ ws ≡ zs = some-is _ _ h in let u : _ = k ws refl in
+            (subst (λ t. sums G (y ∷ ys) ≡ meant x + sums G t) e (omega (u.0)), ((λ b. subst (Below G) e (b.0, u.1.0 (b.1))), subst (λ t. suc (len ys) ≡ suc (len t)) e (ap suc (u.1.1))))
+
+  pub drop_all-is : (xs ys zs : List Exp) → drop_all xs ys ≡ some zs → (sums G ys ≡ sums G xs + sums G zs) × ((Below G ys → Below G zs) × (len zs ≤ len ys))
+  drop_all-is [] ys zs h = let e : ys ≡ zs = some-is ys zs h in (ap (sums G) e ∙ omega, ((λ b. subst (Below G) e b), omega (ap len e)))
+  drop_all-is (x ∷ xs) ys zs h = go (drop_one x ys) (drop_one-is x ys) (λ ws. drop_all-is xs ws zs) h
+    where
+      go : (o : Option (List Exp)) → ((zs : List Exp) → o ≡ some zs → (sums G ys ≡ meant x + sums G zs) × ((Below G ys → Below G zs) × (len ys ≡ suc (len zs)))) →
+        ((ws : List Exp) → drop_all xs ws ≡ some zs → (sums G ws ≡ sums G xs + sums G zs) × ((Below G ws → Below G zs) × (len zs ≤ len ws))) →
+        elim o [ some zs ↦ drop_all xs zs | none ↦ none ] ≡ some zs → (sums G ys ≡ sums G (x ∷ xs) + sums G zs) × ((Below G ys → Below G zs) × (len zs ≤ len ys))
+      go none k r h = absurd (grind_qf h)
+      go (some ws) k r h = let u : _ = k ws refl in let v : _ = r ws h in (omega (u.0, v.0), ((λ b. v.1.0 (u.1.0 b)), omega (u.1.1, v.1.1)))
+
+mod _ {Rest : Type 0} (G : Scene Rest) (fair : Fair G) where
+  rounded : (x d : ℕ) → suc ((d - 1) / 32 * 32) ≤ x → d ≤ up x
+  rounded x d h = omega h
+
+  reach-is : (f : Facts) → Known G f → (y : Exp) → (d : ℕ) → reach f y d ≡ true → d ≤ eval G y
+  reach-is f kn y d h = go (either_true _ _ h)
+    where
+      up_from : (o : Option ((n : Exp) × (y ≡ ceil n))) → elim o [ some p ↦ tame f p.0 && at_least f p.0 (suc ((d - 1) / 32 * 32)) | none ↦ false ] ≡ true → d ≤ eval G y
+      up_from none h = absurd (grind_qf h)
+      up_from (some p) h = let u : _ = both_true _ _ h in
+        omega (rounded (eval G p.0) d (at_least-is G fair f kn p.0 _ (u.1)), ap (eval G) (p.1), ceil-is G fair f kn p.0 (u.0))
+      go : (at_least f y d ≡ true) ⊎ (elim (ceil_arg y) [ some p ↦ tame f p.0 && at_least f p.0 (suc ((d - 1) / 32 * 32)) | none ↦ false ] ≡ true) → d ≤ eval G y
+      go (inl q) = at_least-is G fair f kn y d q
+      go (inr q) = up_from (ceil_arg y) q
+
+  one_reaches-is : (f : Facts) → Known G f → (ys : List Exp) → (d : ℕ) → one_reaches f ys d ≡ true → d ≤ sums G ys
+  one_reaches-is f kn [] d h = absurd (grind_qf h)
+  one_reaches-is f kn (y ∷ ys) d h = go (one_reaches-is f kn ys d) (either_true _ _ h)
+    where
+      go : (one_reaches f ys d ≡ true → d ≤ sums G ys) → (reach f y d ≡ true) ⊎ (one_reaches f ys d ≡ true) → d ≤ sums G (y ∷ ys)
+      go rest (inl q) = omega (reach-is f kn y d q)
+      go rest (inr q) = omega (rest q)
+
+  pub past-is : (f : Facts) → Known G f → (S : List Exp) → (a : ℕ) → (T : List Exp) → (b : ℕ) → past f S a T b ≡ true → a + sums G S ≤ b + sums G T
+  past-is f kn S a T b h = pick (either_true _ _ h)
+    where
+      go : (o : Option (List Exp)) → ((zs : List Exp) → o ≡ some zs → (sums G T ≡ sums G S + sums G zs) × ((Below G T → Below G zs) × (len zs ≤ len T))) →
+        elim o [ some zs ↦ one_reaches f zs (a - b) | none ↦ false ] ≡ true → a + sums G S ≤ b + sums G T
+      go none k h = absurd (grind_qf h)
+      go (some zs) k h = omega ((k zs refl).0, one_reaches-is f kn zs (a - b) h)
+      pick : (elim (drop_all S T) [ some zs ↦ one_reaches f zs (a - b) | none ↦ false ] ≡ true) ⊎ (said_behind f S a T b ≡ true) → a + sums G S ≤ b + sums G T
+      pick (inl h) = go (drop_all S T) (drop_all-is G S T) h
+      pick (inr h) = said_behind-is G fair f kn S a T b h

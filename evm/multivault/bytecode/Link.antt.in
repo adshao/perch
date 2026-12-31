@@ -1,0 +1,80 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- Acceptance is decidable, so the statement leaves one outcome for each call.
+both : {A B : Type 0} → A ⊎ (A → ⊥) → B ⊎ (B → ⊥) → (A × B) ⊎ (A × B → ⊥)
+both (inl a) (inl b) = inl (a, b)
+both (inl a) (inr k) = inr (λ p. k p.1)
+both (inr k) q = inr (λ p. k p.0)
+turn : {A B : Type 0} → (A → B) → (B → A) → A ⊎ (A → ⊥) → B ⊎ (B → ⊥)
+turn f g (inl a) = inl (f a)
+turn f g (inr k) = inr (λ b. k (g b))
+below : (x y : ℕ) → (x ≤ y) ⊎ (x ≤ y → ⊥)
+below x y = let cases : (x ≤ y) ⊎ (y < x) = omega in
+  elim cases [ inl h ↦ inl h | inr h ↦ inr (λ k. absurd omega) ]
+equal : (x y : ℕ) → (x ≡ y) ⊎ (x ≡ y → ⊥)
+equal x y = let cases : (x ≡ y) ⊎ (x ≢ y) = omega in cases
+
+asking : (c : Call) → (sig size : ℕ) → Asks c sig size ⊎ (Asks c sig size → ⊥)
+asking c sig size = turn (λ p. omega p) (λ p. omega p) (both (equal c.payment 0) (both (below size c.size) (equal c.sig sig)))
+pub deposit? : (c : Call) → (db : Store) → depositOK c db ⊎ (depositOK c db → ⊥)
+deposit? c db = let m = quote c.arg (db 1) (db 0) in
+  turn (λ p. omega p) (λ p. omega p)
+    (both (below (db 0) cap) (both (below (db 1) cap) (both (below (db (slot c c.caller)) (db 1))
+      (both (below (db 0 + c.arg) cap) (both (below 1 m) (below (db 1 + m) cap))))))
+pub redeem? : (c : Call) → (db : Store) → redeemOK c db ⊎ (redeemOK c db → ⊥)
+redeem? c db =
+  turn (λ p. omega p) (λ p. omega p)
+    (both (below (db 0) cap) (both (below (db 1) cap) (both (below (db (slot c c.caller)) (db 1))
+      (both (below c.arg (db (slot c c.caller))) (below 1 (quote c.arg (db 0) (db 1)))))))
+pub transfer? : (c : Call) → (db : Store) → transferOK c db ⊎ (transferOK c db → ⊥)
+transfer? c db =
+  turn (λ p. omega p) (λ p. omega p)
+    (both (below (db 1) cap) (both (below (db (slot c c.caller)) (db 1)) (both (below c.other (db (slot c c.caller)))
+      (below (debited c db (slot c c.arg) + c.other) (db 1)))))
+
+-- A pair of a call's form and its condition is flat, so these take it apart.
+deposits? : (c : Call) → (db : Store) → deposits c db ⊎ (deposits c db → ⊥)
+deposits? c db = turn (λ p. omega p) (λ p. omega p) (both (asking c @deposit@ 36) (deposit? c db))
+redeems? : (c : Call) → (db : Store) → redeems c db ⊎ (redeems c db → ⊥)
+redeems? c db = turn (λ p. omega p) (λ p. omega p) (both (asking c @redeem@ 36) (redeem? c db))
+transfers? : (c : Call) → (db : Store) → transfers c db ⊎ (transfers c db → ⊥)
+transfers? c db = turn (λ p. omega p) (λ p. omega p)
+  (both (asking c @transfer@ 68) (both (below (c.arg + 1) (2 ^ 160)) (transfer? c db)))
+
+oneOf : {A B C : Type 0} → {x y u v w z : Outcome} → A ⊎ (A → ⊥) → B ⊎ (B → ⊥) → C ⊎ (C → ⊥) →
+  (A → x ≡ u) × (B → x ≡ v) × (C → x ≡ w) × ((A → ⊥) → (B → ⊥) → (C → ⊥) → x ≡ z) →
+  (A → y ≡ u) × (B → y ≡ v) × (C → y ≡ w) × ((A → ⊥) → (B → ⊥) → (C → ⊥) → y ≡ z) → x ≡ y
+oneOf (inl a) q r f g = f.0 a ∙ sym (g.0 a)
+oneOf (inr i) (inl b) r f g = f.1 b ∙ sym (g.1 b)
+oneOf (inr i) (inr j) (inl k) f g = f.2 k ∙ sym (g.2 k)
+oneOf (inr i) (inr j) (inr k) f g = f.3 i j k ∙ sym (g.3 i j k)
+pub agree : (c : Call) → (db : Store) → (x y : Outcome) → Vault c db x → Vault c db y → x ≡ y
+agree c db x y f g = oneOf (deposits? c db) (redeems? c db) (transfers? c db) f g
+
+-- The compiled Rattle runtime does what the checked source does.
+pub depositRefines : (c : Call) → (db : Store) → Separate c.keccak → c.size < 2 ^ 64 → c.caller < 2 ^ 160 →
+  Asks c @deposit@ 36 → invoke rattleImage c db ≡ source depositFlow0 c db
+depositRefines c db sep small who form =
+  let run : Vault c db (invoke rattleImage c db) = rattleMeets c db sep small who in
+  decide (deposit? c db) (depositSource c db)
+    (λ ok. run.0 (omega (form, ok)))
+    (λ bad. run.3 (λ d. bad (omega d)) (λ r. absurd (omega (form, r))) (λ t. absurd (omega (form, t))))
+pub redeemRefines : (c : Call) → (db : Store) → Separate c.keccak → c.size < 2 ^ 64 → c.caller < 2 ^ 160 →
+  Asks c @redeem@ 36 → invoke rattleImage c db ≡ source redeemFlow0 c db
+redeemRefines c db sep small who form =
+  let run : Vault c db (invoke rattleImage c db) = rattleMeets c db sep small who in
+  decide (redeem? c db) (redeemSource c db)
+    (λ ok. run.1 (omega (form, ok)))
+    (λ bad. run.3 (λ d. absurd (omega (form, d))) (λ r. bad (omega r)) (λ t. absurd (omega (form, t))))
+pub transferRefines : (c : Call) → (db : Store) → Separate c.keccak → c.size < 2 ^ 64 → c.caller < 2 ^ 160 →
+  Asks c @transfer@ 68 → c.arg < 2 ^ 160 → invoke rattleImage c db ≡ source transferFlow0 c db
+transferRefines c db sep small who form to =
+  let run : Vault c db (invoke rattleImage c db) = rattleMeets c db sep small who in
+  decide (transfer? c db) (transferSource c db sep who to)
+    (λ ok. run.2 (omega (form, to, ok)))
+    (λ bad. run.3 (λ d. absurd (omega (form, d))) (λ r. absurd (omega (form, r))) (λ t. bad (omega t)))
+
+pub equivalent : (c : Call) → (db : Store) → Separate c.keccak → c.size < 2 ^ 64 → c.caller < 2 ^ 160 →
+  invoke rattleImage c db ≡ invoke solidityImage c db
+equivalent c db sep small who =
+  agree c db (invoke rattleImage c db) (invoke solidityImage c db)
+    (rattleMeets c db sep small who) (solidityMeets c db small who)

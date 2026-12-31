@@ -1,0 +1,290 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- Finds the instructions of each block in the code's bytes, by comparing one number for each block.
+from Prim.Native.Nat use ℕ, suc, zero, ◌*◌, ◌+◌, ◌/◌, ◌%◌, ◌^◌, ◌<◌, ◌≤◌
+from lifter.Machine use Code, Kind, acts, kind_of, lands, length_of, read, walk
+from lifter.Program use Block, Instr, Table, dest, dup, jump, jumpi, op, pop, push, swap, counter
+from lifter.Sound use Holds, Pushed, Right, kind, width
+from native.Bool use eqb, eqb-eq-true_iff, eqb-eq-false_iff, ltb, ltb-eq-true_iff, ltb-eq-false_iff
+from native.Nat use
+    add_assoc, add_right_cancel, div-div-eq-div-mul, mod-add-div, mod-eq_of_lt, mod-lt, mul-add-mod_self_right, mul-div_cancel, mul-div-mul_right, mul_assoc,
+    mul-le-mul_right, one-le-pow, pow-add, pow-suc, suc-mul
+from std.Bool use Bool, cond, false, true, ◌&&◌
+from std.List use List, [], ◌∷◌
+from std.Option use get_or, none, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- An instruction's bytes, as one number.
+abbrev pub number : Instr → ℕ
+number (push n v) = (95 + n) * 256 ^ n + v
+number (dup i) = 128 + i
+number (swap i) = 144 + i
+number pop = 80
+number jump = 86
+number jumpi = 87
+number dest = 91
+number counter = 88
+number (op o) = o
+
+abbrev acting : Kind → Bool
+acting (acts o) = true
+acting _ = false
+
+abbrev pub valid : Instr → Bool
+valid (push n v) = ltb n 33 && ltb v (256 ^ n)
+valid (dup i) = ltb i 16
+valid (swap i) = ltb i 16
+valid (op o) = ltb o 256 && acting (kind_of o)
+valid _ = true
+
+abbrev pub all_valid : List Instr → Bool
+all_valid [] = true
+all_valid (i ∷ is) = valid i && all_valid is
+
+abbrev pub widths : List Instr → ℕ
+widths [] = 0
+widths (i ∷ is) = width i + widths is
+
+abbrev pub encode : List Instr → ℕ → ℕ
+encode [] n = n
+encode (i ∷ is) n = encode is (n * 256 ^ width i + number i)
+
+pub power : (n : ℕ) → 0 < 256 ^ n
+power n = one-le-pow n 256 omega
+
+abbrev prefix : Code → ℕ → ℕ
+prefix c a = c.bytes * 256 ^ a / 256 ^ c.size
+
+prefix-div : (c : Code) → (a n : ℕ) → prefix c (a + n) / 256 ^ n ≡ prefix c a
+prefix-div c a n =
+  div-div-eq-div-mul (c.bytes * 256 ^ (a + n)) (256 ^ c.size) (256 ^ n)
+    ∙ ap (λ t. t / (256 ^ c.size * 256 ^ n)) (ap (λ t. c.bytes * t) (pow-add 256 a n) ∙ sym (mul_assoc c.bytes (256 ^ a) (256 ^ n)))
+    ∙ mul-div-mul_right (c.bytes * 256 ^ a) (256 ^ c.size) (power n)
+
+below : (r s A B : ℕ) → r < A → s < B → r * B + s < A * B
+below r s A B hr hs =
+  let grow : suc r * B ≤ A * B = mul-le-mul_right B hr in
+  omega (grow, hs, suc-mul r B)
+
+put_back : (y t q r s A B : ℕ) → s + B * t ≡ y → r + A * q ≡ t → y ≡ q * (A * B) + (r * B + s)
+put_back y t q r s A B h k = rw (← h, ← k) omega
+
+cancel : (r x B : ℕ) → 0 < B → r * B ≡ x * B → r ≡ x
+cancel r x B hb h = sym (mul-div_cancel r hb) ∙ ap (λ t. t / B) h ∙ mul-div_cancel x hb
+
+regroup : (m A B k z : ℕ) → (m * A + k) * B + z ≡ m * (A * B) + (k * B + z)
+regroup m A B k z = omega
+
+pub digits : (y A B : ℕ) → 0 < A → 0 < B → y % (A * B) ≡ y / B % A * B + y % B
+digits y A B ha hb =
+  let q : ℕ = y / B / A in
+  let r : ℕ = y / B % A in
+  let s : ℕ = y % B in
+  let rs : r < A = mod-lt (y / B) ha in
+  let ss : s < B = mod-lt y hb in
+  let small : r * B + s < A * B = below r s A B rs ss in
+  let whole : y ≡ q * (A * B) + (r * B + s) = put_back y (y / B) q r s A B (mod-add-div y B) (mod-add-div (y / B) A) in
+  ap (λ t. t % (A * B)) whole ∙ mul-add-mod_self_right q (A * B) (r * B + s) ∙ mod-eq_of_lt small
+
+read-split : (c : Code) → (pc a b : ℕ) → read c pc (a + b) ≡ read c pc a * 256 ^ b + read c (pc + a) b
+read-split c pc a b =
+  ap (λ t. prefix c t % 256 ^ (a + b)) (sym (add_assoc pc a b)) ∙ ap (λ t. prefix c (pc + a + b) % t) (pow-add 256 a b)
+    ∙ digits (prefix c (pc + a + b)) (256 ^ a) (256 ^ b) (power a) (power b)
+    ∙ ap (λ t. t % 256 ^ a * 256 ^ b + read c (pc + a) b) (prefix-div c (pc + a) b)
+
+-- Two numbers with the same last digits and the same rest.
+apart : (r s x y B : ℕ) → s < B → y < B → r * B + s ≡ x * B + y → (r ≡ x) × (s ≡ y)
+apart r s x y B hs hy h =
+  let low : s ≡ y = sym (mul-add-mod_self_right r B s ∙ mod-eq_of_lt hs) ∙ ap (λ t. t % B) h ∙ (mul-add-mod_self_right x B y ∙ mod-eq_of_lt hy) in
+  (cancel r x B omega (add_right_cancel y (sym (ap (λ t. r * B + t) low) ∙ h)), low)
+
+and-left : (a b : Bool) → a && b ≡ true → a ≡ true
+and-left true b h = refl
+and-left false b h = grind_qf
+and-right : (a b : Bool) → a && b ≡ true → b ≡ true
+and-right true b h = h
+and-right false b h = grind_qf
+
+read-small : (c : Code) → (pc n : ℕ) → read c pc n < 256 ^ n
+read-small c pc n = mod-lt _ (power n)
+
+number-small : (i : Instr) → valid i ≡ true → number i < 256 ^ width i
+number-small (push n v) h = 
+  let a : n < 33 = (ltb-eq-true_iff n 33).0 (and-left _ _ h) in
+  let b : v < 256 ^ n = (ltb-eq-true_iff v (256 ^ n)).0 (and-right _ _ h) in
+  let c : (95 + n) * 256 ^ n + v < 256 * 256 ^ n = below (95 + n) v 256 (256 ^ n) (omega a) b in
+  omega (c, pow-suc 256 n)
+number-small (dup i) h = omega ((ltb-eq-true_iff i 16).0 h)
+number-small (swap i) h = omega ((ltb-eq-true_iff i 16).0 h)
+number-small pop h = omega
+number-small jump h = omega
+number-small jumpi h = omega
+number-small dest h = omega
+number-small counter h = omega
+number-small (op o) h = omega ((ltb-eq-true_iff o 256).0 (and-left _ _ h))
+
+encode-from : (is : List Instr) → (m : ℕ) → encode is m ≡ m * 256 ^ widths is + encode is 0
+encode-from [] m = omega
+encode-from (i ∷ is) m = 
+  let A : ℕ = 256 ^ width i in let B : ℕ = 256 ^ widths is in let k : ℕ = number i in let z : ℕ = encode is 0 in
+  let both : encode is (0 * A + k) ≡ k * B + z = encode-from is (0 * A + k) ∙ ap (λ t. t * B + z) omega in
+  encode-from is (m * A + k) ∙ regroup m A B k z ∙ sym (ap (λ t. m * t + encode is (0 * A + k)) (pow-add 256 (width i) (widths is)) ∙ ap (λ t. m * (A * B) + t) both)
+
+encode-small : (is : List Instr) → all_valid is ≡ true → encode is 0 < 256 ^ widths is
+encode-small [] h = omega
+encode-small (i ∷ is) h = 
+  let A : ℕ = 256 ^ width i in let B : ℕ = 256 ^ widths is in let k : ℕ = number i in let z : ℕ = encode is 0 in
+  let both : encode is (0 * A + k) ≡ k * B + z = encode-from is (0 * A + k) ∙ ap (λ t. t * B + z) omega in
+  rw (both, pow-add 256 (width i) (widths is)) (below k z A B (number-small i (and-left _ _ h)) (encode-small is (and-right _ _ h)))
+
+kind-pushes : (n : ℕ) → n < 33 → kind_of (95 + n) ≡ Kind.pushes n
+kind-pushes n h = grind
+kind-copies : (n : ℕ) → n < 16 → kind_of (128 + n) ≡ Kind.copies n
+kind-copies n h = grind
+kind-swaps : (n : ℕ) → n < 16 → kind_of (144 + n) ≡ Kind.swaps n
+kind-swaps n h = grind
+kind-acts : (o : ℕ) → acting (kind_of o) ≡ true → kind_of o ≡ acts o
+kind-acts o h = grind_qf
+
+-- The instructions that these bytes are.
+first-byte : (c : Code) → (pc n : ℕ) → (i : ℕ) → (v : ℕ) → v < 256 ^ n → read c pc (suc n) ≡ i * 256 ^ n + v → (read c pc 1 ≡ i) × (read c (suc pc) n ≡ v)
+first-byte c pc n i v hv h =
+  let split : read c pc 1 * 256 ^ n + read c (pc + 1) n ≡ i * 256 ^ n + v = sym (read-split c pc 1 n) ∙ ap (read c pc) omega ∙ h in
+  let both : (read c pc 1 ≡ i) × (read c (pc + 1) n ≡ v) = apart _ _ i v (256 ^ n) (read-small c (pc + 1) n) hv split in
+  (both.0, ap (λ t. read c t n) omega ∙ both.1)
+
+decoded : (c : Code) → (pc : ℕ) → (i : Instr) → valid i ≡ true → read c pc (width i) ≡ number i → (kind_of (read c pc 1) ≡ kind i) × Pushed c pc i
+decoded c pc (push n v) h q =
+  let both : (read c pc 1 ≡ 95 + n) × (read c (suc pc) n ≡ v) = first-byte c pc n (95 + n) v ((ltb-eq-true_iff v (256 ^ n)).0 (and-right _ _ h)) q in
+  (ap kind_of both.0 ∙ kind-pushes n ((ltb-eq-true_iff n 33).0 (and-left _ _ h)), both.1)
+decoded c pc (dup i) h q = (ap kind_of q ∙ kind-copies i ((ltb-eq-true_iff i 16).0 h), tt)
+decoded c pc (swap i) h q = (ap kind_of q ∙ kind-swaps i ((ltb-eq-true_iff i 16).0 h), tt)
+decoded c pc pop h q = (ap kind_of q, tt)
+decoded c pc jump h q = (ap kind_of q, tt)
+decoded c pc jumpi h q = (ap kind_of q, tt)
+decoded c pc dest h q = (ap kind_of q, tt)
+decoded c pc counter h q = (ap kind_of q, tt)
+decoded c pc (op o) h q = (ap kind_of q ∙ kind-acts o (and-right _ _ h), tt)
+
+-- From one instruction to the next, and so on.
+pub data Leads (c : Code) : ℕ → ℕ → Type 0 where
+  here : {p : ℕ} → Leads c p p
+  there : {p q : ℕ} → Leads c (p + length_of (kind_of (read c p 1))) q → Leads c p q
+
+leads-far : (c : Code) → {p q r : ℕ} → Leads c p q → Leads c q r → Leads c p r
+leads-far c here k = k
+leads-far c (there h) k = there (leads-far c h k)
+
+holds : (c : Code) → (pc : ℕ) → (is : List Instr) → all_valid is ≡ true → read c pc (widths is) ≡ encode is 0 →
+  Holds c pc is × Leads c pc (pc + widths is)
+holds c pc [] h q = (tt, subst (Leads c pc) omega here)
+holds c pc (i ∷ is) h q =
+  let w : ℕ = width i in let B : ℕ = 256 ^ widths is in
+  let split : read c pc w * B + read c (pc + w) (widths is) ≡ number i * B + encode is 0 =
+    sym (read-split c pc w (widths is)) ∙ q ∙ encode-from is (0 * 256 ^ w + number i) ∙ ap (λ t. t * B + encode is 0) omega in
+  let both : (read c pc w ≡ number i) × (read c (pc + w) (widths is) ≡ encode is 0) =
+    apart _ _ _ _ B (read-small c (pc + w) (widths is)) (encode-small is (and-right _ _ h)) split in
+  let head : (kind_of (read c pc 1) ≡ kind i) × Pushed c pc i = decoded c pc i (and-left _ _ h) both.0 in
+  let rest : Holds c (pc + w) is × Leads c (pc + w) (pc + w + widths is) = holds c (pc + w) is (and-right _ _ h) both.1 in
+  ((head.0, head.1, rest.0), there (subst (λ t. Leads c (pc + t) (pc + (w + widths is))) (ap length_of (sym head.0)) (subst (Leads c (pc + w)) omega rest.1)))
+
+long : (k : Kind) → 1 ≤ length_of k
+long (Kind.pushes n) = omega
+long (Kind.copies n) = omega
+long (Kind.swaps n) = omega
+long Kind.drops = omega
+long Kind.jumps = omega
+long Kind.jumps_if = omega
+long Kind.marks = omega
+long Kind.counts = omega
+long (acts b) = omega
+
+leads-up : (c : Code) → {p q : ℕ} → Leads c p q → p ≤ q
+leads-up c here = omega
+leads-up c (there {p = p} h) = omega (leads-up c h, long (kind_of (read c p 1)))
+
+walks : (c : Code) → (fuel : ℕ) → {p q : ℕ} → Leads c p q → read c q 1 ≡ 91 → q < p + fuel → walk fuel c p q ≡ true
+walks c zero h b l = absurd (omega (l, leads-up c h))
+walks c (suc fuel) {p = p} here b l = rw ((eqb-eq-true_iff p p).1 refl, b) refl
+walks c (suc fuel) {p = p} {q = q} (there h) b l =
+  let up : p < q = omega (leads-up c h, long (kind_of (read c p 1))) in
+  rw ((eqb-eq-false_iff p q).1 (λ e. absurd (omega (up, e))), (ltb-eq-false_iff q p).1 (omega up))
+    (walks c fuel h b (omega (l, long (kind_of (read c p 1)))))
+
+-- Blocks, one behind the other from `pc` on.
+abbrev marked : List Instr → Bool
+marked (dest ∷ is) = true
+marked _ = false
+
+abbrev pub agrees : Code → ℕ → Block → Bool
+agrees c pc b = all_valid b.code && (eqb (read c pc (widths b.code)) (encode b.code 0) && (ltb pc c.size && cond (eqb pc 0) true (marked b.code)))
+
+abbrev pub agree : Code → ℕ → List Block → Bool
+agree c pc [] = true
+agree c pc (b ∷ bs) = agrees c pc b && agree c (pc + widths b.code) bs
+
+abbrev pub finish : ℕ → List Block → ℕ
+finish pc [] = pc
+finish pc (b ∷ bs) = finish (pc + widths b.code) bs
+
+abbrev pub find : ℕ → List Block → Table
+find pc [] l = none
+find pc (b ∷ bs) l = cond (eqb l pc) (some b) (find (pc + widths b.code) bs l)
+
+marks-byte : (c : Code) → (pc : ℕ) → (is : List Instr) → marked is ≡ true → Holds c pc is → kind_of (read c pc 1) ≡ Kind.marks
+marks-byte c pc (dest ∷ is) m h = h.0
+marks-byte c pc [] m h = grind_qf
+marks-byte c pc (push n v ∷ is) m h = grind_qf
+marks-byte c pc (dup i ∷ is) m h = grind_qf
+marks-byte c pc (swap i ∷ is) m h = grind_qf
+marks-byte c pc (pop ∷ is) m h = grind_qf
+marks-byte c pc (jump ∷ is) m h = grind_qf
+marks-byte c pc (counter ∷ is) m h = grind_qf
+marks-byte c pc (jumpi ∷ is) m h = grind_qf
+marks-byte c pc (op o ∷ is) m h = grind_qf
+
+kind-marks : (b : ℕ) → kind_of b ≡ Kind.marks → b ≡ 91
+kind-marks b h = grind
+
+here-right : (c : Code) → (pc : ℕ) → (b : Block) → Leads c 0 pc → agrees c pc b ≡ true →
+  (Holds c pc b.code × (0 < pc → lands c pc ≡ true)) × Leads c 0 (pc + widths b.code)
+here-right c pc b h a =
+  let a1 : eqb (read c pc (widths b.code)) (encode b.code 0) && (ltb pc c.size && cond (eqb pc 0) true (marked b.code)) ≡ true = and-right _ _ a in
+  let a2 : ltb pc c.size && cond (eqb pc 0) true (marked b.code) ≡ true = and-right _ _ a1 in
+  let got : Holds c pc b.code × Leads c pc (pc + widths b.code) = holds c pc b.code (and-left _ _ a) ((eqb-eq-true_iff _ _).0 (and-left _ _ a1)) in
+  ((got.0, λ p.
+    let off : eqb pc 0 ≡ false = (eqb-eq-false_iff pc 0).1 (λ e. absurd (omega (p, e))) in
+    let m : marked b.code ≡ true = sym (ap (λ t. cond t true (marked b.code)) off) ∙ and-right (ltb pc c.size) (cond (eqb pc 0) true (marked b.code)) a2 in
+    rw (and-left (ltb pc c.size) (cond (eqb pc 0) true (marked b.code)) a2) (walks c (suc pc) h (kind-marks _ (marks-byte c pc b.code m got.0)) omega)),
+   leads-far c h got.1)
+
+pub Spot : Code → ℕ → Type 0
+Spot c pc = Leads c 0 pc
+
+pub origin : (c : Code) → Spot c 0
+unfolding Spot
+origin c = here
+
+pub blocks : (c : Code) → (pc : ℕ) → (bs : List Block) → Spot c pc → agree c pc bs ≡ true → Right c (find pc bs) × Spot c (finish pc bs)
+unfolding Spot
+blocks c pc [] h a = (λ l b q. grind_qf, h)
+blocks c pc (b ∷ bs) h a =
+  let first : (Holds c pc b.code × (0 < pc → lands c pc ≡ true)) × Leads c 0 (pc + widths b.code) = here-right c pc b h (and-left _ _ a) in
+  let rest : Right c (find (pc + widths b.code) bs) × Leads c 0 (finish (pc + widths b.code) bs) = blocks c (pc + widths b.code) bs first.1 (and-right _ _ a) in
+  (λ l d q. choose l d first.0 rest.0 (eqb l pc) refl q, rest.1)
+  where
+    choose : (l : ℕ) → (d : Block) → Holds c pc b.code × (0 < pc → lands c pc ≡ true) → Right c (find (pc + widths b.code) bs) →
+      (t : Bool) → eqb l pc ≡ t → cond t (some b) (find (pc + widths b.code) bs l) ≡ some d → Holds c l d.code × (0 < l → lands c l ≡ true)
+    choose l d f r true e q = subst (λ t. Holds c t d.code × (0 < t → lands c t ≡ true)) (sym ((eqb-eq-true_iff l pc).0 e))
+      (subst (λ t. Holds c pc t.code × (0 < pc → lands c pc ≡ true)) (ap (λ o. get_or o b) q) f)
+    choose l d f r false e q = r l d q
+
+-- A table for a part of the code, and one for the rest.
+abbrev pub either : ℕ → Table → Table → Table
+either k T U l = cond (ltb l k) (T l) (U l)
+
+pub either-right : (c : Code) → (k : ℕ) → (T U : Table) → Right c T → Right c U → Right c (either k T U)
+either-right c k T U h g l b q = choose (ltb l k) q
+  where
+    choose : (t : Bool) → cond t (T l) (U l) ≡ some b → Holds c l b.code × (0 < l → lands c l ≡ true)
+    choose true q = h l b q
+    choose false q = g l b q

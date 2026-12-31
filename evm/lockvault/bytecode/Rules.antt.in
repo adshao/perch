@@ -1,0 +1,126 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- Trusted statement of the vault that works on after its token answers. Slots 0
+-- and 1 hold total assets and total shares. A holder's shares are at the hash of
+-- the address and 2, as in a Solidity mapping. Slot 3 holds the address of the
+-- token, and slot 4 the lock, which is 0 when nobody is inside.
+abbrev pub cap : ℕ
+cap = 18446744073709551615
+abbrev pub quote : ℕ → ℕ → ℕ → ℕ
+quote n top bottom = n * (top + 1) / (bottom + 1)
+
+-- Kept folded, so that terms stay short.
+abbrev pub slot : Call → ℕ → ℕ
+slot c who = c.keccak who 2
+
+abbrev pub locked : Store → Store
+locked db = set db 4 1
+abbrev pub opened : Store → Store
+opened db = set db 4 0
+
+abbrev pub depositOK : Call → Store → Type 0
+depositOK c db = let m = quote c.arg (db 1) (db 0) in
+  (db 0 ≤ cap) × (db 1 ≤ cap) × (db (slot c c.caller) ≤ db 1) × (db 0 + c.arg ≤ cap) × (0 < m) × (db 1 + m ≤ cap)
+abbrev pub depositTo : Call → Store → Store
+depositTo c db = let m = quote c.arg (db 1) (db 0) in
+  set (set (set db 0 (db 0 + c.arg)) 1 (db 1 + m)) (slot c c.caller) (db (slot c c.caller) + m)
+
+abbrev pub redeemOK : Call → Store → Type 0
+redeemOK c db =
+  (db 0 ≤ cap) × (db 1 ≤ cap) × (db (slot c c.caller) ≤ db 1) × (c.arg ≤ db (slot c c.caller))
+  × (0 < quote c.arg (db 0) (db 1))
+abbrev pub redeemTo : Call → Store → Store
+redeemTo c db =
+  set (set (set db 0 (db 0 - quote c.arg (db 0) (db 1))) 1 (db 1 - c.arg))
+    (slot c c.caller) (db (slot c c.caller) - c.arg)
+
+-- A redemption takes the lock and burns before it pays.
+abbrev pub burnt : Call → Store → Store
+burnt c db = redeemTo c (locked db)
+
+-- A loan of `arg` assets, and what it costs.
+abbrev pub fee : ℕ → ℕ
+fee n = n / 1000 + 1
+abbrev pub lendOK : Call → Store → Type 0
+lendOK c db = (db 0 ≤ cap) × (c.arg ≤ db 0) × (db 0 + fee c.arg ≤ cap)
+
+-- What the vault asks of its token: transferFrom(who, vault, n) or transfer(who, n).
+abbrev pub pull : (self who n : ℕ) → Store → Request
+pull self who n s = record {
+  target = s 3 % 2 ^ 160; value = 0; sig = 599290589; args = push who (push self (push n nil))
+}
+abbrev pub pay : (who n : ℕ) → Store → Request
+pay who n s = record {
+  target = s 3 % 2 ^ 160; value = 0; sig = 2835717307; args = push who (push n nil)
+}
+-- What it asks of a borrower: onLoan(n, m).
+abbrev pub tell : (who n m : ℕ) → Request
+tell who n m = record { target = who; value = 0; sig = 573982596; args = push n (push m nil) }
+
+-- A condition that always holds.
+pub data One : Type 0 where
+  only : One
+
+-- A reply agrees if the call succeeded and its first word is 1.
+abbrev pub Good : Reply → Type 0
+Good r = (0 < r.good) × (32 ≤ sized r) × (r.word ≡ 1)
+-- What follows a reply. If the token agrees and `ok` holds, the vault ends with
+-- `new`. Otherwise all is undone, with the token's own error if it had one.
+abbrev pub Settled : (old : Store) → Reply → (ok : Type 0) → (new : Store) → Outcome → Type 0
+Settled old r ok new o =
+  (r.good ≡ 0 → sized r ≡ 0 → o ≡ undone old)
+  × (r.good ≡ 0 → 0 < sized r → o ≡ passed old)
+  × (Good r → ok → o ≡ delivered new 1)
+  × (0 < r.good → (Good r → ok → ⊥) → o ≡ undone old)
+-- The same if the vault goes on: `then` says what it does once a call agrees.
+abbrev pub Goes : (old : Store) → Reply → (then : Outcome → Type 0) → Outcome → Type 0
+Goes old r then o =
+  (r.good ≡ 0 → sized r ≡ 0 → o ≡ undone old)
+  × (r.good ≡ 0 → 0 < sized r → o ≡ passed old)
+  × (Good r → then o)
+  × (0 < r.good → (Good r → ⊥) → o ≡ undone old)
+
+-- The vault asks `q` with storage `here`, and ends as `end` says of each reply.
+abbrev pub Asking : Outcome → Request → Store → (Reply → Store → Outcome → Type 0) → Type 0
+Asking o q here end =
+  (k : Reply → Store → Outcome) × ((o ≡ asked q here k) × ((r : Reply) → (now : Store) → end r now (k r now)))
+
+abbrev pub Asks : Call → ℕ → ℕ → Type 0
+Asks c sig size = (c.payment ≡ 0) × (size ≤ c.size) × (c.sig ≡ sig)
+abbrev pub deposits : Call → Store → Type 0
+deposits c db = Asks c 3065339685 36 × (db 4 ≡ 0)
+abbrev pub redeems : Call → Store → Type 0
+redeems c db = Asks c 3674237557 36 × (db 4 ≡ 0) × redeemOK c (locked db)
+
+-- `now` is the storage after the token ran, whatever that is here. A deposit reads
+-- the vault from it. Shut.antt.in proves that it is the storage from before.
+abbrev pub depositEnd : Call → Store → Reply → Store → Outcome → Type 0
+depositEnd c db r now = Settled db r (depositOK c now) (opened (depositTo c now))
+abbrev pub redeemEnd : Call → Store → Reply → Store → Outcome → Type 0
+redeemEnd c db r now = Settled db r One (opened now)
+-- A loan makes three calls: pay the borrower, tell the borrower, and collect the
+-- loan and the fee. The assets are those from before the calls, plus the fee.
+abbrev pub lends : Call → Store → Type 0
+lends c db = Asks c 2796181454 36 × (db 4 ≡ 0) × lendOK c db
+abbrev pub lendEnd : Call → Store → Reply → Store → Outcome → Type 0
+lendEnd c db r now = Settled db r One (opened (set now 0 (db 0 + fee c.arg)))
+abbrev pub lendTold : Call → Store → Reply → Store → Outcome → Type 0
+lendTold c db r now = Goes db r (λ o. Asking o (pull c.self c.caller (c.arg + fee c.arg) now) now (lendEnd c db))
+abbrev pub lendPaid : Call → Store → Reply → Store → Outcome → Type 0
+lendPaid c db r now = Goes db r (λ o. Asking o (tell c.caller c.arg (fee c.arg)) now (lendTold c db))
+
+abbrev pub Vault : Call → Store → Outcome → Type 0
+Vault c db o =
+  (deposits c db → Asking o (pull c.self c.caller c.arg (locked db)) (locked db) (depositEnd c db))
+  × (redeems c db → Asking o (pay c.caller (quote c.arg (db 0) (db 1)) (burnt c db)) (burnt c db) (redeemEnd c db))
+  × (lends c db → Asking o (pay c.caller c.arg (locked db)) (locked db) (lendPaid c db))
+  × ((deposits c db → ⊥) → (redeems c db → ⊥) → (lends c db → ⊥) → o ≡ undone db)
+
+-- What is assumed of the hash, and only where a theorem names it: holders have
+-- distinct slots, and none of them is one of the slots 0 to 4.
+pub record Separate (hash : ℕ → ℕ → ℕ) : Type 0 where
+  apart : (a b : ℕ) → a < 2 ^ 160 → b < 2 ^ 160 → hash a 2 ≡ hash b 2 → a ≡ b
+  high : (a : ℕ) → a < 2 ^ 160 → 4 < hash a 2
+
+-- The assumption can be met.
+pub separable : Separate (λ a b. a + 5)
+separable = record { apart = λ a b x y e. omega; high = λ a x. omega }

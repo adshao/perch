@@ -1,0 +1,141 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- A tree without gaps as a function: how the call ends.
+from Prim.Native.Nat use ℕ
+from lifter.Facts use Comes_if, Follows, chain_of, not-both, request_of
+from lifter.Places use both_true, by_case
+from lifter.Program use Result, halted
+from lifter.Terms use Exp, Scene, duo, eval, total, uno, width
+from lifter.Walk use SChain, SRequest, Tree, asking, back, fails, gives, lost, noting, split, staging, undone, working, clouding
+from lifter.World use Ending, World, binary, bit, gives_back, reverts
+from native.Bool use eqb, eqb-eq-false_iff, eqb-eq-true_iff, ltb
+from std.Bool use Bool, cond, false, not, true, ◌&&◌
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- A call to another contract: which answer it gets, what is asked and on which chain.
+pub record Asked : Type 0 where
+  pub number : ℕ
+  pub request : SRequest
+  pub chain : SChain
+
+abbrev pub asked_in : Tree → List Asked
+asked_in (split e a b) = asked_in a ++ asked_in b
+asked_in (asking i q c t) = record { number = i; request = q; chain = c } ∷ asked_in t
+asked_in _ = []
+
+-- Whether the tree says how each run ends.
+abbrev pub whole : Tree → Bool
+whole (split e a b) = whole a && whole b
+whole (asking i q c t) = whole t
+whole (gives d c) = true
+whole (undone d) = true
+whole _ = false
+
+mod _ {Rest : Type 0} (G : Scene Rest) where
+  -- Whether a word isn't zero.
+  abbrev pub holds : Exp → Bool
+  holds (duo o a b) = cond (eqb o 16) (ltb (eval G a) (eval G b)) (cond (eqb o 17) (ltb (eval G b) (eval G a))
+    (cond (eqb o 20) (eqb (eval G a) (eval G b)) (not (eqb (binary o (eval G a) (eval G b)) 0))))
+  holds e = not (eqb (eval G e) 0)
+
+  -- The first if the word isn't zero.
+  abbrev pub choose : Exp → Ending Rest → Ending Rest → Ending Rest
+  choose (duo o a b) x y = cond (eqb o 16) (cond (ltb (eval G a) (eval G b)) x y) (cond (eqb o 17) (cond (ltb (eval G b) (eval G a)) x y)
+    (cond (eqb o 20) (cond (eqb (eval G a) (eval G b)) x y) (cond (eqb (binary o (eval G a) (eval G b)) 0) y x)))
+  choose e x y = cond (eqb (eval G e) 0) y x
+
+  abbrev pub outcome : Tree → Ending Rest
+  outcome (split e a b) = choose e (outcome b) (outcome a)
+  outcome (asking i q c t) = outcome t
+  outcome (gives d c) = gives_back (width G d) (total G d 0) (chain_of G c)
+  outcome (undone d) = reverts (width G d) (total G d 0)
+  outcome _ = reverts 0 0
+
+  abbrev pub Answered : List Asked → Type 0
+  Answered [] = Unit
+  Answered (a ∷ as_) = (G.answers a.number ≡ G.outside.calls (request_of G a.request) (chain_of G a.chain)) × Answered as_
+
+  first-part : (xs ys : List Asked) → Answered (xs ++ ys) → Answered xs × Answered ys
+  first-part [] ys h = (tt, h)
+  first-part (x ∷ xs) ys h = let r : _ = first-part xs ys (h.1) in ((h.0, r.0), r.1)
+
+  abbrev Tells : Exp → Bool → Type 0
+  Tells e t = (t ≡ true → eval G e ≡ 0 → ⊥) × (t ≡ false → eval G e ≡ 0)
+
+  by-zero : (n : ℕ) → (not (eqb n 0) ≡ true → n ≡ 0 → ⊥) × (not (eqb n 0) ≡ false → n ≡ 0)
+  by-zero n = by_case _ (eqb n 0) (λ q. rw q ((λ h. absurd (grind_qf h)), λ _. (eqb-eq-true_iff n 0).0 q)) (λ q. rw q ((λ _. (eqb-eq-false_iff n 0).0 q), λ h. absurd (grind_qf h)))
+
+  by-bit : (t : Bool) → (t ≡ true → bit t ≡ 0 → ⊥) × (t ≡ false → bit t ≡ 0)
+  by-bit true = ((λ _ h. not-both 1 h refl), λ h. absurd (grind_qf h))
+  by-bit false = ((λ h. absurd (grind_qf h)), λ _. refl)
+
+  holds-is : (e : Exp) → Tells e (holds e)
+  unfolding binary
+  holds-is (duo o a b) =
+    let x : ℕ = eval G a in let y : ℕ = eval G b in
+    let Y : Bool → Type 0 = Tells (duo o a b) in
+    let last : Bool = not (eqb (binary o x y) 0) in
+    let test : (n : ℕ) → (u v : Bool) → (eqb o n ≡ true → Y u) → (eqb o n ≡ false → Y v) → Y (cond (eqb o n) u v) = λ n u v f g.
+      by_case (Y (cond (eqb o n) u v)) (eqb o n) (λ q. subst (λ t. Y (cond t u v)) (sym q) (f q)) (λ q. subst (λ t. Y (cond t u v)) (sym q) (g q)) in
+    let same_op : (n : ℕ) → (u : Bool) → eqb o n ≡ true → Tells (duo n a b) u → Y u = λ n u q h. subst (λ t. Tells (duo t a b) u) (sym ((eqb-eq-true_iff o n).0 q)) h in
+    test 16 _ _ (λ q. same_op 16 _ q (by-bit (ltb x y))) (λ _. test 17 _ _ (λ q. same_op 17 _ q (by-bit (ltb y x))) (λ _. test 20 _ last (λ q. same_op 20 _ q (by-bit (eqb x y))) (λ _. by-zero (binary o x y))))
+  holds-is (Exp.num a) = by-zero (eval G (Exp.num a))
+  holds-is (Exp.atom a) = by-zero (eval G (Exp.atom a))
+  holds-is (Exp.input a) = by-zero (eval G (Exp.input a))
+  holds-is (Exp.code_at a) = by-zero (eval G (Exp.code_at a))
+  holds-is (Exp.recalled a) = by-zero (eval G (Exp.recalled a))
+  holds-is (Exp.held k a) = by-zero (eval G (Exp.held k a))
+  holds-is (Exp.kept k a) = by-zero (eval G (Exp.kept k a))
+  holds-is (Exp.got a) = by-zero (eval G (Exp.got a))
+  holds-is (Exp.long a) = by-zero (eval G (Exp.long a))
+  holds-is (Exp.reply k a) = by-zero (eval G (Exp.reply k a))
+  holds-is (uno o a) = by-zero (eval G (uno o a))
+  holds-is (Exp.trio o a b m) = by-zero (eval G (Exp.trio o a b m))
+  holds-is (Exp.hashed d) = by-zero (eval G (Exp.hashed d))
+  holds-is (Exp.asked o a k i) = by-zero (eval G (Exp.asked o a k i))
+  holds-is (Exp.named k a) = by-zero (eval G (Exp.named k a))
+
+  turned : (t : Bool) → (x y : Ending Rest) → cond (not t) x y ≡ cond t y x
+  turned true x y = refl
+  turned false x y = refl
+
+  over_test : (t u v : Bool) → (x y z : Ending Rest) → cond u x y ≡ z → cond (cond t v u) x y ≡ cond t (cond v x y) z
+  over_test true u v x y z h = refl
+  over_test false u v x y z h = h
+
+  choose-is : (e : Exp) → (x y : Ending Rest) → cond (holds e) x y ≡ choose e x y
+  choose-is (duo o a b) x y = over_test (eqb o 16) _ _ x y _ (over_test (eqb o 17) _ _ x y _ (over_test (eqb o 20) _ _ x y _ (turned (eqb (binary o (eval G a) (eval G b)) 0) x y)))
+  choose-is (Exp.num a) x y = turned (eqb (eval G (Exp.num a)) 0) x y
+  choose-is (Exp.atom a) x y = turned (eqb (eval G (Exp.atom a)) 0) x y
+  choose-is (Exp.input a) x y = turned (eqb (eval G (Exp.input a)) 0) x y
+  choose-is (Exp.code_at a) x y = turned (eqb (eval G (Exp.code_at a)) 0) x y
+  choose-is (Exp.recalled a) x y = turned (eqb (eval G (Exp.recalled a)) 0) x y
+  choose-is (Exp.held k a) x y = turned (eqb (eval G (Exp.held k a)) 0) x y
+  choose-is (Exp.kept k a) x y = turned (eqb (eval G (Exp.kept k a)) 0) x y
+  choose-is (Exp.got a) x y = turned (eqb (eval G (Exp.got a)) 0) x y
+  choose-is (Exp.long a) x y = turned (eqb (eval G (Exp.long a)) 0) x y
+  choose-is (Exp.reply k a) x y = turned (eqb (eval G (Exp.reply k a)) 0) x y
+  choose-is (uno o a) x y = turned (eqb (eval G (uno o a)) 0) x y
+  choose-is (Exp.trio o a b m) x y = turned (eqb (eval G (Exp.trio o a b m)) 0) x y
+  choose-is (Exp.hashed d) x y = turned (eqb (eval G (Exp.hashed d)) 0) x y
+  choose-is (Exp.asked o a k i) x y = turned (eqb (eval G (Exp.asked o a k i)) 0) x y
+  choose-is (Exp.named k a) x y = turned (eqb (eval G (Exp.named k a)) 0) x y
+
+  pub outcome-is : G.loose ≡ false → (t : Tree) → whole t ≡ true → Answered (asked_in t) → (r : Result (World Rest) (Ending Rest)) → Follows G t r → r ≡ halted (outcome t)
+  outcome-is strict lost w q r h = absurd (grind_qf w)
+  outcome-is strict fails w q r h = absurd (grind_qf w)
+  outcome-is strict (back xs s) w q r h = absurd (grind_qf w)
+  outcome-is strict (split e a b) w q r h =
+    let u : _ = both_true (whole a) (whole b) w in let v : _ = first-part (asked_in a) (asked_in b) q in
+    go (outcome-is strict a (u.0) (v.0) r) (outcome-is strict b (u.1) (v.1) r) (holds e) (holds-is e) ∙ ap halted (choose-is e (outcome b) (outcome a))
+    where
+      go : (Follows G a r → r ≡ halted (outcome a)) → (Follows G b r → r ≡ halted (outcome b)) → (t : Bool) → Tells e t → r ≡ halted (cond t (outcome b) (outcome a))
+      go ha hb true q = hb (h.1 (q.0 refl))
+      go ha hb false q = ha (h.0 (q.1 refl))
+  outcome-is strict (asking i q c t) w a r h = outcome-is strict t w (a.1) r (h (a.0))
+  outcome-is strict (noting i m S a n t) w q r h = absurd (grind_qf w)
+  outcome-is strict (clouding i d t) w q r h = absurd (grind_qf w)
+  outcome-is strict (working i k xs t) w q r h = absurd (grind_qf w)
+  outcome-is strict (staging i k xs s l g zs t) w q r h = absurd (grind_qf w)
+  outcome-is strict (gives d c) w q r h = subst (λ b. Comes_if G b r (halted (outcome (gives d c)))) strict h
+  outcome-is strict (undone d) w q r h = subst (λ b. Comes_if G b r (halted (outcome (undone d)))) strict h

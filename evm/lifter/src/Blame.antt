@@ -1,0 +1,104 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- Where `trace` of `Flow.antt` gives up, for people to read. No proof uses this.
+-- It ends such a way with a reply that no code can give, which has a part of no bytes: the place of the
+-- instruction, and after it the words that the instruction was given.
+from Prim.Native.Nat use ℕ, suc, zero, ◌+◌, ◌%◌
+from lifter.Flow use brief, Part, part_at
+from lifter.Machine use Shape, len, nth, put, silent, take, unknown, valued
+from lifter.Places use numbered
+from lifter.Program use Block, Instr, Table, dest, dup, jump, jumpi, op, pop, push, swap, counter
+from lifter.Shapes use shape_of
+from lifter.Stretch use Cells, Stage
+from lifter.Terms use Data, empty, Exp, got, named, num, part
+from lifter.Trail use after_it, agree_all, agree_cells, shown, stage_at
+from lifter.Walk use acting, asking, Blocks, cut_at, Cuts, ending, fails, fork, giving, known, learnt, lost, noting, pick, split, staging, Sym, Tree, undone, word_at, working, clouding
+from lifter.World use W
+from native.Bool use ltb
+from std.Bool use Bool, cond, false, true, ◌&&◌
+from std.List use List, [], ◌∷◌
+from std.Option use Option, none, some
+
+abbrev words : List Exp → Data
+words [] = empty
+words (x ∷ xs) = part 32 x (words xs)
+
+abbrev pub here : ℕ → List Exp → Tree
+here pc xs = undone (part 0 (num pc) (words xs))
+
+-- Whether a tree gives up somewhere.
+abbrev gives_up : Tree → Bool
+gives_up lost = true
+gives_up (split e a b) = cond (gives_up a) true (gives_up b)
+gives_up (asking i r c t) = gives_up t
+gives_up (noting i m S a n t) = gives_up t
+gives_up (clouding i d t) = gives_up t
+gives_up (working i k xs t) = gives_up t
+gives_up (staging i k xs s l g zs t) = gives_up t
+gives_up _ = false
+
+abbrev or_here : ℕ → List Exp → Tree → Tree → Tree
+or_here pc xs probe t = cond (gives_up probe) (here pc xs) t
+
+abbrev acted : ℕ → ℕ → Shape → ℕ → Option (List Exp × List Exp) → Sym → (List Exp → Sym → Tree) → Tree
+acted big pc (valued n) o (some p) s k = let f : (Sym → Exp → Tree) → Tree = pick (λ _ _ _. lost) o giving p.0 s in or_here pc p.0 (f (λ _ _. undone empty)) (f (λ t x. brief big x t (λ x t. k (x ∷ p.1) t)))
+acted big pc (silent n) o (some p) s k = let f : (Sym → Tree) → Tree = pick (λ _ _ _. lost) o acting p.0 s in or_here pc p.0 (f (λ _. undone empty)) (f (λ t. k p.1 t))
+acted big pc (Shape.final n) o (some p) s k = let t : Tree = pick (λ _ _. lost) o ending p.0 s in or_here pc p.0 t t
+acted big pc _ o _ s k = here pc []
+
+abbrev needs : Shape → ℕ
+needs unknown = 0
+needs (valued n) = n
+needs (silent n) = n
+needs (Shape.final n) = n
+
+abbrev leap_to : Blocks → ℕ → Exp → List Exp → Sym → Tree
+leap_to E pc x xs s = elim (numbered x) [ none ↦ here pc (x ∷ []) | some p ↦ cond (ltb 2 (p.0 % W)) (E (p.0 % W) xs s) fails ]
+
+abbrev track : ℕ → Blocks → List Instr → ℕ → List Exp → Sym → Tree
+track big E [] pc xs s = E pc xs s
+track big E (push n x ∷ is) pc xs s = track big E is (pc + suc n) (num x ∷ xs) s
+track big E (dup i ∷ is) pc xs s = elim (nth i xs) [ none ↦ here pc [] | some x ↦ track big E is (pc + 1) (x ∷ xs) s ]
+track big E (swap i ∷ is) pc [] s = here pc []
+track big E (swap i ∷ is) pc (x ∷ xs) s = elim (nth i xs) [ none ↦ here pc [] | some y ↦ track big E is (pc + 1) (y ∷ put i x xs) s ]
+track big E (pop ∷ is) pc [] s = here pc []
+track big E (pop ∷ is) pc (x ∷ xs) s = track big E is (pc + 1) xs s
+track big E (dest ∷ is) pc xs s = track big E is (pc + 1) xs s
+track big E (counter ∷ is) pc xs s = track big E is (pc + 1) (num pc ∷ xs) s
+track big E (jump ∷ is) pc [] s = here pc []
+track big E (jump ∷ is) pc (x ∷ xs) s = leap_to E pc x xs s
+track big E (jumpi ∷ is) pc [] s = here pc []
+track big E (jumpi ∷ is) pc (x ∷ []) s = here pc []
+track big E (jumpi ∷ is) pc (x ∷ y ∷ xs) s = fork s.facts y (λ f. track big E is (pc + 1) xs (learnt s f)) (λ f. leap_to E pc x xs (learnt s f))
+track big E (op o ∷ is) pc xs s = acted big pc (shape_of o) o (take (needs (shape_of o)) xs) s (λ xs s. track big E is (pc + 1) xs s)
+
+abbrev pub from_block : ℕ → Option Block → Blocks → Blocks
+from_block big none E l xs s = here l []
+from_block big (some b) E l xs s = track big E b.code l xs s
+
+abbrev leap_over : ℕ → ℕ → Blocks → List Exp → Sym → Tree
+leap_over k l E (x ∷ r ∷ xs) s = elim (numbered r) [ none ↦ here l (r ∷ []) | some p ↦ cond (ltb 2 (p.0 % W)) (E (p.0 % W) (known s.facts (named k x) ∷ xs) s) (here l (r ∷ [])) ]
+leap_over k l E _ s = here l []
+
+abbrev work_at : Part → ℕ → Blocks → Sym → List Exp × List Exp → Tree
+work_at q l E s p = working s.count q.name p.0 (fork s.facts (got s.count) (λ f. track 0 E q.ill l p.1 (record s { facts = f; count = suc s.count }))
+  (λ f. working (suc s.count) (suc q.name) p.0 (track 0 E q.well l (got (suc s.count) ∷ p.1) (record s { facts = f; count = suc (suc s.count) }))))
+
+abbrev pub trace : Cuts → List Part → Table → ℕ → Blocks
+trace cuts parts T zero l xs s = here l []
+trace cuts parts T (suc fuel) l xs s = elim (cut_at cuts l) [ some k ↦ leap_over k l (trace cuts parts T fuel) xs s
+  | none ↦ elim (part_at parts l) [ some q ↦ elim (take q.takes xs) [ none ↦ here l [] | some p ↦ work_at q l (trace cuts parts T fuel) s p ]
+    | none ↦ from_block 0 (T l) (trace cuts parts T fuel) l xs s ] ]
+
+-- The same for `trail` of `Trail.antt`. Where a stretch can't begin, the words are what is known of the memory it asks
+-- about, and then the stack.
+abbrev kept_in : Sym → Cells → List Exp → List Exp
+kept_in s [] xs = xs
+kept_in s (c ∷ cs) xs = elim (word_at s.facts [] c.0 s.mem) [ none ↦ kept_in s cs xs | some x ↦ x ∷ kept_in s cs xs ]
+
+abbrev over : ℕ → Stage → ℕ → Blocks → List Exp → Sym → List Exp × List Exp → Tree
+over k q l E xs s p = cond (agree_all s.facts q.takes p.0 && agree_cells s.facts s.mem q.finds) (staging s.count k xs s q.until (len q.gives) p.1 (E q.until (shown xs (suc s.count) q.gives p.1) (after_it q xs s))) (here l (kept_in s q.finds xs))
+
+abbrev pub trail : List Stage → Table → ℕ → Blocks
+trail qs T zero l xs s = here l []
+trail qs T (suc fuel) l xs s = elim (stage_at l 0 qs) [ none ↦ from_block 0 (T l) (trail qs T fuel) l xs s
+  | some p ↦ elim (take (len p.1.takes) xs) [ none ↦ here l xs | some r ↦ over p.0 p.1 l (trail qs T fuel) xs s r ] ]

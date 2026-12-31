@@ -1,0 +1,150 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- What the first bytes of a stretch of memory are, when it isn't known how many bytes it has. A call of a function that takes
+-- an array is one: which function it is and its first words are known all the same.
+from Prim.Native.Nat use ℕ, suc, zero, ◌*◌, ◌<◌, ◌≤◌, ◌+◌, ◌-◌, ◌%◌, ◌^◌
+from lifter.Memory use DEEP, Writes, fetch-split, gather, gather-is, lowest, lowest-is, memory
+from lifter.Places use Facts, Known, Place, ROOM, both_true, decided, decided-is, either_true, good-small, left, less-not, passes, place-is, place_of, right, sums
+from lifter.Terms use Data, Exp, Fair, Scene, answered, duo, empty, eval, eval-small, num, part, same, slice, total, width
+from lifter.World use W, binary, fetch
+from native.Bool use eqb, eqb-eq-true_iff, leb, leb-eq-true_iff, ltb, ltb-eq-true_iff
+from native.Nat use pow-add
+from std.Bool use Bool, cond, false, true, ◌&&◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+abbrev is_zero : Option ℕ → Bool
+is_zero none = false
+is_zero (some v) = eqb v 0
+
+-- Whether this is at least so much: a place of which that is the number, or a difference.
+abbrev far_enough : ℕ → Option Place → Bool
+far_enough h none = false
+far_enough h (some p) = leb h p.off && ltb h ROOM
+abbrev differs : Facts → Exp → ℕ → Bool
+differs f n h = elim (same n (duo 3 (left n) (right n))) [ none ↦ false
+  | some _ ↦ elim (place_of f (right n)) [ none ↦ false | some _ ↦ ltb h ROOM && is_zero (decided f 16 (left n) (duo 1 (num h) (right n))) ] ]
+abbrev long_enough : Facts → Exp → ℕ → Bool
+long_enough f n h = cond (far_enough h (place_of f n)) true (differs f n h)
+
+-- What `size` bytes are, `h` behind the beginning, if there are so many.
+abbrev next_one : Facts → Place → Writes → Exp → ℕ → ℕ → Option Exp
+next_one f p m n size h = cond (long_enough f n (h + size)) (lowest size (gather DEEP f size p.base (p.off + h) m)) none
+
+abbrev words_on : ℕ → Facts → Place → Writes → ℕ → Exp → Exp → ℕ → Data
+words_on zero f p m k a n h = slice (answered k) (duo 1 (num h) a) (duo 3 n (num h)) empty
+words_on (suc more) f p m k a n h = elim (next_one f p m n 32 h) [ none ↦ slice (answered k) (duo 1 (num h) a) (duo 3 n (num h)) empty
+  | some x ↦ part 32 x (words_on more f p m k a n (h + 32)) ]
+
+abbrev at_front : Facts → Option Place → Writes → ℕ → Exp → Exp → Data
+at_front f none m k a n = slice (answered k) a n empty
+at_front f (some p) m k a n = elim (next_one f p m n 4 0) [ none ↦ slice (answered k) a n empty | some x ↦ part 4 x (words_on 8 f p m k a n 4) ]
+
+-- `n` bytes from `a` on, where answer `k` is this memory: first a function's number, if that is known, and then words.
+abbrev pub fronted : Facts → Writes → ℕ → Exp → Exp → Data
+fronted f m k a n = at_front f (place_of f a) m k a n
+
+difference : (h x y : ℕ) → y < ROOM → h < ROOM → x < W → binary 1 (h % W) y ≤ x → h ≤ binary 3 x y
+unfolding binary
+difference h x y a b c d = omega (a, b, c, d)
+
+minus : (h x : ℕ) → x < W → h ≤ x → binary 3 x (h % W) ≡ x - h
+unfolding binary
+minus h x u v = omega (u, v)
+
+plus : (h x : ℕ) → x < ROOM → h < ROOM → binary 1 (h % W) x ≡ x + h
+unfolding binary
+plus h x u v = omega (u, v)
+
+mod _ {Rest : Type 0} (G : Scene Rest) (fair : Fair G) (f : Facts) (kn : Known G f) where
+  abbrev va : Exp → ℕ
+  va = eval G
+
+  differs-is : (n : Exp) → (h : ℕ) → differs f n h ≡ true → (h ≤ va n) × (h < ROOM)
+  differs-is n h e = go (same n (duo 3 (left n) (right n))) e
+    where
+      E : Exp
+      E = duo 1 (num h) (right n)
+      Then : Bool
+      Then = ltb h ROOM && is_zero (decided f 16 (left n) E)
+      judged : (v : Option ℕ) → decided f 16 (left n) E ≡ v → is_zero v ≡ true → va E ≤ va (left n)
+      judged none s e = absurd (grind_qf e)
+      judged (some v) s e = less-not (va (left n)) (va E) (decided-is G fair f kn 16 (left n) E v s ∙ (eqb-eq-true_iff v 0).0 e)
+      placed : (p : Option Place) → place_of f (right n) ≡ p → elim p [ none ↦ false | some _ ↦ Then ] ≡ true → (h ≤ va (duo 3 (left n) (right n))) × (h < ROOM)
+      placed none r e = absurd (grind_qf e)
+      placed (some p) r e = let u : _ = both_true _ _ e in let g : _ = place-is G fair f kn (right n) p r in let l : h < ROOM = (ltb-eq-true_iff h ROOM).0 (u.0) in
+        (difference h (va (left n)) (va (right n)) (omega (g.0, good-small G p (g.1))) l (eval-small G fair (left n)) (judged _ refl (u.1)), l)
+      go : (o : Option (n ≡ duo 3 (left n) (right n))) → elim o [ none ↦ false | some _ ↦ elim (place_of f (right n)) [ none ↦ false | some _ ↦ Then ] ] ≡ true → (h ≤ va n) × (h < ROOM)
+      go none e = absurd (grind_qf e)
+      go (some q) e = let z : _ = placed (place_of f (right n)) refl e in (omega (z.0, ap va q), z.1)
+
+  long_enough-is : (n : Exp) → (h : ℕ) → long_enough f n h ≡ true → (h ≤ va n) × (h < ROOM)
+  long_enough-is n h e = pick (either_true _ _ e)
+    where
+      placed : (p : Option Place) → place_of f n ≡ p → far_enough h p ≡ true → (h ≤ va n) × (h < ROOM)
+      placed none q e = absurd (grind_qf e)
+      placed (some p) q e = let u : _ = both_true _ _ e in (omega ((leb-eq-true_iff _ _).0 (u.0), (place-is G fair f kn n p q).0), (ltb-eq-true_iff _ _).0 (u.1))
+      pick : (far_enough h (place_of f n) ≡ true) ⊎ (differs f n h ≡ true) → (h ≤ va n) × (h < ROOM)
+      pick (inl r) = placed (place_of f n) refl r
+      pick (inr r) = differs-is n h r
+
+  mod _ (m : Writes) (k : ℕ) (a n : Exp) (same_bytes : (G.answers k).bytes ≡ memory G m) where
+    abbrev Right_from : ℕ → Data → Type 0
+    Right_from h d = ((acc : ℕ) → total G d acc ≡ acc * 256 ^ (va n - h) + fetch (va n - h) (memory G m) (va a + h)) × (width G d ≡ va n - h)
+
+    one_more : (size h : ℕ) → (x : Exp) → (d : Data) → h + size ≤ va n → fetch size (memory G m) (va a + h) ≡ va x → Right_from (h + size) d → Right_from h (part size x d)
+    one_more size h x d l e r = ((λ acc. r.0 (acc * 256 ^ size + va x) ∙ sums_up acc (va n - (h + size)) omega), omega (r.1, l))
+      where
+        sums_up : (acc j : ℕ) → va n - h ≡ size + j → (acc * 256 ^ size + va x) * 256 ^ j + fetch j (memory G m) (va a + (h + size)) ≡ acc * 256 ^ (va n - h) + fetch (va n - h) (memory G m) (va a + h)
+        sums_up acc j q = whole_of (256 ^ size) (256 ^ j) (fetch j (memory G m) (va a + (h + size))) (pow-add 256 size j)
+            ∙ (λ i. acc * 256 ^ (sym q i) + (sym (fetch-split size j (memory G m) (va a + h) ∙ (λ i. e i * 256 ^ j + fetch j (memory G m) (near i))) ∙ ap (λ t. fetch t (memory G m) (va a + h)) (sym q)) i)
+          where
+            near : va a + h + size ≡ va a + (h + size)
+            near = omega
+            whole_of : (p t y : ℕ) → 256 ^ (size + j) ≡ p * t → (acc * p + va x) * t + y ≡ acc * 256 ^ (size + j) + (va x * t + y)
+            whole_of p t y w = let g : (acc * p + va x) * t ≡ acc * (p * t) + va x * t = grind in omega (g, ap (λ z. acc * z) w)
+
+    others_as : (h : ℕ) → h ≤ va n → h < ROOM → va a < ROOM → Right_from h (slice (answered k) (duo 1 (num h) a) (duo 3 n (num h)) empty)
+    others_as h l b c = ((λ acc. (λ i. acc * 256 ^ size i + fetch (size i) (same_bytes i) (at i))), ap (λ t. t + 0) size ∙ omega)
+      where
+        size : va (duo 3 n (num h)) ≡ va n - h
+        size = minus h (va n) (eval-small G fair n) l
+        at : va (duo 1 (num h) a) ≡ va a + h
+        at = plus h (va a) c b
+
+    next-is : (p : Place) → place_of f a ≡ some p → (size h : ℕ) → (x : Exp) → next_one f p m n size h ≡ some x → ((h + size ≤ va n) × (h + size < ROOM)) × (fetch size (memory G m) (va a + h) ≡ va x)
+    next-is p q size h x e = let u : _ = passes (long_enough f n (h + size)) _ x e in
+      (long_enough-is n (h + size) (u.0),
+        ap (fetch size (memory G m)) {x = va a + h} {y = p.off + h + sums G p.base} (omega (place-is G fair f kn a p q).0)
+          ∙ lowest-is G fair size (p.off + h + sums G p.base) m (gather DEEP f size p.base (p.off + h) m) x (u.1) (λ d g. gather-is G fair f kn DEEP size p.base (p.off + h) m d g))
+
+    words_on-is : (p : Place) → place_of f a ≡ some p → (more h : ℕ) → h ≤ va n → h < ROOM → Right_from h (words_on more f p m k a n h)
+    words_on-is p q zero h l b = others_as h l b (omega ((place-is G fair f kn a p q).0, good-small G p (place-is G fair f kn a p q).1))
+    words_on-is p q (suc more) h l b = go (next_one f p m n 32 h) refl (λ x. words_on-is p q more (h + 32) x)
+      where
+        go : (o : Option Exp) → next_one f p m n 32 h ≡ o → (h + 32 ≤ va n → h + 32 < ROOM → Right_from (h + 32) (words_on more f p m k a n (h + 32))) →
+          Right_from h (elim o [ none ↦ slice (answered k) (duo 1 (num h) a) (duo 3 n (num h)) empty | some x ↦ part 32 x (words_on more f p m k a n (h + 32)) ])
+        go none e r = others_as h l b (omega ((place-is G fair f kn a p q).0, good-small G p (place-is G fair f kn a p q).1))
+        go (some x) e r = let u : _ = next-is p q 32 h x e in one_more 32 h x _ (u.0.0) (u.1) (r (u.0.0) (u.0.1))
+
+    pub fronted-is : (total G (fronted f m k a n) 0 ≡ fetch (va n) (memory G m) (va a)) × (width G (fronted f m k a n) ≡ va n)
+    fronted-is = go (place_of f a) refl
+      where
+        plain : (total G (slice (answered k) a n empty) 0 ≡ fetch (va n) (memory G m) (va a)) × (width G (slice (answered k) a n empty) ≡ va n)
+        plain = (omega ∙ ap (λ m. fetch (va n) m (va a)) same_bytes, omega)
+        go : (o : Option Place) → place_of f a ≡ o → (total G (at_front f o m k a n) 0 ≡ fetch (va n) (memory G m) (va a)) × (width G (at_front f o m k a n) ≡ va n)
+        go none q = plain
+        go (some p) q = inner (next_one f p m n 4 0) refl
+          where
+            inner : (o : Option Exp) → next_one f p m n 4 0 ≡ o → let d : Data = elim o [ none ↦ slice (answered k) a n empty | some x ↦ part 4 x (words_on 8 f p m k a n 4) ] in
+              (total G d 0 ≡ fetch (va n) (memory G m) (va a)) × (width G d ≡ va n)
+            inner none e = plain
+            inner (some x) e = let u : _ = next-is p q 4 0 x e in let r : _ = one_more 4 0 x _ (u.0.0) (u.1) (words_on-is p q 8 4 (u.0.0) (u.0.1)) in
+              (r.0 0 ∙ first (256 ^ (va n - 0)) _ ∙ (λ i. fetch (none_less (va n) i) (memory G m) (none_more (va a) i)), r.1 ∙ none_less (va n))
+              where
+                none_less : (t : ℕ) → t - 0 ≡ t
+                none_less t = omega
+                none_more : (t : ℕ) → t + 0 ≡ t
+                none_more t = omega
+                first : (t y : ℕ) → 0 * t + y ≡ y
+                first t y = grind

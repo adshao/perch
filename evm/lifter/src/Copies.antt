@@ -1,0 +1,388 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- Bytes as words, and copies of bytes.
+from Prim.Native.Nat use ℕ, bit_or, suc, zero, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌%◌, ◌^◌, ◌<◌, ◌≤◌
+from lifter.Bytes use power
+from lifter.Facts use is_zero-is, two-is, did
+from lifter.Halves use or-parts
+from lifter.Memory use apart, apart-is, beside, cut-front, fetch-apart, fetch-beside, fetch-front, fetch-inside, fetch-split, gather, gather-is, DEEP, inside, memory, none_yet, put_at, sliced, sliced-is, source-small, spill, whole, Writes, Reads
+from lifter.Places use both_true, by_case, Facts, Known, level, level-is, none-not, passes, peek, peek-is, Place, some-is, spot, sums, told, told-is, place_of, place-is
+from lifter.Terms use bytes_from, Data, duo, empty, eval, Exp, Fair, fetch-small, fill, gap, input, num, part, reply, Scene, slice, Source, total, recalled
+from lifter.Walk use bring, constant, first_word, from_input, from_memory, from_reply, glue, is_zero, joined, on_put, on_short, on_spill, one_of, pour, rest_bits, shift, short_word, to_word, two, word_at, zeros, Deed, still, wrote, copied, moved, filled, if_none, on_some, remembered
+from lifter.World use Bytes, W, binary, copy, fetch, store
+from native.Bool use eqb, eqb-eq-false_iff, eqb-eq-true_iff, leb, leb-eq-false_iff, leb-eq-true_iff, ltb, ltb-eq-false_iff, ltb-eq-true_iff
+from native.Nat use mod-eq_of_lt, mod-lt, pow-add, pow-le-pow_right, pow-suc
+from std.Bool use Bool, cond, false, true, ◌&&◌
+from std.List use List, [], ◌∷◌
+from std.Logic use inl, inr
+from std.Option use Option, none, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- One byte of a word that was read.
+byte-of : (k j : ℕ) → (g : Bytes) → (b : ℕ) → ((i : ℕ) → g i < 256) → j < k → fetch k g b / 256 ^ (k - suc j) % 256 ≡ g (b + j)
+unfolding fetch
+byte-of k j g b h l =
+  ap (λ t. fetch t g b / 256 ^ (k - suc j) % 256) {x = k} {y = suc j + (k - suc j)} (omega l)
+    ∙ ap (λ t. t % 256) (fetch-front (suc j) (k - suc j) g b h) ∙ omega (h (b + j))
+
+pub store-copy : (k : ℕ) → (m : Bytes) → (a : ℕ) → (g : Bytes) → (b : ℕ) → ((i : ℕ) → g i < 256) → store k m a (fetch k g b) ≡ copy k m a g b
+unfolding store copy
+store-copy k m a g b h = λ i. λ j. at j i
+  where
+    at : (j : ℕ) → store k m a (fetch k g b) j ≡ copy k m a g b j
+    at j = by_case _ (leb a j && ltb j (a + k))
+      (λ q. let p : _ = both_true _ _ q in
+        let l : a ≤ j = (leb-eq-true_iff a j).0 (p.0) in let u : j < a + k = (ltb-eq-true_iff j (a + k)).0 (p.1) in
+        ap (λ t. cond t (fetch k g b / 256 ^ (a + k - suc j) % 256) (m j)) q
+          ∙ ap (λ t. fetch k g b / 256 ^ t % 256) {x = a + k - suc j} {y = k - suc (j - a)} (omega (l, u))
+          ∙ byte-of k (j - a) g b h (omega (l, u)) ∙ sym (ap (λ t. cond t (g (b + (j - a))) (m j)) q))
+      (λ q. ap (λ t. cond t (fetch k g b / 256 ^ (a + k - suc j) % 256) (m j)) q ∙ sym (ap (λ t. cond t (g (b + (j - a))) (m j)) q))
+
+pub copy-nothing : (m : Bytes) → (a : ℕ) → (g : Bytes) → (b : ℕ) → copy 0 m a g b ≡ m
+copy-nothing m a g b = λ i. λ j. at j i
+  where
+    at : (j : ℕ) → copy 0 m a g b j ≡ m j
+    at j = by_case _ (ltb j a) (λ q. beside 0 m a g b j (inl ((ltb-eq-true_iff j a).0 q)))
+      (λ q. beside 0 m a g b j (inr (omega ((ltb-eq-false_iff j a).0 q))))
+
+copy-more : (n k : ℕ) → (m : Bytes) → (a : ℕ) → (g : Bytes) → (b : ℕ) → k ≤ n → copy (n - k) (copy k m a g b) (a + k) g (b + k) ≡ copy n m a g b
+copy-more n k m a g b h = λ i. λ j. at j i
+  where
+    at : (j : ℕ) → copy (n - k) (copy k m a g b) (a + k) g (b + k) j ≡ copy n m a g b j
+    at j =
+      by_case _ (ltb j a) (λ q. let l : j < a = (ltb-eq-true_iff j a).0 q in
+        beside (n - k) _ (a + k) g (b + k) j (inl (omega l)) ∙ beside k m a g b j (inl l) ∙ sym (beside n m a g b j (inl l))) (λ q1.
+      let l1 : a ≤ j = (ltb-eq-false_iff j a).0 q1 in
+      by_case _ (ltb j (a + k)) (λ q. let l : j < a + k = (ltb-eq-true_iff j (a + k)).0 q in
+        beside (n - k) _ (a + k) g (b + k) j (inl l) ∙ inside k m a g b j l1 l ∙ sym (inside n m a g b j l1 (omega (l, h)))) (λ q2.
+      let l2 : a + k ≤ j = (ltb-eq-false_iff j (a + k)).0 q2 in
+      by_case _ (ltb j (a + n)) (λ q. let l : j < a + n = (ltb-eq-true_iff j (a + n)).0 q in
+        inside (n - k) _ (a + k) g (b + k) j l2 (omega (l, h)) ∙ ap g {x = b + k + (j - (a + k))} {y = b + (j - a)} (omega l2) ∙ sym (inside n m a g b j l1 l)) (λ q3.
+      let l3 : a + n ≤ j = (ltb-eq-false_iff j (a + n)).0 q3 in
+        beside (n - k) _ (a + k) g (b + k) j (inr (omega (l3, h))) ∙ beside k m a g b j (inr l2) ∙ sym (beside n m a g b j (inr l3)))))
+
+either_way : (P : Type 0) → (c : Bool) → (x y : Option Writes) → (t : Writes) → (c ≡ true → x ≡ some t → P) → (c ≡ false → y ≡ some t → P) → cond c x y ≡ some t → P
+either_way P true x y t f g h = f refl h
+either_way P false x y t f g h = g refl h
+
+pub on_some-is : {A B : Type 0} → (o : Option A) → (f : A → Option B) → (y : B) → on_some o f ≡ some y → (x : A) × ((o ≡ some x) × (f x ≡ some y))
+on_some-is none f y h = absurd (none-not y h)
+on_some-is (some x) f y h = (x, (refl, h))
+
+mod _ {Rest : Type 0} (G : Scene Rest) (fair : Fair G) where
+  abbrev va : Exp → ℕ
+  va = eval G
+
+  pub memory-bytes : (m : Writes) → (i : ℕ) → memory G m i < 256
+  unfolding store copy
+  memory-bytes none_yet i = omega
+  memory-bytes (whole r) i = source-small G fair r i
+  memory-bytes (put_at k T b x m) i = let a : ℕ = b + sums G T in small a (leb a i && ltb i (a + k)) (memory-bytes m i)
+    where
+      small : (a : ℕ) → (t : Bool) → {y : ℕ} → y < 256 → cond t (va x / 256 ^ (a + k - suc i) % 256) y < 256
+      small a true h = mod-lt _ omega
+      small a false h = h
+  memory-bytes (spill r c l T b m) i = let a : ℕ = b + sums G T in small (leb a i && ltb i (a + va l)) (source-small G fair r _) (memory-bytes m i)
+    where
+      small : (t : Bool) → {x y : ℕ} → x < 256 → y < 256 → cond t x y < 256
+      small true h k = h
+      small false h k = k
+
+  pub did-bytes : (d : Deed) → (i : ℕ) → did G d i < 256
+  unfolding store copy
+  did-bytes (still m) i = memory-bytes m i
+  did-bytes (wrote n a x m) i = small (leb (va a) i && ltb i (va a + n)) (memory-bytes m i)
+    where
+      small : (t : Bool) → {y : ℕ} → y < 256 → cond t (va x / 256 ^ (va a + n - suc i) % 256) y < 256
+      small true h = mod-lt _ omega
+      small false h = h
+  did-bytes (copied r a b n m) i = small (leb (va a) i && ltb i (va a + va n)) (source-small G fair r _) (memory-bytes m i)
+    where
+      small : (t : Bool) → {x y : ℕ} → x < 256 → y < 256 → cond t x y < 256
+      small true h k = h
+      small false h k = k
+  did-bytes (moved a b n m) i = small (leb (va a) i && ltb i (va a + va n)) (memory-bytes m _) (memory-bytes m i)
+    where
+      small : (t : Bool) → {x y : ℕ} → x < 256 → y < 256 → cond t x y < 256
+      small true h k = h
+      small false h k = k
+
+  more : (x p : ℕ) → 0 < p → x ≤ x * p
+  more x p h = omega (native.Nat.mul-le-mul_left {m = 1} {n = p} x (omega h))
+
+  grows : (d : Data) → (acc : ℕ) → acc ≤ total G d acc
+  grows empty acc = omega
+  grows (part n y d) acc = omega (grows d (acc * 256 ^ n + va y), more acc (256 ^ n) (power n))
+  grows (slice r a n d) acc = omega (grows d (acc * 256 ^ va n + fetch (va n) (bytes_from G r) (va a)), more acc (256 ^ va n) (power (va n)))
+  grows (fill n d) acc = omega (grows d (acc * 256 ^ gap (va n)), more acc (256 ^ gap (va n)) (power (gap (va n))))
+
+  glue-is : (acc : Exp) → (n : ℕ) → (y : Exp) → va acc * 256 ^ n + va y < W → va (glue acc n y) ≡ va acc * 256 ^ n + va y
+  unfolding binary
+  glue-is acc n y h =
+    by_case _ (is_zero acc)
+      (λ q. ap (λ t. va (cond t y (two [] 1 (two [] 2 acc (num (256 ^ n))) y))) q ∙ omega ∙ ap (λ t. t * 256 ^ n + va y) {x = 0} {y = va acc} (sym (is_zero-is G acc q)))
+      (λ q. ap (λ t. va (cond t y (two [] 1 (two [] 2 acc (num (256 ^ n))) y))) q ∙ two-is G fair [] tt 1 (two [] 2 acc (num (256 ^ n))) y
+        ∙ ap (λ t. (t + va y) % W) (two-is G fair [] tt 2 acc (num (256 ^ n)))
+        ∙ sums (va acc) (256 ^ n) (va y) h)
+    where
+      sums : (x p z : ℕ) → x * p + z < W → (x * (p % W) % W + z) % W ≡ x * p + z
+      sums zero p z h = nil (p % W)
+        where
+          nil : (q : ℕ) → (0 * q % W + z) % W ≡ 0 * p + z
+          nil q = ap (λ t. (t % W + z) % W) {x = 0 * q} {y = 0} omega ∙ ap (λ t. t % W) {x = 0 % W + z} {y = z} omega ∙ mod-eq_of_lt {n = z} {m = W} (omega h) ∙ omega
+      sums (suc x) p z h =
+        let split_up : suc x * p ≡ x * p + p = omega in
+        ap (λ t. (suc x * t % W + z) % W) (mod-eq_of_lt {n = p} {m = W} (omega (h, split_up)))
+          ∙ ap (λ t. (t + z) % W) (mod-eq_of_lt {n = suc x * p} {m = W} (omega h)) ∙ mod-eq_of_lt h
+
+  pub joined-is : (d : Data) → (acc x : Exp) → total G d (va acc) < W → joined acc d ≡ some x → va x ≡ total G d (va acc)
+  joined-is empty acc x h q = ap va (sym (some-is acc x q))
+  joined-is (part n y d) acc x h q =
+    let e : va (glue acc n y) ≡ va acc * 256 ^ n + va y = glue-is acc n y (omega (h, grows d (va acc * 256 ^ n + va y))) in
+    joined-is d (glue acc n y) x (subst (λ t. total G d t < W) (sym e) h) q ∙ ap (total G d) e
+  joined-is (slice r a n d) acc x h q = absurd (none-not x q)
+  joined-is (fill n d) acc x h q = absurd (none-not x q)
+
+  pub to_word-is : (o : Option Data) → (x : Exp) → (n : ℕ) → n < W → to_word o ≡ some x → ((d : Data) → o ≡ some d → total G d 0 ≡ n) → va x ≡ n
+  to_word-is none x n l h k = absurd (none-not x h)
+  to_word-is (some d) x n l h k =
+    let t : total G d 0 ≡ n = k d refl in joined-is d (num 0) x (subst (λ t. t < W) (sym t) l) h ∙ t
+
+  small-fetch : (n : ℕ) → n ≤ 32 → (g : Bytes) → (b : ℕ) → ((i : ℕ) → g i < 256) → fetch n g b < W
+  small-fetch n l g b h = omega (fetch-small n g b h, pow-le-pow_right {n = 256} omega {i = n} {j = 32} l)
+
+  -- `from` gives the bytes of `g`, from `z` on, up to `top`.
+  abbrev pub Gives : (ℕ → ℕ → Option Exp) → Bytes → ℕ → ℕ → Type 0
+  Gives from g z top = (k b : ℕ) → (x : Exp) → 0 < k → k ≤ 32 → b + k ≤ top → from k b ≡ some x → va x ≡ fetch k g (b + z)
+
+  pub load-is : (f : Facts) → Known G f → (m : Writes) → (S : List Exp) → (n a : ℕ) → (x : Exp) → n ≤ 32 → from_memory f m S n a ≡ some x → va x ≡ fetch n (memory G m) (a + sums G S)
+  load-is f kn m S n a x l h =
+    to_word-is (gather DEEP f n S a m) x _ (small-fetch n l _ _ (memory-bytes m)) h (λ d q. (gather-is G fair f kn DEEP n S a m d q).0 0 ∙ omega)
+
+  bits-of : (s : ℕ) → 256 ^ s ≡ 2 ^ (8 * s)
+  bits-of zero = refl
+  bits-of (suc s) = pow-suc 256 s ∙ ap (λ t. t * 256) (bits-of s) ∙ sym (pow-add 2 (8 * s) 8) ∙ ap (λ t. 2 ^ t) {x = 8 * s + 8} {y = 8 * suc s} omega
+
+  no-bytes : (g : Bytes) → (c n : ℕ) → fetch 0 g c * n ≡ 0
+  unfolding fetch
+  no-bytes g c n = grind
+
+  more-one : (n : ℕ) → binary 17 32 n ≡ 1 → n ≤ 32
+  unfolding binary
+  more-one n h = by_case _ (ltb n 32) (λ q. omega ((ltb-eq-true_iff n 32).0 q)) (λ q. absurd (grind_qf (sym (ap lifter.World.bit q) ∙ h)))
+
+  bits : (l : Exp) → va l ≤ 32 → va (rest_bits l) ≡ 8 * (32 - va l)
+  unfolding binary
+  bits l h = omega h
+
+  shifted-out : (g : Bytes) → ((i : ℕ) → g i < 256) → (c L s : ℕ) → L + s ≡ 32 → binary 27 (8 * s) (binary 28 (8 * s) (fetch 32 g c)) ≡ fetch L g c * 256 ^ s
+  unfolding binary
+  shifted-out g h c L s e = by_case _ (ltb (8 * s) 256)
+    (λ q. let front : fetch 32 g c / 2 ^ (8 * s) ≡ fetch L g c = ap (λ t. fetch t g c / 2 ^ (8 * s)) (sym e) ∙ ap (λ t. fetch (L + s) g c / t) (sym (bits-of s)) ∙ fetch-front L s g c h in
+      let whole : fetch L g c * 256 ^ s < W = let u : fetch (L + s) g c < W = subst (λ t. fetch t g c < W) (sym e) (small-fetch 32 omega g c h) in omega (u, fetch-split L s g c) in
+      ap (λ t. cond t (cond t (fetch 32 g c / 2 ^ (8 * s)) 0 * 2 ^ (8 * s) % W) 0) q ∙ (λ i. front i * (sym (bits-of s)) i % W) ∙ mod-eq_of_lt {n = fetch L g c * 256 ^ s} {m = W} whole)
+    (λ q. let z : L ≡ 0 = omega ((ltb-eq-false_iff (8 * s) 256).0 q, e) in
+      ap (λ t. cond t (cond t (fetch 32 g c / 2 ^ (8 * s)) 0 * 2 ^ (8 * s) % W) 0) q ∙ sym (ap (λ t. fetch t g c * 256 ^ s) z ∙ no-bytes g c (256 ^ s)))
+
+  -- A reply of L bytes over zeros.
+  -- A word of whose first bytes only the name is known.
+  pub holed-is : (m : Bytes) → ((i : ℕ) → m i < 256) → (A n t l : ℕ) → 0 < n → n < 32 → t ≡ fetch n m A % W → l ≡ fetch (32 - n) m (A + n) → binary 23 (binary 27 (8 * (32 - n) % W) t) l ≡ fetch 32 m A
+  unfolding binary
+  holed-is m h A n t l z u ht hl =
+    let s : ℕ = 32 - n in let e : n + s ≡ 32 = omega u in
+    let k : 8 * s < 256 = omega (z, u) in
+    let whole : fetch n m A * 256 ^ s + fetch s m (A + n) ≡ fetch 32 m A = sym (fetch-split n s m A) ∙ ap (λ t. fetch t m A) e in
+    let small : fetch 32 m A < W = small-fetch 32 omega m A h in
+    let top : fetch n m A < W = small-fetch n (omega u) m A h in
+    let tail : fetch s m (A + n) < 2 ^ (8 * s) = subst (λ t. fetch s m (A + n) < t) (bits-of s) (fetch-small s m (A + n) h) in
+    let raised : fetch n m A * 2 ^ (8 * s) % W ≡ fetch n m A * 256 ^ s = ap (λ t. fetch n m A * t % W) (sym (bits-of s)) ∙ mod-eq_of_lt {n = fetch n m A * 256 ^ s} {m = W} (omega (small, whole)) in
+    let even : fetch n m A * 256 ^ s % 2 ^ (8 * s) ≡ 0 = ap (λ t. fetch n m A * 256 ^ s % t) (sym (bits-of s)) ∙ ap (λ t. t % 256 ^ s) {x = fetch n m A * 256 ^ s} {y = 256 ^ s * fetch n m A} grind ∙ native.Nat.mul-mod_right (256 ^ s) (fetch n m A) in
+    (λ i. bit_or (cond (ltb ((mod-eq_of_lt {n = 8 * s} {m = W} (omega k)) i) 256) (((ht ∙ mod-eq_of_lt top) i) * 2 ^ ((mod-eq_of_lt {n = 8 * s} {m = W} (omega k)) i) % W) 0) (hl i))
+      ∙ ap (λ b. bit_or (cond b (fetch n m A * 2 ^ (8 * s) % W) 0) (fetch s m (A + n))) ((ltb-eq-true_iff _ _).1 k)
+      ∙ ap (λ t. bit_or t (fetch s m (A + n))) raised ∙ or-parts G fair (8 * s) _ _ even tail ∙ whole
+
+  over-zeros : (g m : Bytes) → ((i : ℕ) → g i < 256) → (c A L : ℕ) → L ≤ 32 → fetch 32 m A ≡ 0 → fetch 32 (copy L m A g c) A ≡ binary 27 (8 * (32 - L)) (binary 28 (8 * (32 - L)) (fetch 32 g c))
+  over-zeros g m h c A L l z =
+    let s : ℕ = 32 - L in let e : L + s ≡ 32 = omega l in
+    let old : fetch (L + s) m A ≡ 0 = ap (λ t. fetch t m A) e ∙ z in
+    let tail : fetch s m (A + L) ≡ 0 = omega (old, fetch-split L s m A) in
+    ap (λ t. fetch t (copy L m A g c) A) (sym e) ∙ fetch-split L s (copy L m A g c) A
+      ∙ (λ i. (fetch-inside L L m A g c A omega omega ∙ ap (fetch L g) {x = c + (A - A)} {y = c} omega) i * 256 ^ s + (fetch-beside s L m A g c (A + L) (inr omega) ∙ tail) i)
+      ∙ omega ∙ sym (shifted-out g h c L s e)
+
+  short_word-is : (f : Facts) → Known G f → (S : List Exp) → (a : ℕ) → (m : Writes) → (x : Exp) → short_word f S a m ≡ some x → va x ≡ fetch 32 (memory G m) (a + sums G S)
+  short_word-is f kn S a none_yet x h = absurd (none-not x h)
+  short_word-is f kn S a (whole r) x h = absurd (none-not x h)
+  short_word-is f kn S a (put_at k T b y m) x h = let u : _ = passes (apart f S a 32 T b k) _ x h in
+    short_word-is f kn S a m x (u.1) ∙ sym (fetch-apart 32 k (memory G m) (b + sums G T) (va y) (a + sums G S) (apart-is G fair f kn S a 32 T b k (u.0)))
+  short_word-is f kn S a (spill r c l T b m) x h =
+    let u : _ = passes (level f S T && (eqb a b && (one_of (told f (duo 17 (num 32) l)) && zeros (from_memory f m S 32 a)))) _ x h in
+    let u0 : _ = both_true _ _ (u.0) in let u1 : _ = both_true _ _ (u0.1) in let u2 : _ = both_true _ _ (u1.1) in
+    let e : a + sums G S ≡ b + sums G T = omega (level-is G fair f kn S T (u0.0), (eqb-eq-true_iff a b).0 (u1.0)) in
+    let small : va l ≤ 32 = is_less (told f (duo 17 (num 32) l)) (told-is G fair f kn (duo 17 (num 32) l)) (u2.0) in
+    let old : fetch 32 (memory G m) (b + sums G T) ≡ 0 = ap (fetch 32 (memory G m)) (sym e) ∙ is_none (from_memory f m S 32 a) (λ y q. load-is f kn m S 32 a y omega q) (u2.1) in
+    found small old (peek f r c 0) (peek-is G fair f kn r c 0) (u.1) ∙ ap (fetch 32 (memory G (spill r c l T b m))) (sym e)
+    where
+      is_less : (q : Option ℕ) → ((v : ℕ) → q ≡ some v → binary 17 32 (va l) ≡ v) → one_of q ≡ true → va l ≤ 32
+      is_less none k h = absurd (grind_qf h)
+      is_less (some v) k h = more-one (va l) (k v refl ∙ (eqb-eq-true_iff v 1).0 h)
+      is_none : (q : Option Exp) → ((y : Exp) → q ≡ some y → va y ≡ fetch 32 (memory G m) (a + sums G S)) → zeros q ≡ true → fetch 32 (memory G m) (a + sums G S) ≡ 0
+      is_none none k h = absurd (grind_qf h)
+      is_none (some y) k h = sym (k y refl) ∙ is_zero-is G y h
+      found : va l ≤ 32 → fetch 32 (memory G m) (b + sums G T) ≡ 0 → (o : Option Exp) → ((y : Exp) → o ≡ some y → va y ≡ fetch 32 (bytes_from G r) (va c + 0)) → on_short l o ≡ some x →
+        va x ≡ fetch 32 (memory G (spill r c l T b m)) (b + sums G T)
+      found s z none k h = absurd (none-not x h)
+      found s z (some y) k h = ap va (sym (some-is _ x h)) ∙ (λ i. binary 27 (bits l s i) (binary 28 (bits l s i) ((k y refl ∙ ap (fetch 32 (bytes_from G r)) {x = va c + 0} {y = va c} omega) i)))
+        ∙ sym (over-zeros (bytes_from G r) (memory G m) (source-small G fair r) (va c) (b + sums G T) (va l) s z)
+
+  -- Of all that bytes can be, only one such slice gives a word.
+  remembered-is : (d : Option Data) → (a : ℕ) → (m : Writes) → ((e : Data) → d ≡ some e → Reads G fair e 32 a m) → (x : Exp) → remembered d ≡ some x → va x ≡ fetch 32 (memory G m) a
+  remembered-is (some (slice (Source.answered zero) b (num n) empty)) a m k x h = let p : _ = passes (eqb n 32) (some (recalled b)) x h in let e : n ≡ 32 = (eqb-eq-true_iff n 32).0 (p.0) in
+    let l : n % W ≡ 32 = mod-eq_of_lt {n = n} {m = W} (omega e) ∙ e in
+    ap va (sym (some-is _ x (p.1))) ∙ ap (λ t. fetch t (G.answers 0).bytes (va b)) (sym l) ∙ omega ((k _ refl).0 0)
+  remembered-is none a m k x h = absurd (none-not x h)
+  remembered-is (some empty) a m k x h = absurd (none-not x h)
+  remembered-is (some (part n y d)) a m k x h = absurd (none-not x h)
+  remembered-is (some (fill c d)) a m k x h = absurd (none-not x h)
+  remembered-is (some (slice Source.sent b c d)) a m k x h = absurd (none-not x h)
+  remembered-is (some (slice Source.coded b c d)) a m k x h = absurd (none-not x h)
+  remembered-is (some (slice (Source.theirs _ _ _) b c d)) a m k x h = absurd (none-not x h)
+  remembered-is (some (slice (Source.answered (suc i)) b c d)) a m k x h = absurd (none-not x h)
+  remembered-is (some (slice (Source.answered zero) b (num n) (part i y d))) a m k x h = absurd (none-not x h)
+  remembered-is (some (slice (Source.answered zero) b (num n) (slice u y z d))) a m k x h = absurd (none-not x h)
+  remembered-is (some (slice (Source.answered zero) b (num n) (fill y d))) a m k x h = absurd (none-not x h)
+  remembered-is (some (slice (Source.answered zero) b (Exp.atom _) d)) a m k x h = absurd (none-not x h)
+  remembered-is (some (slice (Source.answered zero) b (Exp.input _) d)) a m k x h = absurd (none-not x h)
+  remembered-is (some (slice (Source.answered zero) b (Exp.code_at _) d)) a m k x h = absurd (none-not x h)
+  remembered-is (some (slice (Source.answered zero) b (Exp.recalled _) d)) a m k x h = absurd (none-not x h)
+  remembered-is (some (slice (Source.answered zero) b (Exp.held _ _) d)) a m k x h = absurd (none-not x h)
+  remembered-is (some (slice (Source.answered zero) b (Exp.kept _ _) d)) a m k x h = absurd (none-not x h)
+  remembered-is (some (slice (Source.answered zero) b (Exp.got _) d)) a m k x h = absurd (none-not x h)
+  remembered-is (some (slice (Source.answered zero) b (Exp.long _) d)) a m k x h = absurd (none-not x h)
+  remembered-is (some (slice (Source.answered zero) b (Exp.reply _ _) d)) a m k x h = absurd (none-not x h)
+  remembered-is (some (slice (Source.answered zero) b (Exp.uno _ _) d)) a m k x h = absurd (none-not x h)
+  remembered-is (some (slice (Source.answered zero) b (duo _ _ _) d)) a m k x h = absurd (none-not x h)
+  remembered-is (some (slice (Source.answered zero) b (Exp.trio _ _ _ _) d)) a m k x h = absurd (none-not x h)
+  remembered-is (some (slice (Source.answered zero) b (Exp.hashed _) d)) a m k x h = absurd (none-not x h)
+  remembered-is (some (slice (Source.answered zero) b (Exp.asked _ _ _ _) d)) a m k x h = absurd (none-not x h)
+  remembered-is (some (slice (Source.answered zero) b (Exp.named _ _) d)) a m k x h = absurd (none-not x h)
+  pub word_at-is : (f : Facts) → Known G f → (S : List Exp) → (a : ℕ) → (m : Writes) → (x : Exp) → word_at f S a m ≡ some x → va x ≡ fetch 32 (memory G m) (a + sums G S)
+  word_at-is f kn S a m x h = go (from_memory f m S 32 a) (λ y q. load-is f kn m S 32 a y omega q) h
+    where
+      go : (q : Option Exp) → ((y : Exp) → q ≡ some y → va y ≡ fetch 32 (memory G m) (a + sums G S)) → first_word q (first_word (short_word f S a m) (remembered (gather DEEP f 32 S a m))) ≡ some x → va x ≡ fetch 32 (memory G m) (a + sums G S)
+      go none k h = short (short_word f S a m) (λ y. short_word-is f kn S a m y) h
+        where
+          short : (q : Option Exp) → ((y : Exp) → q ≡ some y → va y ≡ fetch 32 (memory G m) (a + sums G S)) → first_word q (remembered (gather DEEP f 32 S a m)) ≡ some x → va x ≡ fetch 32 (memory G m) (a + sums G S)
+          short none k h = remembered-is (gather DEEP f 32 S a m) (a + sums G S) m (gather-is G fair f kn DEEP 32 S a m) x h
+          short (some y) k h = k x h
+      go (some y) k h = k x h
+
+  pub source-input : (top : ℕ) → top < W → Gives from_input G.call.input 0 top
+  source-input top w k b x p l u h =
+    ap va (sym (some-is _ x h)) ∙ cut-front G fair (input (num b)) k G.call.input (b + 0) fair.inputs (ap (fetch 32 G.call.input) (mod-eq_of_lt {n = b} {m = W} (omega (w, u, p)) ∙ omega)) p l
+
+  pub source-reply : (i top : ℕ) → Gives (from_reply i) (G.answers i).bytes 0 top
+  source-reply i top k b x p l u h = ap va (sym (some-is _ x h)) ∙ cut-front G fair (reply i b) k (G.answers i).bytes (b + 0) (fair.replies i) (ap (fetch 32 (G.answers i).bytes) {x = b} {y = b + 0} omega) p l
+
+  pub pour-is : (fuel n : ℕ) → (from : ℕ → ℕ → Option Exp) → (g : Bytes) → (z top : ℕ) → ((i : ℕ) → g i < 256) → Gives from g z top → (S : List Exp) → (a b : ℕ) → b + n ≤ top →
+    (m t : Writes) → pour fuel n from S a b m ≡ some t → memory G t ≡ copy n (memory G m) (a + sums G S) g (b + z)
+  pour-is zero n from g z top hg src S a b l m t h = absurd (grind_qf h)
+  pour-is (suc fuel) n from g z top hg src S a b l m t h =
+    by_case _ (eqb n 0)
+      (λ q. let n0 : n ≡ 0 = (eqb-eq-true_iff n 0).0 q in
+        ap (memory G) (sym (from-writes m t (subst (λ t'. cond t' (some m) rest ≡ some t) q h))) ∙ sym (copy-nothing (memory G m) A g B) ∙ ap (λ t. copy t (memory G m) A g B) (sym n0))
+      (λ q. let n0 : 0 < n = omega ((eqb-eq-false_iff n 0).0 q) in
+        let h1 : rest ≡ some t = subst (λ t'. cond t' (some m) rest ≡ some t) q h in
+        by_case _ (leb n 32)
+          (λ r. let n32 : n ≤ 32 = (leb-eq-true_iff n 32).0 r in
+            let h2 : on_put (from n b) last ≡ some t = subst (λ t'. cond t' (on_put (from n b) last) (on_put (from 32 b) more) ≡ some t) r h1 in
+            got_one (from n b) last (memory G t ≡ copy n (memory G m) A g B) h2 (λ x qx hx.
+              ap (memory G) (sym (from-writes _ t hx)) ∙ ap (store n (memory G m) A) (src n b x n0 n32 l qx) ∙ store-copy n (memory G m) A g B hg))
+          (λ r. let n32 : 32 < n = (leb-eq-false_iff n 32).0 r in
+            let h2 : on_put (from 32 b) more ≡ some t = subst (λ t'. cond t' (on_put (from n b) last) (on_put (from 32 b) more) ≡ some t) r h1 in
+            got_one (from 32 b) more (memory G t ≡ copy n (memory G m) A g B) h2 (λ x qx hx.
+              pour-is fuel (n - 32) from g z top hg src S (a + 32) (b + 32) (omega (l, n32)) (put_at 32 S a x m) t hx
+                ∙ (λ i. copy (n - 32) (memory G (put_at 32 S a x m)) (ahead a (sums G S) i) g (ahead b z i))
+                ∙ ap (λ w. copy (n - 32) w (A + 32) g (B + 32)) (ap (store 32 (memory G m) A) (src 32 b x omega omega (omega (l, n32)) qx) ∙ store-copy 32 (memory G m) A g B hg)
+                ∙ copy-more n 32 (memory G m) A g B (omega n32))))
+    where
+      A : ℕ
+      A = a + sums G S
+      B : ℕ
+      B = b + z
+      ahead : (x y : ℕ) → x + 32 + y ≡ x + y + 32
+      ahead x y = omega
+      last : Exp → Option Writes
+      last x = some (put_at n S a x m)
+      more : Exp → Option Writes
+      more x = pour fuel (n - 32) from S (a + 32) (b + 32) (put_at 32 S a x m)
+      rest : Option Writes
+      rest = cond (leb n 32) (on_put (from n b) last) (on_put (from 32 b) more)
+      from-writes : (u v : Writes) → some u ≡ some v → u ≡ v
+      from-writes u v h = grind_qf h
+      got_one : (o : Option Exp) → (f : Exp → Option Writes) → (P : Type 0) → on_put o f ≡ some t → ((x : Exp) → o ≡ some x → f x ≡ some t → P) → P
+      got_one none f P h k = absurd (grind_qf h)
+      got_one (some x) f P h k = k x refl h
+
+  constant-is : (p : Place) → constant p ≡ true → spot G p ≡ p.off
+  constant-is p h = go p.base h
+    where
+      go : (b : List Exp) → elim b [ [] ↦ true | ◌∷◌ x xs ↦ false ] ≡ true → p.off + sums G b ≡ p.off
+      go [] h = omega
+      go (x ∷ xs) h = absurd (grind_qf h)
+
+  pub bring-is : (r : Source) → (from : ℕ → ℕ → Option Exp) → (eb en : Exp) → (a b n : Place) → va eb ≡ spot G b → va en ≡ spot G n → Gives from (bytes_from G r) 0 (b.off + n.off) → (m t : Writes) →
+    bring r from eb en a b n m ≡ some t → memory G t ≡ copy (va en) (memory G m) (spot G a) (bytes_from G r) (va eb)
+  bring-is r from eb en a b n hb hn src m t h =
+    either_way _ (constant b && constant n) (pour DEEP n.off from a.base a.off b.off m) (some whole) t
+      (λ q e. let c : _ = both_true _ _ q in
+        pour-is DEEP n.off from (bytes_from G r) 0 (b.off + n.off) (source-small G fair r) src a.base a.off b.off omega m t e
+          ∙ (λ i. copy (sym (hn ∙ constant-is n (c.1)) i) (memory G m) (spot G a) (bytes_from G r) (at_b (hb ∙ constant-is b (c.0)) i)))
+      (λ q e. ap (memory G) (sym (some-is whole t e))) h
+    where
+      whole : Writes
+      whole = spill r eb en a.base a.off m
+      at_b : va eb ≡ b.off → b.off + 0 ≡ va eb
+      at_b h = omega h
+
+  same-copy : (n : ℕ) → (m g h : Bytes) → (a b c : ℕ) → ((i : ℕ) → i < n → g (b + i) ≡ h (c + i)) → copy n m a g b ≡ copy n m a h c
+  same-copy n m g h a b c k = λ i. λ j. at j i
+    where
+      at : (j : ℕ) → copy n m a g b j ≡ copy n m a h c j
+      at j =
+        by_case _ (ltb j a) (λ q. let l : j < a = (ltb-eq-true_iff j a).0 q in beside n m a g b j (inl l) ∙ sym (beside n m a h c j (inl l))) (λ q.
+        let l : a ≤ j = (ltb-eq-false_iff j a).0 q in
+        by_case _ (ltb j (a + n)) (λ r. let u : j < a + n = (ltb-eq-true_iff j (a + n)).0 r in inside n m a g b j l u ∙ k (j - a) (omega (l, u)) ∙ sym (inside n m a h c j l u))
+          (λ r. let u : a + n ≤ j = (ltb-eq-false_iff j (a + n)).0 r in beside n m a g b j (inr u) ∙ sym (beside n m a h c j (inr u))))
+
+  pub shift-is : (f : Facts) → Known G f → (en : Exp) → (a b n : Place) → va en ≡ spot G n → (m t : Writes) → shift f en a b n m ≡ some t →
+    memory G t ≡ copy (va en) (memory G m) (spot G a) (memory G m) (spot G b)
+  shift-is f kn en a b n hn m t h =
+    either_way _ (constant n) (pour DEEP n.off (from_memory f m b.base) a.base a.off b.off m) (on_spill en a m (sliced f b.base b.off en m)) t
+      (λ q e. pour-is DEEP n.off (from_memory f m b.base) (memory G m) (sums G b.base) (b.off + n.off) (memory-bytes m) (λ k c x p l u e. load-is f kn m b.base k c x l e)
+          a.base a.off b.off omega m t e
+        ∙ ap (λ t'. copy t' (memory G m) (spot G a) (memory G m) (spot G b)) (sym (hn ∙ constant-is n q)))
+      (λ q e. go (sliced f b.base b.off en m) (sliced-is G fair f kn b.base b.off en m) e) h
+    where
+      go : (o : Option (Source × Exp)) → ((p : Source × Exp) → o ≡ some p → (i : ℕ) → i < va en → memory G m (b.off + sums G b.base + i) ≡ bytes_from G p.0 (va p.1 + i)) →
+        on_spill en a m o ≡ some t → memory G t ≡ copy (va en) (memory G m) (spot G a) (memory G m) (spot G b)
+      go none k h = absurd (none-not t h)
+      go (some p) k h = ap (memory G) (sym (some-is _ t h)) ∙ sym (same-copy (va en) (memory G m) (memory G m) (bytes_from G p.0) (spot G a) (spot G b) (va p.1) (k p refl))
+
+  pub filled-is : (f : Facts) → Known G f → (r : Source) → (from : ℕ → ℕ → Option Exp) → ((top : ℕ) → top < W → Gives from (bytes_from G r) 0 top) → (a b n : Exp) → (m t : Writes) →
+    filled f r from a b n m ≡ some t → memory G t ≡ copy (va n) (memory G m) (va a) (bytes_from G r) (va b)
+  filled-is f kn r from src a b n m t h =
+    let p : _ = on_some-is (place_of f a) _ t h in let at : va a ≡ spot G (p.0) = (place-is G fair f kn a (p.0) (p.1.0)).0 in
+    ap (memory G) (sym (some-is _ t (p.1.1))) ∙ go (p.0) at _ (λ w e. inner (p.0) at w e)
+    where
+      last : Place → Writes
+      last p = spill r b n p.base p.off m
+      go : (p : Place) → va a ≡ spot G p → (o : Option Writes) → ((w : Writes) → o ≡ some w → memory G w ≡ copy (va n) (memory G m) (va a) (bytes_from G r) (va b)) →
+        memory G (if_none o (last p)) ≡ copy (va n) (memory G m) (va a) (bytes_from G r) (va b)
+      go p at none k = λ i. copy (va n) (memory G m) (sym at i) (bytes_from G r) (va b)
+      go p at (some w) k = k w refl
+      inner : (p : Place) → va a ≡ spot G p → (w : Writes) → (on_some (place_of f b) λ q. on_some (place_of f n) λ u. cond (ltb (q.off + u.off) W) (bring r from b n p q u m) none) ≡ some w →
+        memory G w ≡ copy (va n) (memory G m) (va a) (bytes_from G r) (va b)
+      inner p at w e = let q : _ = on_some-is (place_of f b) _ w e in let u : _ = on_some-is (place_of f n) _ w (q.1.1) in
+        let c : _ = passes (ltb ((q.0).off + (u.0).off) W) _ w (u.1.1) in
+        bring-is r from b n p (q.0) (u.0) ((place-is G fair f kn b (q.0) (q.1.0)).0) ((place-is G fair f kn n (u.0) (u.1.0)).0) (src _ ((ltb-eq-true_iff _ W).0 (c.0))) m w (c.1)
+          ∙ (λ i. copy (va n) (memory G m) (sym at i) (bytes_from G r) (va b))

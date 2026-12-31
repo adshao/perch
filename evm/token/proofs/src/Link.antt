@@ -1,0 +1,242 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- The token's bytecode does what `Model.antt` says.
+from Prim.Native.Nat use ℕ, bit_and, bit_or, zero, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌%◌, ◌^◌, ◌<◌, ◌≤◌
+from contract use code, faithful, table
+from lifter.Machine use at, ended, run
+from lifter.Outcome use Answered, asked_in, outcome, outcome-is, whole
+from lifter.Terms use Fair, Scene, plainly
+from lifter.Walk use Tree, explore, fresh
+from lifter.Follow use explore-is
+from lifter.Program use execute, halted
+from lifter.World use Answer, Call, Chain, Ending, Outside, W, allows_of, begun, bit, ends_of, evm, fetch, gives_back, gives_of, leaves_of, write, reverts
+from lifter.Places use by_case
+from lifter.Terms use Ordinary, Words, fair-once, fetch-small
+from native.Bool use eqb, ltb, ltb-eq-false_iff, ltb-eq-true_iff
+from native.Bits use bit_and-two-pow-sub-one, bit_and_comm, bit_or-add-bit_and, mul-two-pow-bit_and
+from native.Nat use div-one, mod-eq_of_lt, mod-lt
+from std.Bool use Bool, cond, not, true, false, ◌&&◌
+from std.List use List, [], ◌∷◌
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+from package.proofs.Model use Storage, Transfer, Approval, allowance, allows, balance, nonce, moves, spends, token, no_receiver, poor, overflow, not_allowed, silent, answers, logged, text, when, domain, digest, signer, hash, expired, wrong_signer, approve, address_in, row, transfer, transfer_from, permit, word, given, address, fits
+
+-- Every way that a call can take through the bytecode.
+abbrev pub tree : Tree
+tree = explore [] table 40 0 [] (fresh [])
+
+mod _ {Rest : Type 0} where
+  -- What is stored under a key after these writes, the latest first.
+  abbrev look : List (ℕ × ℕ) → Storage → ℕ → (ℕ → Ending Rest) → Ending Rest
+  look [] s k f = f (s k)
+  look (p ∷ ws) s k f = cond (eqb k p.0) (f p.1) (look ws s k f)
+
+abbrev put_all : List (ℕ × ℕ) → Storage → Storage
+put_all [] s = s
+put_all (p ∷ ws) s = write (put_all ws s) p.0 p.1
+
+look-is : {Rest : Type 0} → (ws : List (ℕ × ℕ)) → (s : Storage) → (k : ℕ) → (f : ℕ → Ending Rest) → look ws s k f ≡ f (put_all ws s k)
+unfolding write
+look-is [] s k f = refl
+look-is (p ∷ ws) s k f = go (eqb k p.0) (look-is ws s k f)
+  where
+    go : (t : Bool) → look ws s k f ≡ f (put_all ws s k) → cond t (f p.1) (look ws s k f) ≡ f (cond t p.1 (put_all ws s k))
+    go true h = refl
+    go false h = h
+
+-- Below 2^256 numbers don't wrap, and where they would, the bytecode refuses.
+less : {Rest : Type 0} → (x y : ℕ) → x < W → (a : Ending Rest) → (f : ℕ → Ending Rest) → cond (ltb x y) a (f ((x + W - y) % W)) ≡ cond (ltb x y) a (f (x - y))
+less x y h a f = go (ltb x y) (ltb-eq-false_iff x y).0
+  where
+    go : (t : Bool) → (t ≡ false → y ≤ x) → cond t a (f ((x + W - y) % W)) ≡ cond t a (f (x - y))
+    go true k = refl
+    go false k = ap f (ap (λ t. t % W) {x = x + W - y} {y = (x - y) + W} (omega (k refl)) ∙ wrap (x - y) (omega h))
+      where
+        wrap : (n : ℕ) → n < W → (n + W) % W ≡ n
+        wrap n h = omega h
+
+more : {Rest : Type 0} → (x y : ℕ) → x < W → y < W → (a : Ending Rest) → (f : ℕ → Ending Rest) → cond (ltb ((x + y) % W) x) a (f ((x + y) % W)) ≡ cond (ltb (x + y) W) (f (x + y)) a
+more x y h k a f = by_case _ (ltb (x + y) W)
+  (λ q. let l : x + y < W = (ltb-eq-true_iff _ _).0 q in let e : (x + y) % W ≡ x + y = mod-eq_of_lt l in
+    ap (λ t. cond (ltb t x) a (f t)) e ∙ ap (λ t. cond t a (f (x + y))) ((ltb-eq-false_iff (x + y) x).1 omega) ∙ sym (ap (λ t. cond t (f (x + y)) a) q))
+  (λ q. let l : W ≤ x + y = (ltb-eq-false_iff _ _).0 q in
+    ap (λ t. cond t a (f ((x + y) % W))) ((ltb-eq-true_iff ((x + y) % W) x).1 (omega (l, h, k))) ∙ sym (ap (λ t. cond t (f (x + y)) a) q))
+
+abbrev Small : Storage → Type 0
+Small s = (k : ℕ) → s k < W
+
+written-small : (s : Storage) → Small s → (k x : ℕ) → x < W → Small (write s k x)
+unfolding write
+written-small s h k x l i = go (eqb i k)
+  where
+    go : (t : Bool) → cond t x (s i) < W
+    go true = l
+    go false = h i
+
+mod _ {Rest : Type 0} (O : Outside Rest) (C : Call) where
+  -- The rules as the bytecode has them: numbers wrap at 2^256, and what was written is looked for key by key.
+  abbrev raw_moves : ℕ → ℕ → ℕ → List (ℕ × ℕ) → Storage → (List (ℕ × ℕ) → Ending Rest) → Ending Rest
+  raw_moves from to value ws s next =
+    cond (eqb to 0) no_receiver (look ws s (balance O C from) λ had. cond (ltb had value) (poor from had value) (
+      let ws1 : List (ℕ × ℕ) = (balance O C from, (had + W - value) % W) ∷ ws in
+      look ws1 s (balance O C to) λ has. cond (ltb ((has + value) % W) has) overflow (next ((balance O C to, (has + value) % W) ∷ ws1))))
+
+  abbrev raw_transfer : ℕ → ℕ → Chain Rest → Ending Rest
+  raw_transfer to value c = raw_moves C.caller to value [] c.storage λ ws. answers (1 ∷ []) (logged c (put_all ws c.storage) (Transfer C.caller to value))
+
+  abbrev raw_from : ℕ → ℕ → ℕ → Chain Rest → Ending Rest
+  raw_from from to value c =
+    let k : ℕ = allowance O C from C.caller in
+    let left : ℕ = c.storage k in
+    let rest : List (ℕ × ℕ) → Ending Rest = λ ws. raw_moves from to value ws c.storage λ ws. answers (1 ∷ []) (logged c (put_all ws c.storage) (Transfer from to value)) in
+    cond (eqb (W - 1) left) (rest []) (cond (ltb left value) (not_allowed C.caller left value) (rest ((k, (left + W - value) % W) ∷ [])))
+
+  -- The digest, put together in memory from two halves of the first hash.
+  abbrev raw_digest : ℕ → ℕ → ℕ
+  raw_digest d s = O.hash 66 (((0 + bit_or (0x1901 * 2 ^ 240) (d / 65536 % 2 ^ 240)) * 65536 + d / 1 % 65536) * W + s)
+
+  abbrev struct_hash : ℕ → ℕ → ℕ → ℕ → Chain Rest → ℕ
+  struct_hash holder spender value deadline c =
+    hash O C (0x6e71edae12b1b97f4d1f60370fef10105fa2faae0126114a169c64845d6126c9 ∷ holder ∷ spender ∷ value ∷ c.storage (nonce O C holder) ∷ deadline ∷ [])
+
+  abbrev raw_signed : ℕ → ℕ → ℕ → Chain Rest → Answer Rest → Ending Rest
+  raw_signed holder spender value c an =
+    cond (eqb (bit_or (bit (eqb an.result 0)) (bit (eqb (bit (eqb 32 an.size)) 0))) 0) (
+      let found : ℕ = bit_and (2 ^ 160 - 1) (fetch 32 an.bytes 0) in
+      cond (eqb found 0) wrong_signer (cond (eqb found holder) (
+        let used : ℕ = c.storage (nonce O C holder) in
+        cond (ltb ((1 + used) % W) used) overflow
+          (gives_back 0 0 (logged c (allows O C holder spender value (write c.storage (nonce O C holder) ((1 + used) % W))) (Approval holder spender value)))) wrong_signer)) wrong_signer
+
+  abbrev raw_permit : ℕ → ℕ → ℕ → ℕ → Chain Rest → Answer Rest → Ending Rest
+  raw_permit holder spender value deadline c an =
+    cond (ltb deadline (O.asks 66 0 0 c.rest)) (expired deadline) (raw_signed holder spender value c an)
+
+  abbrev asked_signer : Chain Rest → Answer Rest
+  asked_signer c = let w : ℕ → ℕ = word O C in
+    signer O C (raw_digest (domain O C c) (struct_hash (w 4) (w 36) (w 68) (w 100) c)) (w 132) (w 164) (w 196) c
+
+  -- The token, but for its three functions that do more than look.
+  abbrev table_of : Chain Rest → (p t f : Ending Rest) → Ending Rest
+  table_of c p t f =
+    cond (ltb C.size 4) silent (cond (eqb C.value 0) (
+    when O C 0x3644e515 (answers (domain O C c ∷ []) c) (
+    when O C 0xdd62ed3e (given O C 2 (address O C 4 (address O C 36 (answers (c.storage (allowance O C (word O C 4) (word O C 36)) ∷ []) c)))) (
+    when O C 0x095ea7b3 (given O C 2 (address O C 4 (approve O C (word O C 4) (word O C 36) c))) (
+    when O C 0x70a08231 (given O C 1 (address O C 4 (answers (c.storage (balance O C (word O C 4)) ∷ []) c))) (
+    when O C 0x313ce567 (answers (18 ∷ []) c) (
+    when O C 0x06fdde03 (text O C 11 0x506572636820546f6b656e c) (
+    when O C 0x7ecebe00 (given O C 1 (address O C 4 (answers (c.storage (nonce O C (word O C 4)) ∷ []) c))) (
+    when O C 0xd505accf (given O C 7 (address O C 4 (address O C 36 (fits O C 132 8 p)))) (
+    when O C 0x95d89b41 (text O C 4 0x50524348 c) (
+    when O C 0x18160ddd (answers (c.storage 0 ∷ []) c) (
+    when O C 0xa9059cbb (given O C 2 (address O C 4 t)) (
+    when O C 0x23b872dd (given O C 3 (address O C 4 (address O C 36 f)))
+    silent)))))))))))) silent)
+
+  abbrev scene : Chain Rest → Scene Rest
+  scene c = plainly O C c (λ _. asked_signer c) (λ _ _. 0)
+
+  as-table : (c : Chain Rest) → token O C c ≡ table_of c (permit O C (word O C 4) (word O C 36) (word O C 68) (word O C 100) (word O C 132) (word O C 164) (word O C 196) c)
+    (transfer O C (word O C 4) (word O C 36) c) (transfer_from O C (word O C 4) (word O C 36) (word O C 68) c)
+  as-table c = refl
+
+  raw : (c : Chain Rest) → outcome (scene c) tree ≡ table_of c (raw_permit (word O C 4) (word O C 36) (word O C 68) (word O C 100) c (asked_signer c))
+    (raw_transfer (word O C 4) (word O C 36) c) (raw_from (word O C 4) (word O C 36) (word O C 68) c)
+  unfolding lifter.World.binary lifter.World.unary given fits when
+  raw c = refl
+
+  called : (c : Chain Rest) → Answered (scene c) (asked_in tree)
+  unfolding lifter.World.binary lifter.World.unary
+  called c = (refl, tt)
+
+  moves-is : (from to value : ℕ) → value < W → (ws : List (ℕ × ℕ)) → (s : Storage) → Small (put_all ws s) → (next : List (ℕ × ℕ) → Ending Rest) → (after : Storage → Ending Rest) →
+    ((us : List (ℕ × ℕ)) → next us ≡ after (put_all us s)) → raw_moves from to value ws s next ≡ moves O C from to value (put_all ws s) after
+  moves-is from to value lv ws s small next after h =
+    let F : ℕ = balance O C from in let T : ℕ = balance O C to in let now : Storage = put_all ws s in let had : ℕ = now F in
+    let second : ℕ → Ending Rest = λ left. let ws1 : List (ℕ × ℕ) = (F, left) ∷ ws in
+      look ws1 s T λ has. cond (ltb ((has + value) % W) has) overflow (next ((T, (has + value) % W) ∷ ws1)) in
+    let second' : ℕ → Ending Rest = λ left. let taken : Storage = write now F left in
+      cond (ltb (taken T + value) W) (after (write taken T (taken T + value))) overflow in
+    let step : (left : ℕ) → left < W → second left ≡ second' left = λ left l.
+      let ws1 : List (ℕ × ℕ) = (F, left) ∷ ws in let taken : Storage = write now F left in
+      look-is ws1 s T _ ∙ ap (cond (ltb ((taken T + value) % W) (taken T)) overflow) (h ((T, (taken T + value) % W) ∷ ws1))
+        ∙ more (taken T) value (written-small now small F left l T) lv overflow (λ t. after (write taken T t)) in
+    ap (cond (eqb to 0) no_receiver) (
+      look-is ws s F _ ∙ less had value (small F) (poor from had value) second ∙ ap (cond (ltb had value) (poor from had value)) (step (had - value) (omega (small F))))
+
+  transfer-is : (to value : ℕ) → value < W → (c : Chain Rest) → Small c.storage → raw_transfer to value c ≡ transfer O C to value c
+  transfer-is to value lv c small = moves-is C.caller to value lv [] c.storage small _ (λ s. answers (1 ∷ []) (logged c s (Transfer C.caller to value))) (λ us. refl)
+
+  from-is : (from to value : ℕ) → value < W → (c : Chain Rest) → Small c.storage → raw_from from to value c ≡ transfer_from O C from to value c
+  from-is from to value lv c small =
+    let k : ℕ = allowance O C from C.caller in let left : ℕ = c.storage k in
+    let last : Storage → Ending Rest = λ s. answers (1 ∷ []) (logged c s (Transfer from to value)) in
+    let refusal : Ending Rest = not_allowed C.caller left value in
+    λ i. cond (eqb (W - 1) left) (moves-is from to value lv [] c.storage small _ last (λ us. refl) i)
+      ((less left value (small k) refusal (λ x. raw_moves from to value ((k, x) ∷ []) c.storage λ ws. answers (1 ∷ []) (logged c (put_all ws c.storage) (Transfer from to value)))
+        ∙ ap (cond (ltb left value) refusal) (moves-is from to value lv ((k, left - value) ∷ []) c.storage (written-small c.storage small k (left - value) (omega (small k))) _ last (λ us. refl))) i)
+
+  digest-is : (d s : ℕ) → d < W → raw_digest d s ≡ O.hash 66 (row (d ∷ s ∷ []) 0x1901)
+  digest-is d s l = ap (λ t. O.hash 66 (t * W + s)) (halves d l)
+    where
+      halves : (d : ℕ) → d < W → (0 + bit_or (0x1901 * 2 ^ 240) (d / 65536 % 2 ^ 240)) * 65536 + d / 1 % 65536 ≡ 0x1901 * W + d
+      halves d l =
+        let y : ℕ = d / 65536 % 2 ^ 240 in let x : ℕ = 0x1901 * 2 ^ 240 in
+        let e : y ≡ d / 65536 = mod-eq_of_lt (omega l) in
+        let sum : bit_or x y + bit_and x y ≡ x + y = bit_or-add-bit_and x y in
+        let none_both : bit_and x y ≡ 0 = mul-two-pow-bit_and 240 0x1901 y (mod-lt (d / 65536) omega) in
+        let or_is : bit_or x y ≡ x + y = omega (sum, none_both) in
+        let one : d / 1 ≡ d = div-one d in
+        omega (or_is, e, one)
+
+  signed-is : (holder spender value : ℕ) → (c : Chain Rest) → Small c.storage → (an : Answer Rest) → raw_signed holder spender value c an ≡
+    (let found : ℕ = address_in an in cond (not (eqb found 0) && eqb found holder)
+      (let used : ℕ = c.storage (nonce O C holder) in
+        cond (ltb (1 + used) W)
+          (gives_back 0 0 (logged c (allows O C holder spender value (write c.storage (nonce O C holder) (1 + used))) (Approval holder spender value))) overflow)
+      wrong_signer)
+  signed-is holder spender value c small an =
+    let x : ℕ = fetch 32 an.bytes 0 in let m : ℕ = x % 2 ^ 160 in
+    let used : ℕ = c.storage (nonce O C holder) in
+    let done : ℕ → Ending Rest = λ t. gives_back 0 0 (logged c (allows O C holder spender value (write c.storage (nonce O C holder) t)) (Approval holder spender value)) in
+    let e : bit_and (2 ^ 160 - 1) x ≡ m = bit_and_comm (2 ^ 160 - 1) x ∙ bit_and-two-pow-sub-one 160 x in
+    let count : cond (ltb ((1 + used) % W) used) overflow (done ((1 + used) % W)) ≡ cond (ltb (1 + used) W) (done (1 + used)) overflow =
+      subst (λ n. cond (ltb (n % W) used) overflow (done (n % W)) ≡ cond (ltb n W) (done n) overflow) {x = used + 1} {y = 1 + used} omega (more used 1 (small (nonce O C holder)) omega overflow done) in
+    ap (λ t. cond (eqb (bit_or (bit (eqb an.result 0)) (bit (eqb (bit (eqb 32 an.size)) 0))) 0) (cond (eqb t 0) wrong_signer (cond (eqb t holder)
+        (cond (ltb ((1 + used) % W) used) overflow (done ((1 + used) % W))) wrong_signer)) wrong_signer) e
+      ∙ ap (λ t. cond (eqb (bit_or (bit (eqb an.result 0)) (bit (eqb (bit (eqb 32 an.size)) 0))) 0) (cond (eqb m 0) wrong_signer (cond (eqb m holder) t wrong_signer)) wrong_signer) count
+      ∙ sorted (eqb an.result 0) (eqb 32 an.size) m holder _ wrong_signer
+    where
+      inner : (z h : Bool) → (a b : Ending Rest) → cond z b (cond h a b) ≡ cond (not z && h) a b
+      inner true h a b = refl
+      inner false h a b = refl
+      sorted : (r l : Bool) → (m holder : ℕ) → (a b : Ending Rest) → cond (eqb (bit_or (bit r) (bit (eqb (bit l) 0))) 0) (cond (eqb m 0) b (cond (eqb m holder) a b)) b ≡
+        (let found : ℕ = cond (not r && l) m 0 in cond (not (eqb found 0) && eqb found holder) a b)
+      sorted true true m holder a b = refl
+      sorted true false m holder a b = refl
+      sorted false true m holder a b = inner (eqb m 0) (eqb m holder) a b
+      sorted false false m holder a b = refl
+
+  permit-is : (holder spender value deadline v r s : ℕ) → (c : Chain Rest) → Small c.storage → domain O C c < W →
+    raw_permit holder spender value deadline c (signer O C (raw_digest (domain O C c) (struct_hash holder spender value deadline c)) v r s c) ≡ permit O C holder spender value deadline v r s c
+  permit-is holder spender value deadline v r s c small l =
+    ap (cond (ltb deadline (O.asks 66 0 0 c.rest)) (expired deadline))
+      (ap (λ d. raw_signed holder spender value c (signer O C d v r s c)) (digest-is (domain O C c) (struct_hash holder spender value deadline c) l)
+        ∙ signed-is holder spender value c small (signer O C (digest O C holder spender value deadline c) v r s c))
+
+no-gaps : whole tree ≡ true
+unfolding lifter.World.binary lifter.World.unary
+no-gaps = refl
+
+-- However the call goes, and whatever other contracts do: the bytecode ends as the model says.
+pub link : {Rest : Type 0} → (O : Outside Rest) → (C : Call) → Ordinary O C → (c : Chain Rest) → Words c →
+  (m : ℕ) × (run (evm O C) code m (at 0 [] (begun O C c)) ≡ ended (token O C c))
+link O C o c w =
+  let G : Scene _ = scene O C c in
+  let fair : Fair G = fair-once O C o c w _ in
+  let word_small : (i : ℕ) → word O C i < W = λ i. fetch-small 32 C.input i o.inputs in
+  let e : outcome G tree ≡ token O C c = raw O C c ∙ (λ i. table_of O C c
+      (permit-is O C (word O C 4) (word O C 36) (word O C 68) (word O C 100) (word O C 132) (word O C 164) (word O C 196) c w.storage (o.hash _ _) i)
+      (transfer-is O C (word O C 4) (word O C 36) (word_small 36) c w.storage i) (from-is O C (word O C 4) (word O C 36) (word O C 68) (word_small 68) c w.storage i)) in
+  let r : execute (evm O C) table 40 0 [] (begun O C c) ≡ halted (outcome G tree) =
+    outcome-is G refl tree no-gaps (called O C c) _ (explore-is G fair [] table 0 tt 40 0 0 [] (fresh []) tt) in
+  faithful (allows_of O C) (reverts 0 0) (gives_of O C) (leaves_of O C) (ends_of O C) 40 (begun O C c) (token O C c) (r ∙ ap halted e)

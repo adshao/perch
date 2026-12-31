@@ -1,0 +1,132 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- What minting and burning shares do to the holders and to the price of a share.
+-- A stack of numbers serves as a list of addresses.
+abbrev Fresh : ℕ → Stack → Type 0
+Fresh a nil = One
+Fresh a (push b rest) = (a ≢ b) × Fresh a rest
+abbrev pub Distinct : Stack → Type 0
+Distinct nil = One
+Distinct (push a rest) = (a < 2 ^ 160) × (Fresh a rest × Distinct rest)
+
+abbrev pub sum : (ℕ → ℕ) → Stack → ℕ
+sum f nil = 0
+sum f (push a rest) = f a + sum f rest
+
+abbrev pub shares : (ℕ → ℕ → ℕ) → Store → ℕ → ℕ
+shares hash db who = db (hash who 2)
+
+-- Whichever different holders one picks, together they own no more than exists.
+abbrev pub Backed : (ℕ → ℕ → ℕ) → Store → Type 0
+Backed hash db = (people : Stack) → Distinct people → sum (shares hash db) people ≤ db 1
+
+-- `g` differs from `f` at most in what `a` holds.
+abbrev OnlyAt : ℕ → (ℕ → ℕ) → (ℕ → ℕ) → Type 0
+OnlyAt a f g = (b : ℕ) → b < 2 ^ 160 → a ≢ b → g b ≡ f b
+
+sum-fresh : (a : ℕ) → (f g : ℕ → ℕ) → OnlyAt a f g → (people : Stack) → Fresh a people → Distinct people →
+  sum g people ≡ sum f people
+sum-fresh a f g away nil new ok = refl
+sum-fresh a f g away (push b rest) new ok =
+  let one : g b ≡ f b = away b ok.0 new.0 in
+  let more : sum g rest ≡ sum f rest = sum-fresh a f g away rest new.1 ok.1.1 in
+  λ i. one i + more i
+
+abbrev Changed : ℕ → (ℕ → ℕ) → (ℕ → ℕ) → Stack → Type 0
+Changed a f g people =
+  ((sum g people ≡ sum f people) × Fresh a people) ⊎ (sum g people + f a ≡ sum f people + g a)
+
+moreOf : (a b : ℕ) → (f g : ℕ → ℕ) → (rest : Stack) → a ≢ b → g b ≡ f b → Changed a f g rest → Changed a f g (push b rest)
+moreOf a b f g rest n e (inl h) = inl ((λ i. e i + h.0 i), (n, h.1))
+moreOf a b f g rest n e (inr h) = inr (omega (e, h))
+
+changed : (a : ℕ) → (f g : ℕ → ℕ) → OnlyAt a f g → (people : Stack) → Distinct people → Changed a f g people
+changed a f g away nil ok = inl (refl, only)
+changed a f g away (push b rest) ok =
+  let cases : (a ≡ b) ⊎ (a ≢ b) = omega in
+  elim cases [
+    inl e ↦
+      let new : Fresh a rest = subst (λ x. Fresh x rest) (sym e) ok.1.0 in
+      let kept : sum g rest ≡ sum f rest = sum-fresh a f g away rest new ok.1.1 in
+      let here : f a ≡ f b = ap f e in
+      let there : g a ≡ g b = ap g e in
+      inr (omega (kept, here, there))
+    | inr n ↦ moreOf a b f g rest n (away b ok.0 n) (changed a f g away rest ok.1.1) ]
+
+-- One holder gains no more than the supply does.
+gained : (a s n : ℕ) → (f g : ℕ → ℕ) → OnlyAt a f g → g a ≡ f a + n →
+  (people : Stack) → Distinct people → sum f people ≤ s → sum g people ≤ s + n
+gained a s n f g away e people ok h =
+  elim (changed a f g away people ok) [ inl k ↦ omega (k.0, h) | inr k ↦ omega (k, e, h) ]
+
+-- One holder gives up shares. Even those left out of `people` count here.
+lost : (a s n : ℕ) → (f g : ℕ → ℕ) → a < 2 ^ 160 → OnlyAt a f g → n ≤ f a → g a ≡ f a - n →
+  ((people : Stack) → Distinct people → sum f people ≤ s) →
+  (people : Stack) → Distinct people → sum g people + n ≤ s
+lost a s n f g ha away small e all people ok =
+  elim (changed a f g away people ok) [
+    inl k ↦ let with-a : f a + sum f people ≤ s = all (push a people) (ha, (k.1, ok)) in omega (k.0, with-a, small)
+    | inr k ↦ let without : sum f people ≤ s = all people ok in omega (k, e, small, without) ]
+
+-- What the three updates do to the slots of the totals and of the holders.
+clear : (hash : ℕ → ℕ → ℕ) → Separate hash → (db : Store) → (a k v : ℕ) → a < 2 ^ 160 → k ≤ 3 → set db (hash a 2) v k ≡ db k
+clear hash sep db a k v ha small = set-other db (hash a 2) v k (let up : 3 < hash a 2 = omega (sep.high a ha) in omega)
+elsewhere : (hash : ℕ → ℕ → ℕ) → Separate hash → (db : Store) → (a v : ℕ) → a < 2 ^ 160 →
+  OnlyAt a (shares hash db) (shares hash (set db (hash a 2) v))
+elsewhere hash sep db a v ha b hb n = set-other db (hash a 2) v (hash b 2) (λ e. n (sep.apart a b ha hb e))
+totals : (hash : ℕ → ℕ → ℕ) → Separate hash → (db : Store) → (x y b : ℕ) → b < 2 ^ 160 →
+  shares hash (set (set db 0 x) 1 y) b ≡ shares hash db b
+totals hash sep db x y b hb =
+  let up : 3 < hash b 2 = omega (sep.high b hb) in
+  set-other (set db 0 x) 1 y (hash b 2) omega ∙ set-other db 0 x (hash b 2) omega
+
+abbrev pub Env : Call → Type 0
+Env c = Separate c.keccak × (c.caller < 2 ^ 160)
+
+depositBacked : (c : Call) → (db : Store) → Env c → Backed c.keccak db → Backed c.keccak (depositTo c db)
+depositBacked c db env all people ok =
+  let m = quote c.arg (db 1) (db 0) in
+  let k = slot c c.caller in
+  let mid : Store = set (set db 0 (db 0 + c.arg)) 1 (db 1 + m) in
+  let away : OnlyAt c.caller (shares c.keccak db) (shares c.keccak (depositTo c db)) =
+    λ b hb n. elsewhere c.keccak env.0 mid c.caller (db k + m) env.1 b hb n ∙ totals c.keccak env.0 db (db 0 + c.arg) (db 1 + m) b hb in
+  let mine : shares c.keccak (depositTo c db) c.caller ≡ db k + m = set-same mid k (db k + m) in
+  let supply : depositTo c db 1 ≡ db 1 + m = clear c.keccak env.0 mid c.caller 1 (db k + m) env.1 omega in
+  let bound : sum (shares c.keccak (depositTo c db)) people ≤ db 1 + m =
+    gained c.caller (db 1) m (shares c.keccak db) (shares c.keccak (depositTo c db)) away mine people ok (all people ok) in
+  omega (bound, supply)
+
+redeemBacked : (c : Call) → (db : Store) → Env c → c.arg ≤ db (slot c c.caller) → Backed c.keccak db → Backed c.keccak (redeemTo c db)
+redeemBacked c db env small all people ok =
+  let p = quote c.arg (db 0) (db 1) in
+  let k = slot c c.caller in
+  let mid : Store = set (set db 0 (db 0 - p)) 1 (db 1 - c.arg) in
+  let away : OnlyAt c.caller (shares c.keccak db) (shares c.keccak (redeemTo c db)) =
+    λ b hb n. elsewhere c.keccak env.0 mid c.caller (db k - c.arg) env.1 b hb n ∙ totals c.keccak env.0 db (db 0 - p) (db 1 - c.arg) b hb in
+  let mine : shares c.keccak (redeemTo c db) c.caller ≡ db k - c.arg = set-same mid k (db k - c.arg) in
+  let supply : redeemTo c db 1 ≡ db 1 - c.arg = clear c.keccak env.0 mid c.caller 1 (db k - c.arg) env.1 omega in
+  let bound : sum (shares c.keccak (redeemTo c db)) people + c.arg ≤ db 1 =
+    lost c.caller (db 1) c.arg (shares c.keccak db) (shares c.keccak (redeemTo c db)) env.1 away small mine all people ok in
+  omega (bound, supply)
+
+-- The value of a share never falls.
+depositFair : (c : Call) → (db : Store) → Env c → Fair (db 0) (db 1) (depositTo c db 0) (depositTo c db 1)
+depositFair c db env =
+  let k = slot c c.caller in
+  let m = quote c.arg (db 1) (db 0) in
+  let mid : Store = set (set db 0 (db 0 + c.arg)) 1 (db 1 + m) in
+  subst (λ x. Fair (db 0) (db 1) x (depositTo c db 1)) (sym (clear c.keccak env.0 mid c.caller 0 (db k + m) env.1 omega))
+    (subst (λ x. Fair (db 0) (db 1) (db 0 + c.arg) x) (sym (clear c.keccak env.0 mid c.caller 1 (db k + m) env.1 omega))
+      (deposit-fair (db 0) (db 1) c.arg m (floor-below c.arg (db 1) (db 0))))
+redeemFair : (c : Call) → (db : Store) → Env c → c.arg ≤ db 1 → Fair (db 0) (db 1) (redeemTo c db 0) (redeemTo c db 1)
+redeemFair c db env small =
+  let k = slot c c.caller in
+  let p = quote c.arg (db 0) (db 1) in
+  let mid : Store = set (set db 0 (db 0 - p)) 1 (db 1 - c.arg) in
+  subst (λ x. Fair (db 0) (db 1) x (redeemTo c db 1)) (sym (clear c.keccak env.0 mid c.caller 0 (db k - c.arg) env.1 omega))
+    (subst (λ x. Fair (db 0) (db 1) (db 0 - p) x) (sym (clear c.keccak env.0 mid c.caller 1 (db k - c.arg) env.1 omega))
+      (redeem-fair (db 0) (db 1) c.arg p small (redeem-funded (db 0) (db 1) c.arg small) (floor-below c.arg (db 0) (db 1))))
+fair-chain : (a s a1 s1 a2 s2 : ℕ) → Fair a s a1 s1 → Fair a1 s1 a2 s2 → Fair a s a2 s2
+fair-chain a s a1 s1 a2 s2 h h1 =
+  let cases : ((a + 1) * (s2 + 1) ≤ (a2 + 1) * (s + 1)) ⊎ ((a2 + 1) * (s + 1) + 1 ≤ (a + 1) * (s2 + 1)) = omega in
+  elim cases [ inl ok ↦ ok
+    | inr big ↦ absurd (omega (mul-le-mul_right (s2 + 1) h, mul-le-mul_right (s + 1) h1, mul-le-mul_right (s1 + 1) big)) ]

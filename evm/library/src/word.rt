@@ -1,0 +1,350 @@
+// SPDX-License-Identifier: Apache-2.0
+//! Words of 256 bits, as unsigned integers.
+
+use crate::refuse::{overflow, zero_division};
+use std::cmp::Ordering;
+use std::ops::{Add, BitAnd, BitOr, BitXor, Div, Mul, Not, Rem, Shl, Shr, Sub};
+
+#[derive(Clone, Copy)]
+pub struct U256 {
+    high: u128,
+    low: u128,
+}
+
+impl U256 {
+    pub const ZERO: U256 = U256 { high: 0, low: 0 };
+    pub const ONE: U256 = U256 { high: 0, low: 1 };
+    pub const MAX: U256 = U256 { high: u128::MAX, low: u128::MAX };
+
+    pub const fn new(high: u128, low: u128) -> U256 {
+        U256 { high, low }
+    }
+
+    pub const fn from(low: u128) -> U256 {
+        U256 { high: 0, low }
+    }
+
+    /// The low 128 bits.
+    pub fn low(self) -> u128 {
+        self.low
+    }
+
+    /// The high 128 bits.
+    pub fn high(self) -> u128 {
+        self.high
+    }
+
+    /// EVM: EQ
+    pub fn is(self, other: U256) -> bool {
+        self.high == other.high && self.low == other.low
+    }
+
+    /// EVM: LT
+    pub fn below(self, other: U256) -> bool {
+        self.high < other.high || (self.high == other.high && self.low < other.low)
+    }
+
+    /// EVM: ADD
+    pub fn wrapping_add(self, other: U256) -> U256 {
+        let (low, carry) = self.low.overflowing_add(other.low);
+        let high = self.high.wrapping_add(other.high).wrapping_add(carry as u128);
+        U256 { high, low }
+    }
+
+    /// EVM: SUB
+    pub fn wrapping_sub(self, other: U256) -> U256 {
+        let (low, borrow) = self.low.overflowing_sub(other.low);
+        let high = self.high.wrapping_sub(other.high).wrapping_sub(borrow as u128);
+        U256 { high, low }
+    }
+
+    /// EVM: MUL
+    pub fn wrapping_mul(self, other: U256) -> U256 {
+        let (low, carry) = self.low.carrying_mul(other.low, 0);
+        let left = self.high.wrapping_mul(other.low);
+        let right = self.low.wrapping_mul(other.high);
+        U256 { high: carry.wrapping_add(left).wrapping_add(right), low }
+    }
+
+    /// Twice this, plus a bit, and the bit that falls out.
+    fn double(self, bit: bool) -> (U256, bool) {
+        let high = (self.high << 1) | (self.low >> 127);
+        let low = (self.low << 1) | (bit as u128);
+        (U256 { high, low }, self.high >> 127 == 1)
+    }
+
+    fn bit(self, i: u32) -> bool {
+        if i < 128 {
+            (self.low >> i) & 1 == 1
+        } else if i < 256 {
+            (self.high >> (i - 128)) & 1 == 1
+        } else {
+            false
+        }
+    }
+
+    /// The remainder of `rest * 2 + bit` by `by`, and whether `by` fits in it. `rest` is less than `by`.
+    fn step(self, bit: bool, by: U256) -> (U256, bool) {
+        let (twice, over) = self.double(bit);
+        if over || !twice.below(by) {
+            (twice.wrapping_sub(by), true)
+        } else {
+            (twice, false)
+        }
+    }
+
+    /// The quotient and the remainder, by long division.
+    fn divide(self, by: U256) -> (U256, U256) {
+        let (mut rest, mut quotient) = (U256::ZERO, U256::ZERO);
+        let mut i = 256;
+        while i > 0 {
+            i -= 1;
+            let (next, fits) = rest.step(self.bit(i), by);
+            rest = next;
+            quotient = quotient.double(fits).0;
+        }
+        (quotient, rest)
+    }
+
+    /// EVM: DIV. A division by zero gives zero.
+    pub fn over(self, by: U256) -> U256 {
+        if by.is(U256::ZERO) { by } else { self.divide(by).0 }
+    }
+
+    /// EVM: MOD. A remainder by zero is zero.
+    pub fn modulo(self, by: U256) -> U256 {
+        if by.is(U256::ZERO) { by } else { self.divide(by).1 }
+    }
+
+    /// EVM: ADDMOD. The sum has 257 bits before the division.
+    pub fn add_mod(self, other: U256, by: U256) -> U256 {
+        if by.is(U256::ZERO) {
+            return by;
+        }
+        let (left, right) = (self.divide(by).1, other.divide(by).1);
+        let sum = left.wrapping_add(right);
+        if sum.below(left) || !sum.below(by) { sum.wrapping_sub(by) } else { sum }
+    }
+
+    /// EVM: MULMOD. The product has 512 bits before the division.
+    pub fn mul_mod(self, other: U256, by: U256) -> U256 {
+        if by.is(U256::ZERO) {
+            return by;
+        }
+        let left = self.divide(by).1;
+        let mut rest = U256::ZERO;
+        let mut i = 256;
+        while i > 0 {
+            i -= 1;
+            rest = rest.step(false, by).0;
+            if other.bit(i) {
+                rest = rest.add_mod(left, by);
+            }
+        }
+        rest
+    }
+
+    /// EVM: AND
+    pub fn and(self, other: U256) -> U256 {
+        U256 { high: self.high & other.high, low: self.low & other.low }
+    }
+
+    /// EVM: OR
+    pub fn or(self, other: U256) -> U256 {
+        U256 { high: self.high | other.high, low: self.low | other.low }
+    }
+
+    /// EVM: XOR
+    pub fn xor(self, other: U256) -> U256 {
+        U256 { high: self.high ^ other.high, low: self.low ^ other.low }
+    }
+
+    /// EVM: NOT
+    pub fn flip(self) -> U256 {
+        U256 { high: !self.high, low: !self.low }
+    }
+
+    /// EVM: SHL. A shift by 256 or more gives zero.
+    pub fn left(self, by: u32) -> U256 {
+        if by == 0 {
+            self
+        } else if by < 128 {
+            U256 { high: (self.high << by) | (self.low >> (128 - by)), low: self.low << by }
+        } else if by < 256 {
+            U256 { high: self.low << (by - 128), low: 0 }
+        } else {
+            U256::ZERO
+        }
+    }
+
+    /// EVM: SHR. A shift by 256 or more gives zero.
+    pub fn right(self, by: u32) -> U256 {
+        if by == 0 {
+            self
+        } else if by < 128 {
+            U256 { high: self.high >> by, low: (self.low >> by) | (self.high << (128 - by)) }
+        } else if by < 256 {
+            U256 { high: 0, low: self.high >> (by - 128) }
+        } else {
+            U256::ZERO
+        }
+    }
+
+    /// One of the numbers that Solidity packs in a word: this many bits, up from this one. The first field is lowest.
+    #[inline]
+    pub fn part(self, at: u32, bits: u32) -> U256 {
+        self.right(at).and(U256::MAX.right(256 - bits))
+    }
+
+    /// The same word with another number there, whose surplus bits are left out.
+    #[inline]
+    pub fn with_part(self, at: u32, bits: u32, x: U256) -> U256 {
+        let all = U256::MAX.right(256 - bits);
+        self.and(all.left(at).flip()).or(x.and(all).left(at))
+    }
+}
+
+impl PartialEq for U256 {
+    #[inline]
+    fn eq(&self, other: &U256) -> bool {
+        self.is(*other)
+    }
+}
+
+impl Eq for U256 {}
+
+impl PartialOrd for U256 {
+    #[inline]
+    fn partial_cmp(&self, other: &U256) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl Ord for U256 {
+    /// EVM: LT and GT
+    fn cmp(&self, other: &U256) -> Ordering {
+        if self.below(*other) {
+            Ordering::Less
+        } else if self.is(*other) {
+            Ordering::Equal
+        } else {
+            Ordering::Greater
+        }
+    }
+}
+
+impl Add for U256 {
+    type Output = U256;
+
+    #[inline]
+    fn add(self, other: U256) -> U256 {
+        let sum = self.wrapping_add(other);
+        if sum.below(self) {
+            overflow();
+        }
+        sum
+    }
+}
+
+impl Sub for U256 {
+    type Output = U256;
+
+    #[inline]
+    fn sub(self, other: U256) -> U256 {
+        if self.below(other) {
+            overflow();
+        }
+        self.wrapping_sub(other)
+    }
+}
+
+impl Mul for U256 {
+    type Output = U256;
+
+    #[inline]
+    fn mul(self, other: U256) -> U256 {
+        let product = self.wrapping_mul(other);
+        if !self.is(U256::ZERO) && !product.over(self).is(other) {
+            overflow();
+        }
+        product
+    }
+}
+
+impl Div for U256 {
+    type Output = U256;
+
+    #[inline]
+    fn div(self, other: U256) -> U256 {
+        if other.is(U256::ZERO) {
+            zero_division();
+        }
+        self.over(other)
+    }
+}
+
+impl Rem for U256 {
+    type Output = U256;
+
+    #[inline]
+    fn rem(self, other: U256) -> U256 {
+        if other.is(U256::ZERO) {
+            zero_division();
+        }
+        self.modulo(other)
+    }
+}
+
+impl BitAnd for U256 {
+    type Output = U256;
+
+    #[inline]
+    fn bitand(self, other: U256) -> U256 {
+        self.and(other)
+    }
+}
+
+impl BitOr for U256 {
+    type Output = U256;
+
+    #[inline]
+    fn bitor(self, other: U256) -> U256 {
+        self.or(other)
+    }
+}
+
+impl BitXor for U256 {
+    type Output = U256;
+
+    #[inline]
+    fn bitxor(self, other: U256) -> U256 {
+        self.xor(other)
+    }
+}
+
+impl Not for U256 {
+    type Output = U256;
+
+    #[inline]
+    fn not(self) -> U256 {
+        self.flip()
+    }
+}
+
+impl Shl<u32> for U256 {
+    type Output = U256;
+
+    #[inline]
+    fn shl(self, by: u32) -> U256 {
+        self.left(by)
+    }
+}
+
+impl Shr<u32> for U256 {
+    type Output = U256;
+
+    #[inline]
+    fn shr(self, by: u32) -> U256 {
+        self.right(by)
+    }
+}

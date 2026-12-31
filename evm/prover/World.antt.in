@@ -1,0 +1,223 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- What can happen to a vault, whatever its rules are. `invoke code` is the
+-- vault's runtime, and all other code is unknown.
+
+-- An ordinary call: the token agrees at once and calls nobody.
+abbrev pub agreed : Reply
+agreed = record { good = 1; size = 32; word = 1 }
+abbrev pub after : Outcome → Store → Store
+after invalid old = old
+after (undone db) old = db
+after (passed db) old = db
+after (delivered db v) old = db
+after (asked q db k) old = after (k agreed db) old
+
+-- One call of the vault at the address `self`.
+abbrev pub calling : (hash : ℕ → ℕ → ℕ) → (self z g a o p w : ℕ) → Call
+calling hash self z g a o p w =
+  record { size = z; sig = g; arg = a; other = o; payment = p; caller = w; self = self; keccak = hash }
+
+-- A history is any finite list of ordinary calls by any callers, to a vault at
+-- the address `self` and under one hash.
+pub data Calls : Type 0 where
+  none : Calls
+  next : (size sig arg other payment caller : ℕ) → size < 2 ^ 64 → caller < 2 ^ 160 → Calls → Calls
+abbrev pub play : ℕ → (ℕ → ℕ → ℕ) → ℕ → Calls → Store → Store
+play code hash self none db = db
+play code hash self (next z s a o p w hz hw rest) db =
+  let c : Call = record { size = z; sig = s; arg = a; other = o; payment = p; caller = w; self = self; keccak = hash } in
+  play code hash self rest (after (invoke code c db) db)
+
+-- What ordinary calls, one after another, can do.
+abbrev join : Calls → Calls → Calls
+join none cs = cs
+join (next z s a o p w hz hw rest) cs = next z s a o p w hz hw (join rest cs)
+play-join : (code : ℕ) → (hash : ℕ → ℕ → ℕ) → (self : ℕ) → (xs ys : Calls) → (db : Store) →
+  play code hash self (join xs ys) db ≡ play code hash self ys (play code hash self xs db)
+play-join code hash self none ys db = refl
+play-join code hash self (next z g a o p w hz hw rest) ys db =
+  play-join code hash self rest ys (after (invoke code (calling hash self z g a o p w) db) db)
+
+abbrev pub Serial : ℕ → (ℕ → ℕ → ℕ) → ℕ → Store → Store → Type 0
+Serial code hash self s s1 = (calls : Calls) × (play code hash self calls s ≡ s1)
+serially : (code : ℕ) → (hash : ℕ → ℕ → ℕ) → (self : ℕ) → (s s1 s2 : Store) →
+  Serial code hash self s s1 → Serial code hash self s1 s2 → Serial code hash self s s2
+serially code hash self s s1 s2 one two =
+  (join one.0 two.0, play-join code hash self one.0 two.0 s ∙ ap (play code hash self two.0) one.1 ∙ two.1)
+
+-- Calls that overlap. While the vault waits for its token, any code may run: it
+-- may call the vault again, and those calls may wait and be interrupted in turn.
+-- `outside` is the time when other code runs. `inside` is a call of the vault, with
+-- what is left of it and with the storage and the balance from before it.
+pub data Job : Type 0 where
+  outside : Job
+  inside : Outcome → Store → ℕ → Job
+
+-- Every way to get from one storage and balance to another. The balance is what
+-- the token says the vault has. `Own` is what a request of the vault may do to
+-- it with a given reply, and `Else` what others may do to it. Only the vault's
+-- own code changes its storage, and a call that reverts takes back all that
+-- happened in it. The vault calls nobody but its token and its callers, and not itself,
+-- so it is not its own caller.
+pub data Live (code : ℕ) (hash : ℕ → ℕ → ℕ) (self : ℕ) (Own : Request → Reply → ℕ → ℕ → Type 0) (Else : ℕ → ℕ → Type 0) :
+  Job → Store → ℕ → Store → ℕ → Type 0 where
+  still : (s : Store) → (b : ℕ) → Live code hash self Own Else outside s b s b
+  shift : (s s1 : Store) → (b b1 b2 : ℕ) → Else b b1 → Live code hash self Own Else outside s b1 s1 b2 →
+    Live code hash self Own Else outside s b s1 b2
+  enter : (z g a o p w : ℕ) → (hz : z < 2 ^ 64) → (hw : w < 2 ^ 160) → w ≢ self → (s s1 s2 : Store) → (b b1 b2 : ℕ) →
+    Live code hash self Own Else
+      (inside (invoke code (calling hash self z g a o p w) s) s b) s b s1 b1 →
+    Live code hash self Own Else outside s1 b1 s2 b2 → Live code hash self Own Else outside s b s2 b2
+  breaks : (old s : Store) → (before b : ℕ) → Live code hash self Own Else (inside invalid old before) s b old before
+  reverts : (old s new : Store) → (before b : ℕ) → Live code hash self Own Else (inside (undone new) old before) s b new before
+  forwards : (old s new : Store) → (before b : ℕ) → Live code hash self Own Else (inside (passed new) old before) s b new before
+  returns : (old s new : Store) → (before b v : ℕ) → Live code hash self Own Else (inside (delivered new v) old before) s b new b
+  token : (old s : Store) → (before b : ℕ) → (q : Request) → (here : Store) → (k : Reply → Store → Outcome) →
+    (s1 s2 s3 : Store) → (b1 b2 b3 b4 : ℕ) → (r : Reply) →
+    Live code hash self Own Else outside here b s1 b1 → Own q r b1 b2 → Live code hash self Own Else outside s1 b2 s2 b3 →
+    Live code hash self Own Else (inside (k r s2) old before) s2 b3 s3 b4 →
+    Live code hash self Own Else (inside (asked q here k) old before) s b s3 b4
+
+-- How a call ends, when `R` holds of the runs inside it.
+abbrev Ended : (Own : Request → Reply → ℕ → ℕ → Type 0) → (R : Store → ℕ → Store → ℕ → Type 0) →
+  Outcome → Store → ℕ → ℕ → Store → ℕ → Type 0
+Ended Own R invalid old before b s1 b1 = (s1 ≡ old) × (b1 ≡ before)
+Ended Own R (undone s) old before b s1 b1 = (s1 ≡ s) × (b1 ≡ before)
+Ended Own R (passed s) old before b s1 b1 = (s1 ≡ s) × (b1 ≡ before)
+Ended Own R (delivered s v) old before b s1 b1 = (s1 ≡ s) × (b1 ≡ b)
+Ended Own R (asked q s k) old before b s4 b4 =
+  (s1 : Store) × ((s2 : Store) × ((b1 : ℕ) × ((b2 : ℕ) × ((b3 : ℕ) × ((r : Reply) ×
+    (R s b s1 b1 × (Own q r b1 b2 × (R s1 b2 s2 b3 × Ended Own R (k r s2) old before b3 s4 b4))))))))
+
+abbrev Holds : (Own : Request → Reply → ℕ → ℕ → Type 0) → (R : Store → ℕ → Store → ℕ → Type 0) → Job → Store → ℕ → Store → ℕ → Type 0
+Holds Own R outside s b s1 b1 = R s b s1 b1
+Holds Own R (inside o old before) s b s1 b1 = Ended Own R o old before b s1 b1
+landsOn : (R : Store → ℕ → Store → ℕ → Type 0) → (s x y : Store) → (b u v : ℕ) → (y ≡ x) × (v ≡ u) → R s b x u → R s b y v
+landsOn R s x y b u v e h = transport (λ i. R s b (sym e.0 i) (sym e.1 i)) h
+
+-- The moments at which a call waits for others: what is left of it, and the
+-- storage and the balance then. After a reply it may wait again.
+pub data Pausing (code : ℕ) (hash : ℕ → ℕ → ℕ) (self : ℕ) (Own : Request → Reply → ℕ → ℕ → Type 0) (Else : ℕ → ℕ → Type 0) :
+  Outcome → ℕ → Store → ℕ → Type 0 where
+  pauses : (q : Request) → (here : Store) → (k : Reply → Store → Outcome) → (b : ℕ) → Pausing code hash self Own Else (asked q here k) b here b
+  resumes : (q : Request) → (here : Store) → (k : Reply → Store → Outcome) → (s1 s2 there : Store) → (b b1 b2 b3 b4 : ℕ) → (r : Reply) →
+    Live code hash self Own Else outside here b s1 b1 → Own q r b1 b2 → Live code hash self Own Else outside s1 b2 s2 b3 →
+    Pausing code hash self Own Else (k r s2) b3 there b4 → Pausing code hash self Own Else (asked q here k) b there b4
+-- Such a moment is the first request or lies after its reply.
+abbrev Paused : (code : ℕ) → (hash : ℕ → ℕ → ℕ) → (self : ℕ) → (Own : Request → Reply → ℕ → ℕ → Type 0) → (Else : ℕ → ℕ → Type 0) →
+  Outcome → ℕ → Store → ℕ → Type 0
+Paused code hash self Own Else (asked q here k) b there b4 =
+  (there ≡ here) ⊎ ((s1 : Store) × ((s2 : Store) × ((b1 : ℕ) × ((b2 : ℕ) × ((b3 : ℕ) × ((r : Reply) ×
+    (Live code hash self Own Else outside here b s1 b1 × (Live code hash self Own Else outside s1 b2 s2 b3 ×
+      Pausing code hash self Own Else (k r s2) b3 there b4))))))))
+Paused code hash self Own Else _ b there b4 = ⊥
+paused : (code : ℕ) → (hash : ℕ → ℕ → ℕ) → (self : ℕ) → (Own : Request → Reply → ℕ → ℕ → Type 0) → (Else : ℕ → ℕ → Type 0) →
+  (o : Outcome) → (b : ℕ) → (there : Store) → (b4 : ℕ) → Pausing code hash self Own Else o b there b4 → Paused code hash self Own Else o b there b4
+paused code hash self Own Else _ _ _ _ (pauses q here k b) = inl refl
+paused code hash self Own Else _ _ _ _ (resumes q here k s1 s2 there b b1 b2 b3 b4 r one own two more) =
+  inr (s1, (s2, (b1, (b2, (b3, (r, (one, (two, more))))))))
+
+-- What another contract can read, at any time and at any depth of calls.
+pub data Glimpse (code : ℕ) (hash : ℕ → ℕ → ℕ) (self : ℕ) (Own : Request → Reply → ℕ → ℕ → Type 0) (Else : ℕ → ℕ → Type 0) :
+  Store → ℕ → Store → Type 0 where
+  now : (s s1 : Store) → (b b1 : ℕ) → Live code hash self Own Else outside s b s1 b1 → Glimpse code hash self Own Else s b s1
+  within : (s s1 here s2 : Store) → (b b1 b2 : ℕ) → Live code hash self Own Else outside s b s1 b1 →
+    (z g a o p w : ℕ) → z < 2 ^ 64 → w < 2 ^ 160 →
+    Pausing code hash self Own Else (invoke code (calling hash self z g a o p w) s1) b1 here b2 → Glimpse code hash self Own Else here b2 s2 →
+    Glimpse code hash self Own Else s b s2
+
+-- Runtimes with the same outcomes meet the same fates.
+switch : (one two : ℕ) → (hash : ℕ → ℕ → ℕ) → (self : ℕ) → (Own : Request → Reply → ℕ → ℕ → Type 0) → (Else : ℕ → ℕ → Type 0) →
+  ((c : Call) → (db : Store) → c.keccak ≡ hash → c.size < 2 ^ 64 → c.caller < 2 ^ 160 → invoke one c db ≡ invoke two c db) →
+  (j : Job) → (s s1 : Store) → (b b1 : ℕ) → Live one hash self Own Else j s b s1 b1 → Live two hash self Own Else j s b s1 b1
+switch one two hash self Own Else alike _ _ _ _ _ (still s b) = still s b
+switch one two hash self Own Else alike _ _ _ _ _ (shift s s1 b b1 b2 h more) =
+  shift s s1 b b1 b2 h (switch one two hash self Own Else alike outside s s1 b1 b2 more)
+switch one two hash self Own Else alike _ _ _ _ _ (enter z g a o p w hz hw apart s s1 s2 b b1 b2 body more) =
+  let c = calling hash self z g a o p w in
+  enter z g a o p w hz hw apart s s1 s2 b b1 b2
+    (subst (λ x. Live two hash self Own Else (inside x s b) s b s1 b1) (alike c s refl hz hw)
+      (switch one two hash self Own Else alike (inside (invoke one c s) s b) s s1 b b1 body))
+    (switch one two hash self Own Else alike outside s1 s2 b1 b2 more)
+switch one two hash self Own Else alike _ _ _ _ _ (breaks old s before b) = breaks old s before b
+switch one two hash self Own Else alike _ _ _ _ _ (reverts old s new before b) = reverts old s new before b
+switch one two hash self Own Else alike _ _ _ _ _ (forwards old s new before b) = forwards old s new before b
+switch one two hash self Own Else alike _ _ _ _ _ (returns old s new before b v) = returns old s new before b v
+switch one two hash self Own Else alike _ _ _ _ _ (token old s before b q here k s1 s2 s3 b1 b2 b3 b4 r first own second last) =
+  token old s before b q here k s1 s2 s3 b1 b2 b3 b4 r
+    (switch one two hash self Own Else alike outside here s1 b b1 first) own
+    (switch one two hash self Own Else alike outside s1 s2 b2 b3 second)
+    (switch one two hash self Own Else alike (inside (k r s2) old before) s2 s3 b3 b4 last)
+
+-- The model leaves out no ordinary history, if the token can always agree.
+abbrev pub Others : ℕ → Calls → Type 0
+Others self none = One
+Others self (next z g a o p w hz hw rest) = (w ≢ self) × Others self rest
+abbrev Agrees-always : (Request → Reply → ℕ → ℕ → Type 0) → Type 0
+Agrees-always Own = (q : Request) → (b : ℕ) → (b1 : ℕ) × Own q agreed b b1
+replay : (code : ℕ) → (hash : ℕ → ℕ → ℕ) → (self : ℕ) → (Own : Request → Reply → ℕ → ℕ → Type 0) → (Else : ℕ → ℕ → Type 0) →
+  Agrees-always Own → (o : Outcome) → (old s : Store) → (before b : ℕ) →
+  (b1 : ℕ) × Live code hash self Own Else (inside o old before) s b (after o old) b1
+replay code hash self Own Else willing invalid old s before b = (before, breaks old s before b)
+replay code hash self Own Else willing (undone new) old s before b = (before, reverts old s new before b)
+replay code hash self Own Else willing (passed new) old s before b = (before, forwards old s new before b)
+replay code hash self Own Else willing (delivered new v) old s before b = (b, returns old s new before b v)
+replay code hash self Own Else willing (asked q here k) old s before b =
+  let own : (b1 : ℕ) × Own q agreed b b1 = willing q b in
+  let then : (b1 : ℕ) × Live code hash self Own Else (inside (k agreed here) old before) here own.0 (after (k agreed here) old) b1 =
+    replay code hash self Own Else willing (k agreed here) old here before own.0 in
+  (then.0, token old s before b q here k here here (after (k agreed here) old) b own.0 own.0 then.0 agreed
+    (still here b) own.1 (still here own.0) then.1)
+pub ordinary : (code : ℕ) → (hash : ℕ → ℕ → ℕ) → (self : ℕ) → (Own : Request → Reply → ℕ → ℕ → Type 0) → (Else : ℕ → ℕ → Type 0) →
+  Agrees-always Own → (calls : Calls) → Others self calls → (s : Store) → (b : ℕ) →
+  (b1 : ℕ) × Live code hash self Own Else outside s b (play code hash self calls s) b1
+ordinary code hash self Own Else willing none ok s b = (b, still s b)
+ordinary code hash self Own Else willing (next z g a o p w hz hw rest) ok s b =
+  let out : Outcome = invoke code (calling hash self z g a o p w) s in
+  let one : (b1 : ℕ) × Live code hash self Own Else (inside out s b) s b (after out s) b1 =
+    replay code hash self Own Else willing out s s b b in
+  let more : (b1 : ℕ) × Live code hash self Own Else outside (after out s) one.0 (play code hash self rest (after out s)) b1 =
+    ordinary code hash self Own Else willing rest ok.1 (after out s) one.0 in
+  (more.0, enter z g a o p w hz hw ok.0 s (after out s) (play code hash self rest (after out s)) b one.0 more.0 one.1 more.1)
+
+-- An honest token at the address `coin`. If it agrees to collect, the vault gets
+-- at least that much. If it agrees to pay out, the vault loses at most that much.
+-- Nothing else can lower the vault's balance: no other request, whoever gets it,
+-- and nobody else. A token that keeps a fee is not honest.
+pub record Honest (coin self : ℕ) (Own : Request → Reply → ℕ → ℕ → Type 0) (Else : ℕ → ℕ → Type 0) : Type 0 where
+  collects : (who n b b1 : ℕ) → (r : Reply) → who ≢ self → Good r →
+    Own (record { target = coin; value = 0; sig = 599290589; args = push who (push self (push n nil)) }) r b b1 → b + n ≤ b1
+  pays : (who n b b1 : ℕ) → (r : Reply) → Good r →
+    Own (record { target = coin; value = 0; sig = 2835717307; args = push who (push n nil) }) r b b1 → b ≤ b1 + n
+  keeps : (q : Request) → (r : Reply) → (b b1 : ℕ) → q.sig ≢ 2835717307 → Own q r b b1 → b ≤ b1
+  spares : (b b1 : ℕ) → Else b b1 → b ≤ b1
+-- Such a token can exist.
+abbrev paidOut : Stack → ℕ → ℕ
+paidOut (push x (push n rest)) b = b - n
+paidOut _ b = b
+abbrev paidIn : Stack → ℕ → ℕ
+paidIn (push x (push y (push n rest))) b = b + n
+paidIn _ b = b
+abbrev pub credited : Request → ℕ → ℕ
+credited q b = isEq (compare q.sig 2835717307) (paidOut q.args b) (isEq (compare q.sig 599290589) (paidIn q.args b) b)
+paidIn-more : (args : Stack) → (b : ℕ) → b ≤ paidIn args b
+paidIn-more nil b = omega
+paidIn-more (push x nil) b = omega
+paidIn-more (push x (push y nil)) b = omega
+paidIn-more (push x (push y (push n rest))) b = omega
+creditedWhen : (o p : Ordering) → (sig out in_ b : ℕ) → Order sig 2835717307 o → sig ≢ 2835717307 → b ≤ in_ → b ≤ isEq o out (isEq p in_ b)
+creditedWhen eq p sig out in_ b h n m = absurd (n h)
+creditedWhen lt eq sig out in_ b h n m = m
+creditedWhen lt lt sig out in_ b h n m = omega
+creditedWhen lt gt sig out in_ b h n m = omega
+creditedWhen gt eq sig out in_ b h n m = m
+creditedWhen gt lt sig out in_ b h n m = omega
+creditedWhen gt gt sig out in_ b h n m = omega
+pub honestToken : (coin self : ℕ) → Honest coin self (λ q r b b1. b1 ≡ credited q b) (λ b b1. b ≤ b1)
+honestToken coin self = record {
+  collects = λ who n b b1 r h g e. omega e;
+  pays = λ who n b b1 r g e. omega e;
+  keeps = λ q r b b1 n e. omega (e, creditedWhen (compare q.sig 2835717307) (compare q.sig 599290589) q.sig (paidOut q.args b) (paidIn q.args b) b
+    (order q.sig 2835717307) n (paidIn-more q.args b));
+  spares = λ b b1 h. h;
+}

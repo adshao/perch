@@ -1,0 +1,368 @@
+// SPDX-License-Identifier: Apache-2.0
+//! One function for each thing that the tool has to get right.
+
+use crate::abi::{Deep, Label, Point, errors, events, texts};
+use crate::i_other;
+use evm::{Address, Bytes, Env, I256, List, Map, Outcome, Row, Slot, Text, U256, Words};
+
+pub struct Note {
+    pub first: Slot,
+    pub second: Slot,
+}
+
+impl evm::Stored for Note {
+    fn empty() -> Note {
+        Note { first: Slot::empty(), second: Slot::empty() }
+    }
+}
+
+/// `uint16 a`, `string text` and `address b`
+pub struct Kept {
+    pub a: Slot,
+    pub text: Text,
+    pub b: Slot,
+}
+
+impl evm::Stored for Kept {
+    fn empty() -> Kept {
+        Kept { a: Slot::empty(), text: Text::empty(), b: Slot::empty() }
+    }
+}
+
+pub struct State {
+    pub name: Slot,
+    pub start: Slot,
+    pub items: List<Slot>,
+    pub notes: List<Note>,
+    pub row: Row<Note, 5>,
+    /// `uint24 a`, `int56 b` and `bool c`
+    pub packed: Slot,
+    pub last: Slot,
+    pub labels: Map<Kept>,
+}
+
+pub fn create(env: &mut Env, state: &mut State, name: Bytes, start: u64, friends: Words) -> Outcome<Bytes> {
+    state.name.set(name.hash());
+    state.start.set(U256::from(start as u128) + U256::from(friends.len() as u128));
+    Ok(Bytes::of_two(U256::from(start as u128), env.caller().bits()))
+}
+
+pub fn set_label(env: &mut Env, state: &mut State, id: u32, label: Label) -> Outcome<()> {
+    let kept = state.labels.at_mut(U256::from(id as u128));
+    kept.a.set(U256::from(label.a as u128));
+    kept.text.set(&label.text);
+    kept.b.set(label.b.bits());
+    events::labelled(env, id, &label);
+    Ok(())
+}
+
+pub fn label_of(env: &mut Env, state: &State, id: u32) -> Outcome<Label> {
+    let kept = state.labels.at(U256::from(id as u128));
+    Ok(Label { a: kept.a.get().low() as u32, text: kept.text.get(), b: Address::of(kept.b.get()) })
+}
+
+pub fn deep(env: &mut Env, state: &State, x: U256, d: Deep) -> Outcome<(U256, Deep, U256)> {
+    let hash = d.label.text.hash();
+    let point = Point { x: d.point.x, y: d.point.y, on: !d.point.on };
+    Ok((x, Deep { x: d.x, label: d.label, point, list: d.list }, hash))
+}
+
+pub fn relabels(env: &mut Env, state: &State, other: Address, x: U256, label: Label) -> Outcome<(Label, U256)> {
+    i_other::relabel(env, state, other, x, &label)
+}
+
+/// Runs in a part that may be paid.
+pub fn mode(env: &mut Env, state: &mut State, kind: U256) -> Outcome<(U256, Address, U256)> {
+    let kind = evm::abi::variant(kind, 3);
+    state.last.set(U256::from(kind as u128));
+    Ok((U256::from(kind as u128), env.caller(), env.value()))
+}
+
+pub fn echoed(env: &mut Env, state: &mut State, a: Bytes, b: Words) -> Outcome<(Bytes, Words)> {
+    state.last.set(b.get(1));
+    Ok((a, b))
+}
+
+/// What the constructor left, in a part and in the contract itself.
+pub fn limits(env: &mut Env, state: &State) -> Outcome<(U256, Address)> {
+    Ok((env.attached(1), Address::of(env.attached(0))))
+}
+
+pub fn limits_here(env: &mut Env, state: &State) -> Outcome<(U256, Address)> {
+    limits(env, state)
+}
+
+const FACTOR: U256 = U256::new(0x1000000000000000000, 3);
+
+#[derive(Drop)]
+struct Wide {
+    x0: U256,
+    x1: U256,
+    x2: U256,
+    x3: U256,
+    x4: U256,
+    x5: U256,
+    x6: U256,
+    x7: U256,
+    x8: U256,
+    x9: U256,
+    x10: U256,
+    x11: U256,
+}
+
+fn mixed(a: U256, x0: U256, x1: U256, x2: U256, x3: U256, x4: U256, x5: U256, x6: U256, x7: U256, x8: U256, x9: U256, x10: U256, x11: U256) -> Wide {
+    Wide {
+        x0: x11.wrapping_mul(a).wrapping_add(x5),
+        x1: x10.wrapping_mul(a).wrapping_add(x6),
+        x2: x9.wrapping_mul(a).wrapping_add(x7),
+        x3: x8.wrapping_mul(a).wrapping_add(x8),
+        x4: x7.wrapping_mul(a).wrapping_add(x9),
+        x5: x6.wrapping_mul(a).wrapping_add(x10),
+        x6: x5.wrapping_mul(a).wrapping_add(x11),
+        x7: x4.wrapping_mul(a).wrapping_add(x0),
+        x8: x3.wrapping_mul(a).wrapping_add(x1),
+        x9: x2.wrapping_mul(a).wrapping_add(x2),
+        x10: x1.wrapping_mul(a).wrapping_add(x3),
+        x11: x0.wrapping_mul(a).wrapping_add(x4),
+    }
+}
+
+/// What needs more room than the stack's instructions reach, and a constant.
+pub fn spread(env: &mut Env, state: &State, a: U256, b: U256) -> Outcome<U256> {
+    let x = mixed(a, b.wrapping_mul(U256::from(1)), b.wrapping_mul(U256::from(2)), b.wrapping_mul(U256::from(3)), b.wrapping_mul(U256::from(4)), b.wrapping_mul(U256::from(5)), b.wrapping_mul(U256::from(6)), b.wrapping_mul(U256::from(7)), b.wrapping_mul(U256::from(8)), b.wrapping_mul(U256::from(9)), b.wrapping_mul(U256::from(10)), b.wrapping_mul(U256::from(11)), b.wrapping_mul(U256::from(12)));
+    let y = mixed(b, x.x0, x.x1, x.x2, x.x3, x.x4, x.x5, x.x6, x.x7, x.x8, x.x9, x.x10, x.x11);
+    let mut sum = U256::ZERO;
+    sum = sum.wrapping_mul(FACTOR).wrapping_add(y.x0);
+    sum = sum.wrapping_mul(FACTOR).wrapping_add(y.x1);
+    sum = sum.wrapping_mul(FACTOR).wrapping_add(y.x2);
+    sum = sum.wrapping_mul(FACTOR).wrapping_add(y.x3);
+    sum = sum.wrapping_mul(FACTOR).wrapping_add(y.x4);
+    sum = sum.wrapping_mul(FACTOR).wrapping_add(y.x5);
+    sum = sum.wrapping_mul(FACTOR).wrapping_add(y.x6);
+    sum = sum.wrapping_mul(FACTOR).wrapping_add(y.x7);
+    sum = sum.wrapping_mul(FACTOR).wrapping_add(y.x8);
+    sum = sum.wrapping_mul(FACTOR).wrapping_add(y.x9);
+    sum = sum.wrapping_mul(FACTOR).wrapping_add(y.x10);
+    sum = sum.wrapping_mul(FACTOR).wrapping_add(y.x11);
+    Ok(sum)
+}
+
+fn larger<'a>(a: &'a U256, b: &'a U256) -> &'a U256 {
+    if *a > *b { a } else { b }
+}
+
+const FIVE: U256 = U256::new(0, 5);
+const SEVEN: U256 = U256::new(0, 7);
+
+/// The address of a constant, which outlives this.
+fn step(a: U256) -> &'static U256 {
+    if a.low() % 2 == 0 { &FACTOR } else { &FIVE }
+}
+
+/// What reads constants through their addresses.
+pub fn pointed(env: &mut Env, state: &State, a: U256, b: U256) -> Outcome<(U256, U256)> {
+    let (x, y) = (step(a), step(b));
+    Ok((larger(x, &a).wrapping_add(*y), larger(&SEVEN, y).wrapping_mul(*x)))
+}
+
+pub fn receive(env: &mut Env, state: &mut State) -> Outcome<()> {
+    state.start.set(env.value());
+    Ok(())
+}
+
+pub fn name(env: &mut Env, state: &State) -> Outcome<(U256, U256)> {
+    Ok((state.name.get(), state.start.get()))
+}
+
+pub fn numbers(
+    env: &mut Env,
+    state: &mut State,
+    a: u32,
+    b: i64,
+    c: U256,
+    d: U256,
+) -> Outcome<(u32, i64, U256, U256)> {
+    events::numbers(env, a, b, c, d);
+    Ok((a, b, c, d))
+}
+
+pub fn wide(env: &mut Env, state: &State, a: I256, b: i128, c: u128, d: u32) -> Outcome<(I256, i128, u128, u32)> {
+    Ok((a, b, c, d))
+}
+
+pub fn point(env: &mut Env, state: &State, p: Point, by: U256) -> Outcome<Point> {
+    Ok(Point { x: p.x, y: (U256::from(p.y) + by).low(), on: !p.on })
+}
+
+pub fn echo(env: &mut Env, state: &mut State, a: Bytes, b: Words, c: Bytes) -> Outcome<(Bytes, Words, Bytes)> {
+    events::texts(env, &a, &a, &b, &c);
+    events::nothing(env);
+    events::hidden(env, U256::from(b.len() as u128));
+    Ok((a, b, c))
+}
+
+pub fn people(env: &mut Env, state: &State, who: Words) -> Outcome<(Address, U256)> {
+    let mut last = Address::of(U256::ZERO);
+    let mut i = 0;
+    while i < who.len() {
+        last = Address::of(who.get(i));
+        i += 1;
+    }
+    Ok((last, U256::from(who.len() as u128)))
+}
+
+pub fn fail(env: &mut Env, state: &State, why: Bytes, code: U256) -> Outcome<()> {
+    Err(errors::wrong(&why, code))
+}
+
+pub fn fail_empty(env: &mut Env, state: &State) -> Outcome<()> {
+    Err(errors::empty())
+}
+
+fn digit(x: core::cmp::Ordering) -> u128 {
+    match x {
+        core::cmp::Ordering::Less => 1,
+        core::cmp::Ordering::Equal => 2,
+        core::cmp::Ordering::Greater => 3,
+    }
+}
+
+/// Each way to compare, as a digit.
+pub fn order(env: &mut Env, state: &State, a: U256, b: U256, c: i128, d: i128) -> Outcome<U256> {
+    let words = digit(a.cmp(&b));
+    let wide = digit(I256::of(a).cmp(&I256::of(b)));
+    let signed = digit(c.cmp(&d));
+    let short = digit(((a.low() & 0xffff_ffff) as u32).cmp(&((b.low() & 0xffff_ffff) as u32)));
+    let pair = digit(((a.low() & 255) as u8, c).cmp(&((b.low() & 255) as u8, d)));
+    Ok(U256::from(words + 10 * wide + 100 * signed + 1000 * short + 10000 * pair))
+}
+
+/// Rattle's own numbers refuse what Solidity's refuse.
+pub fn arithmetic(env: &mut Env, state: &State, kind: U256, a: u32, b: u32, c: i64, d: i64) -> Outcome<(U256, I256)> {
+    let (mut x, mut y) = (0, 0);
+    match (kind.low() & 15) as u32 {
+        0 => x = a + b,
+        1 => x = a - b,
+        2 => x = a * b,
+        3 => x = a / b,
+        4 => x = a % b,
+        5 => x = a << b,
+        6 => x = a >> b,
+        7 => x = (a as u8) as u32,
+        8 => x = [5, 6, 7][a as usize],
+        9 => y = c + d,
+        10 => y = c - d,
+        11 => y = c * d,
+        12 => y = c / d,
+        13 => y = c % d,
+        14 => y = -c,
+        _ => x = c as u32,
+    }
+    Ok((U256::from(x as u128), I256::from(y as i128)))
+}
+
+pub fn push(env: &mut Env, state: &mut State, x: U256) -> Outcome<()> {
+    state.items.push().set(x);
+    Ok(())
+}
+
+pub fn pop(env: &mut Env, state: &mut State) -> Outcome<U256> {
+    Ok(state.items.pop())
+}
+
+pub fn item(env: &mut Env, state: &State, i: U256) -> Outcome<U256> {
+    Ok(state.items.at(i).get())
+}
+
+pub fn note(env: &mut Env, state: &mut State, i: U256, a: U256, b: U256) -> Outcome<()> {
+    let at = if i == state.notes.len() { state.notes.push() } else { state.notes.at_mut(i) };
+    at.first.set(a);
+    at.second.set(b);
+    Ok(())
+}
+
+pub fn noted(env: &mut Env, state: &State, i: U256) -> Outcome<(U256, U256)> {
+    let at = state.notes.at(i);
+    Ok((at.first.get(), at.second.get()))
+}
+
+pub fn block(env: &mut Env, state: &State) -> Outcome<(U256, U256, U256, U256)> {
+    Ok((env.time(), env.block_number(), env.chain(), env.base_fee()))
+}
+
+pub fn greeting(env: &mut Env, state: &State) -> Outcome<Bytes> {
+    Ok(texts::greeting())
+}
+
+pub fn calls(
+    env: &mut Env,
+    state: &mut State,
+    other: Address,
+    x: U256,
+    a: Bytes,
+    b: Bytes,
+) -> Outcome<(U256, Bytes, u32)> {
+    let twice = i_other::twice(env, state, other, x)?;
+    let (joined, count) = i_other::join(env, state, other, &a, &b)?;
+    Ok((twice, joined, count))
+}
+
+pub fn pokes(env: &mut Env, state: &mut State, other: Address, x: i32) -> Outcome<()> {
+    i_other::poke(env, state, other, x)
+}
+
+pub fn pays(env: &mut Env, state: &mut State, other: Address, to: Words) -> Outcome<bool> {
+    let value = env.value();
+    i_other::pay(env, state, other, value, &to)
+}
+
+pub fn make(env: &mut Env, state: &mut State, code: Bytes, salt: U256) -> Outcome<(Address, Address)> {
+    let first = env.create(state, U256::ZERO, &code);
+    let second = env.create_at(state, U256::ZERO, &code, salt);
+    Ok((first, second))
+}
+
+pub fn lend(env: &mut Env, state: &mut State, code: Address, data: Bytes) -> Outcome<Bytes> {
+    if env.delegate(state, code, &data) { Ok(env.answer()) } else { Err(env.answer()) }
+}
+
+pub fn signs(env: &mut Env, state: &State, a: Words, b: Words) -> Outcome<(Words, Words)> {
+    let mut c = Words::new(a.len());
+    let mut i = 0;
+    while i < a.len() {
+        c.set(i, (I256::of(a.get(i)) * I256::from(5)).bits());
+        i += 1;
+    }
+    Ok((c, b))
+}
+
+pub fn place(env: &mut Env, state: &mut State, i: U256, a: U256, b: U256) -> Outcome<()> {
+    let at = state.row.at_mut(i);
+    at.first.set(a);
+    at.second.set(b);
+    state.last.set(i);
+    Ok(())
+}
+
+pub fn placed(env: &mut Env, state: &State, i: U256) -> Outcome<(U256, U256)> {
+    let at = state.row.at(i);
+    Ok((at.first.get(), at.second.get()))
+}
+
+pub fn pack(env: &mut Env, state: &mut State, a: u32, b: i64, c: bool) -> Outcome<(u32, i64, bool, U256)> {
+    let old = state.packed.get();
+    let new = old.with_part(0, 24, U256::from(a as u128));
+    let new = new.with_part(24, 56, I256::from(b as i128).bits()).with_part(80, 8, U256::from(c as u128));
+    let new = if b == 7 { new.with_part(24, 56, I256::from(-8).bits()) } else { new };
+    state.packed.set(new);
+    let (a, b) = (old.part(0, 24).low() as u32, I256::part(old, 24, 56).low() as i64);
+    Ok((a, b, old.part(80, 8) != U256::ZERO, state.last.get()))
+}
+
+pub fn same_uint256(env: &mut Env, state: &State, a: U256) -> Outcome<U256> {
+    Ok(a)
+}
+
+pub fn same_address(env: &mut Env, state: &State, a: Address) -> Outcome<Address> {
+    Ok(a)
+}

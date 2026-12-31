@@ -1,0 +1,68 @@
+// SPDX-License-Identifier: Apache-2.0
+pragma solidity 0.8.30;
+import "./Rules.t.sol";
+
+interface Etch {
+    function etch(address, bytes calldata) external;
+}
+
+/// The compiled Rattle runtime against the same rules and against Solidity.
+contract RattleRules is Rules {
+    address constant RATTLE = address(0x5a17);
+
+    function subject() internal override returns (address) {
+        Etch(address(vm)).etch(RATTLE, hex"@rattle@");
+        return RATTLE;
+    }
+    function testExamples() external {
+        require(check(true, 0, 0, 0, 10));
+        require(check(true, 20, 10, 10, 10));
+        require(!check(true, 30, 15, 15, 1));
+        require(check(false, 30, 15, 15, 15));
+        require(!check(true, CAP, CAP, CAP, 1));
+        require(!check(false, 5, 1, 2, 1));
+    }
+
+    function same(uint256 a, uint256 s, uint256 h, uint256 value, bytes memory data) internal returns (bool) {
+        address x = subject();
+        address y = address(new Vault());
+        put(x, a, s, h);
+        put(y, a, s, h);
+        (bool p, bytes memory m) = x.call{value: value}(data);
+        (bool q, bytes memory n) = y.call{value: value}(data);
+        require(p == q && keccak256(m) == keccak256(n), "results differ");
+        (uint256 a1, uint256 s1, uint256 h1) = get(x);
+        (uint256 a2, uint256 s2, uint256 h2) = get(y);
+        require(a1 == a2 && s1 == s2 && h1 == h2, "states differ");
+        return p;
+    }
+    function testFuzzSame(uint64 a, uint64 s, uint64 h, uint64 n, bool minting) external {
+        uint256 held = bound(h, s);
+        same(a, s, held, 0, abi.encodeWithSelector(minting ? Vault.deposit.selector : Vault.redeem.selector, uint256(n)));
+    }
+    function testFuzzSameRaw(uint256 a, uint256 s, uint256 h, uint8 value, bytes calldata data) external {
+        same(a, s, h, value, data);
+    }
+    function testMalformed() external {
+        bytes memory good = abi.encodeWithSelector(Vault.deposit.selector, uint256(5));
+        require(same(9, 9, 9, 0, good) && !same(9, 9, 9, 1, good));
+        require(same(9, 9, 9, 0, bytes.concat(good, hex"00ff")));
+        bytes memory short = new bytes(35);
+        for (uint256 i; i < 35; ++i) short[i] = good[i];
+        require(!same(9, 9, 9, 0, short) && !same(9, 9, 9, 0, "") && !same(9, 9, 9, 0, hex"b6b55f"));
+    }
+    function testGas() external {
+        address[2] memory targets = [subject(), address(new Vault())];
+        for (uint256 i; i < 2; ++i) {
+            put(targets[i], 2000, 1000, 1000);
+            uint256 before = gasleft();
+            Vault(targets[i]).deposit(500);
+            uint256 deposited = before - gasleft();
+            before = gasleft();
+            Vault(targets[i]).redeem(100);
+            emit Gas(i == 0 ? "rattle" : "solidity", deposited, before - gasleft());
+        }
+    }
+    event Gas(string which, uint256 deposit, uint256 redeem);
+    receive() external payable {}
+}

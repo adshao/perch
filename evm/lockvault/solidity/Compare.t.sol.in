@@ -1,0 +1,300 @@
+// SPDX-License-Identifier: Apache-2.0
+pragma solidity 0.8.30;
+import "./Vault.sol";
+
+interface Vm {
+    function etch(address, bytes calldata) external;
+    function load(address, bytes32) external view returns (bytes32);
+    function store(address, bytes32, bytes32) external;
+    function prank(address) external;
+}
+
+interface Hook { function called(address vault) external; }
+
+/// A token that both vaults share. Like ERC-777, it calls the holder that pays
+/// or is paid, before it moves anything. `answer` sets what it replies.
+contract Coin {
+    mapping(address => uint256) public balanceOf;
+    mapping(address => bytes32) public seen;
+    bool good = true;
+    uint256 size = 32;
+    uint256 reply = 1;
+
+    function mint(address to, uint256 n) external { balanceOf[to] += n; }
+    function answer(bool g, uint256 n, uint256 w) external { (good, size, reply) = (g, n, w); }
+    /// The vaults differ in their address alone, so it is left out.
+    function finish(address from, address to, uint256 n) internal {
+        bytes32 what = keccak256(abi.encode(msg.sig, from == msg.sender ? address(0) : from, to == msg.sender ? address(0) : to, n, msg.data.length, msg.value));
+        seen[msg.sender] = keccak256(abi.encode(seen[msg.sender], what));
+        address holder = from == msg.sender ? to : from;
+        if (holder.code.length > 0) Hook(holder).called(msg.sender);
+        require(balanceOf[from] >= n, "poor");
+        balanceOf[from] -= n;
+        balanceOf[to] += n;
+        (bool g, uint256 many, uint256 w) = (good, size, reply);
+        // A failure carries the request, so that the test can compare that too.
+        assembly {
+            mstore(0, w)
+            mstore(32, what)
+            if g { return(0, many) }
+            revert(0, many)
+        }
+    }
+    fallback() external payable {
+        if (msg.sig == 0xa9059cbb) {
+            (address to, uint256 n) = abi.decode(msg.data[4:], (address, uint256));
+            finish(msg.sender, to, n);
+        } else {
+            require(msg.sig == 0x23b872dd, "unknown");
+            (address from, address to, uint256 n) = abi.decode(msg.data[4:], (address, address, uint256));
+            finish(from, to, n);
+        }
+    }
+}
+
+/// A holder and borrower that calls the vault again whenever it gets to run.
+contract Attacker is Hook, Borrower {
+    bool good = true;
+    uint256 size = 32;
+    uint256 reply = 1;
+    bytes[] todo;
+    uint256 next;
+    bytes32 public results;
+    uint256 public entered;
+
+    function arm(bytes[] memory calls) external { (todo, next, results, entered) = (calls, 0, 0, 0); }
+    function answer(bool g, uint256 n, uint256 w) external { (good, size, reply) = (g, n, w); }
+    /// Told of a loan, it uses the time to call the vault, and then answers as it was set.
+    function onLoan(uint256, uint256) external returns (bool) {
+        results = keccak256(abi.encode(results, msg.data));
+        this.called(msg.sender);
+        (bool g, uint256 many, uint256 w) = (good, size, reply);
+        assembly {
+            mstore(0, w)
+            mstore(32, not(w))
+            if g { return(0, many) }
+            revert(0, many)
+        }
+    }
+    function called(address vault) external {
+        if (next == todo.length) return;
+        (bool ok, bytes memory out) = vault.call(todo[next++]);
+        if (ok) ++entered;
+        results = keccak256(abi.encode(results, ok, out));
+    }
+}
+
+/// The rules of Rules.antt.in, Shut.antt.in and Whole.antt.in as executable checks.
+/// Both vaults run the same random history and must agree after every call.
+contract LockTest {
+    Vm constant vm = Vm(address(uint160(uint256(keccak256("hevm cheat code")))));
+    uint256 constant CAP = type(uint64).max;
+    address rattle = address(0x5a17);
+    address solidity;
+    Coin coin;
+    Attacker attacker;
+    bool trusting = true;
+
+    /// The token calls this contract too when it holds shares itself, and so does a lender.
+    function called(address) external {}
+    function onLoan(uint256, uint256) external pure returns (bool) { return true; }
+    function setUp() external {
+        vm.etch(rattle, hex"@rattle@");
+        solidity = address(new @Vault@());
+        coin = new Coin();
+        attacker = new Attacker();
+        for (uint256 i; i < 4; ++i) coin.mint(person(i), 1 << 100);
+        coin.mint(address(this), 1 << 100);
+        vm.store(rattle, bytes32(uint256(3)), bytes32(uint256(uint160(address(coin)))));
+        vm.store(solidity, bytes32(uint256(3)), bytes32(uint256(uint160(address(coin)))));
+    }
+    function word(address v, uint256 slot) internal view returns (uint256) { return uint256(vm.load(v, bytes32(slot))); }
+    function key(address who) internal pure returns (uint256) { return uint256(keccak256(abi.encode(who, 2))); }
+    function person(uint256 i) internal view returns (address) { return i % 4 == 3 ? address(attacker) : address(uint160(0xa11ce0 + i % 4)); }
+    function funds(address v) internal view returns (uint256) { return coin.balanceOf(v); }
+
+    /// Call both vaults and compare the results and every slot in use.
+    function step(address from, bytes memory data) internal returns (bool ok) { return step(from, data, new bytes[](0)); }
+    /// The attacker makes the calls `inner` while the vault waits for its token.
+    function step(address from, bytes memory data, bytes[] memory inner) internal returns (bool ok) {
+        (uint256 a, uint256 s) = (word(rattle, 0), word(rattle, 1));
+        bytes memory x;
+        attacker.arm(inner);
+        vm.prank(from);
+        (ok, x) = rattle.call(data);
+        (bytes32 during, uint256 entered) = (attacker.results(), attacker.entered());
+        attacker.arm(inner);
+        vm.prank(from);
+        (bool other, bytes memory y) = solidity.call(data);
+        require(ok == other && keccak256(x) == keccak256(y), "results differ");
+        require(during == attacker.results(), "inner results differ");
+        require(coin.seen(rattle) == coin.seen(solidity) && funds(rattle) == funds(solidity), "requests differ");
+        require(!trusting || word(rattle, 0) <= funds(rattle), "assets are not covered");
+        // While a vault waits for its token, nobody gets in, and then it opens.
+        require(entered == 0, "let in while locked");
+        require(word(rattle, 4) == 0 && word(solidity, 4) == 0, "left locked");
+        tried += inner.length;
+        require(word(rattle, 0) == word(solidity, 0) && word(rattle, 1) == word(solidity, 1), "totals differ");
+        uint256 total;
+        for (uint256 i; i < 4; ++i) {
+            require(word(rattle, key(person(i))) == word(solidity, key(person(i))), "shares differ");
+            total += word(rattle, key(person(i)));
+        }
+        // These four are the only holders, so nothing may be missing either.
+        require(total == word(rattle, 1), "shares are not backed");
+        require((a + 1) * (word(rattle, 1) + 1) <= (word(rattle, 0) + 1) * (s + 1), "share price fell");
+    }
+
+    uint256 tried;
+
+    /// Without calls back into the vault, as most test suites have it.
+    function testFuzzHistory(uint256[24] calldata seeds) external { history(seeds, false); }
+    /// The attacker calls back while the vault waits.
+    function testFuzzReentry(uint256[24] calldata seeds) external { history(seeds, true); emit Accepted(tried); }
+
+    function random(uint256 r, uint256 most) internal view returns (bytes memory) {
+        if (r % 4 < 2) return abi.encodeCall(Vault.deposit, (uint32(r >> 32)));
+        if (r % 4 == 2) return abi.encodeCall(Vault.redeem, ((r >> 32) % (most + 2)));
+        return abi.encodeCall(Vault.lend, ((r >> 32) % (word(rattle, 0) + 2)));
+    }
+    function history(uint256[24] calldata seeds, bool reenter) internal {
+        uint256 accepted;
+        for (uint256 i; i < 24; ++i) {
+            uint256 r = seeds[i];
+            address from = person(r >> 8);
+            uint256 held = word(rattle, key(from));
+            bytes[] memory inner = new bytes[](reenter ? (r >> 24) % 4 : 0);
+            for (uint256 j; j < inner.length; ++j) inner[j] = random(uint256(keccak256(abi.encode(r, j))), word(rattle, key(person(3))));
+            // A gift raises the price, so that divisions stop being exact.
+            if (r >> 250 == 0 && word(rattle, 0) < CAP / 4) {
+                uint256 more = word(rattle, 0) + uint16(r >> 64);
+                vm.store(rattle, 0, bytes32(more));
+                vm.store(solidity, 0, bytes32(more));
+                coin.mint(rattle, uint16(r >> 64));
+                coin.mint(solidity, uint16(r >> 64));
+            }
+            if (step(from, random(r, held), inner)) ++accepted;
+        }
+        emit Accepted(accepted);
+    }
+    event Accepted(uint256 count);
+
+    /// A token may answer anything, or fail with any error.
+    function testFuzzAnswers(bool good, uint8 size, uint256 reply, uint256 n) external {
+        require(step(person(0), abi.encodeCall(Vault.deposit, (1000))));
+        size %= 65;
+        if (reply % 3 < 2) reply %= 3;
+        coin.answer(good, size, reply);
+        trusting = false;
+        bool agrees = good && size >= 32 && reply == 1;
+        require(step(person(0), abi.encodeCall(Vault.redeem, (1 + n % 1000))) == agrees, "settled wrongly");
+        require(step(person(1), abi.encodeCall(Vault.deposit, (1 + n % 1000))) == agrees, "settled wrongly");
+        require(step(person(3), abi.encodeCall(Vault.lend, (n % 2))) == agrees, "settled wrongly");
+    }
+    /// So may a borrower.
+    function testFuzzBorrower(bool good, uint8 size, uint256 reply, uint256 n) external {
+        require(step(person(0), abi.encodeCall(Vault.deposit, (1 << 40))));
+        size %= 65;
+        if (reply % 3 < 2) reply %= 3;
+        attacker.answer(good, size, reply);
+        n %= 1 << 40;
+        bool agrees = good && size >= 32 && reply == 1;
+        require(step(person(3), abi.encodeCall(Vault.lend, (n))) == agrees, "lent wrongly");
+        require(word(rattle, 0) == (1 << 40) + (agrees ? n / 1000 + 1 : 0), "wrong fee");
+    }
+
+    /// Call back during a payment and during a collection. Neither gets in.
+    function testAttack() external {
+        require(step(person(0), abi.encodeCall(Vault.deposit, (100))));
+        require(step(person(3), abi.encodeCall(Vault.deposit, (10))));
+        bytes[] memory again = new bytes[](1);
+        again[0] = abi.encodeCall(Vault.redeem, (4));
+        uint256 before = funds(address(attacker));
+        require(step(person(3), abi.encodeCall(Vault.redeem, (6)), again));
+        // Both vaults paid once.
+        require(funds(address(attacker)) == before + 12 && word(rattle, key(person(3))) == 4, "paid twice");
+        again[0] = abi.encodeCall(Vault.deposit, (5));
+        require(step(person(3), abi.encodeCall(Vault.deposit, (10)), again));
+        require(word(rattle, key(person(3))) == 14, "credited twice");
+        // Pay the loan back as a deposit of one's own, redeem from it, or borrow more.
+        again = new bytes[](3);
+        again[0] = abi.encodeCall(Vault.deposit, (100));
+        again[1] = abi.encodeCall(Vault.redeem, (14));
+        again[2] = abi.encodeCall(Vault.lend, (1));
+        uint256 all = word(rattle, 0);
+        require(step(person(3), abi.encodeCall(Vault.lend, (100)), again));
+        require(word(rattle, key(person(3))) == 14 && word(rattle, 0) == all + 1, "borrowed and kept");
+    }
+
+    function testFuzzRaw(uint256 a, uint256 s, uint256 h, uint8 lock, uint8 value, bytes calldata data) external {
+        for (uint256 i; i < 2; ++i) {
+            address v = i == 0 ? rattle : solidity;
+            vm.store(v, 0, bytes32(a));
+            vm.store(v, bytes32(uint256(1)), bytes32(s));
+            vm.store(v, bytes32(key(address(this))), bytes32(h));
+            vm.store(v, bytes32(uint256(4)), bytes32(uint256(lock / 128)));
+            // The bits above an address in the token's slot have no meaning.
+            vm.store(v, bytes32(uint256(3)), bytes32(uint256(uint160(address(coin))) | (a << 160)));
+            coin.mint(v, type(uint64).max);
+        }
+        (bool p, bytes memory m) = rattle.call{value: value}(data);
+        (bool q, bytes memory n) = solidity.call{value: value}(data);
+        require(p == q && keccak256(m) == keccak256(n), "results differ");
+    }
+
+    function testExamples() external {
+        (address ann, address bob) = (person(0), person(1));
+        require(step(ann, abi.encodeCall(Vault.deposit, (10))));
+        require(step(bob, abi.encodeCall(Vault.deposit, (10))));
+        require(step(ann, abi.encodeCall(Vault.redeem, (4))));
+        require(word(rattle, key(ann)) == 6 && word(rattle, key(bob)) == 10);
+        require(!step(ann, abi.encodeCall(Vault.redeem, (7))));
+        require(step(ann, abi.encodeCall(Vault.redeem, (6))));
+        // This fails only after the token has moved the funds, which the vault undoes.
+        uint256 before = funds(ann);
+        coin.mint(ann, CAP);
+        require(!step(ann, abi.encodeCall(Vault.deposit, (CAP))) && funds(ann) == before + CAP);
+        // Nobody borrows without an answer, without the money for the fee, or more than is recorded.
+        require(step(bob, abi.encodeCall(Vault.lend, (0))) == false);
+        require(step(person(3), abi.encodeCall(Vault.lend, (3))));
+        require(!step(address(new Attacker()), abi.encodeCall(Vault.lend, (3))));
+        coin.mint(rattle, 5);
+        coin.mint(solidity, 5);
+        require(!step(person(3), abi.encodeCall(Vault.lend, (word(rattle, 0) + 1))));
+        // A deposit that fits by its shares, but not by the assets.
+        for (uint256 i; i < 2; ++i) {
+            address v = i == 0 ? rattle : solidity;
+            vm.store(v, 0, bytes32(CAP - 5));
+            vm.store(v, bytes32(uint256(1)), bytes32(CAP / 2));
+            vm.store(v, bytes32(key(person(2))), bytes32(CAP / 2 - 10));
+            coin.mint(v, CAP);
+        }
+        require(!step(ann, abi.encodeCall(Vault.deposit, (100))));
+        require(step(ann, abi.encodeCall(Vault.deposit, (5))));
+        // The vault is full now, so there is no room for a fee.
+        require(!step(person(3), abi.encodeCall(Vault.lend, (1))));
+        // A short call and one with more than it needs.
+        bytes4 f = Vault.deposit.selector;
+        require(!step(ann, abi.encodeWithSelector(f)));
+        require(!step(ann, abi.encodeWithSelector(f, 1, 99)));
+        require(step(ann, abi.encodeWithSelector(Vault.redeem.selector, 2, 99)));
+    }
+
+    function testGas() external {
+        address[2] memory all = [rattle, solidity];
+        for (uint256 i; i < 2; ++i) {
+            Vault v = Vault(all[i]);
+            v.deposit(1000);
+            uint256 start = gasleft();
+            v.deposit(500);
+            uint256 one = start - gasleft();
+            start = gasleft();
+            v.redeem(100);
+            uint256 two = start - gasleft();
+            start = gasleft();
+            v.lend(100);
+            emit Gas(i == 0 ? "rattle" : "solidity", one, two, start - gasleft());
+        }
+    }
+    event Gas(string which, uint256 deposit, uint256 redeem, uint256 lend);
+}

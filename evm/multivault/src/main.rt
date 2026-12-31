@@ -1,0 +1,158 @@
+// SPDX-License-Identifier: Apache-2.0
+//! A share vault with many holders and a token. Holdings live in a keyed store,
+//! which a run on the CPU keeps as a log and the EVM backend keeps as a mapping.
+//! A request to the token is the last step of a function. A run on the CPU logs
+//! it, and the EVM backend calls the token, undoing all if the token refuses.
+#![targets("x86_64-linux")]
+
+const CAP: u128 = 18446744073709551615;
+
+type Address = (u128, u32);
+
+#[derive(Drop)]
+pub struct Vault {
+    assets: u128,
+    supply: u128,
+    rows: Vec<(Address, u128)>,
+    asks: Vec<(bool, (Address, u128))>,
+}
+
+// The accessors below are the only code that looks inside the state or an address.
+#[total]
+fn same(x: Address, y: Address) -> bool
+    ensures { result ≡ specs.same x y }
+{ x.0 == y.0 && x.1 == y.1 }
+#[total]
+fn assets(v: &Vault) -> u128
+    ensures { result ≡ v.now.assets }
+{ v.assets }
+#[total]
+fn supply(v: &Vault) -> u128
+    ensures { result ≡ v.now.supply }
+{ v.supply }
+#[total]
+fn held(v: &Vault, who: Address) -> u128
+    ensures { result ≡ specs.at v.now.rows who }
+{
+    let mut found = 0;
+    for r in &v.rows {
+        if same(r.0, who) { found = r.1; }
+    }
+    found
+}
+#[total]
+fn set_assets(v: &mut Vault, x: u128)
+    ensures { (v.new.assets ≡ x) × (v.new.supply ≡ v.old.supply) × (v.new.rows ≡ v.old.rows) × (v.new.asks ≡ v.old.asks) }
+{ v.assets = x; }
+#[total]
+fn set_supply(v: &mut Vault, x: u128)
+    ensures { (v.new.assets ≡ v.old.assets) × (v.new.supply ≡ x) × (v.new.rows ≡ v.old.rows) × (v.new.asks ≡ v.old.asks) }
+{ v.supply = x; }
+#[total]
+fn set_held(v: &mut Vault, who: Address, x: u128)
+    ensures { (v.new.assets ≡ v.old.assets) × (v.new.supply ≡ v.old.supply) × (v.new.rows ≡ v.old.rows ++ (who, x) ∷ []) × (v.new.asks ≡ v.old.asks) }
+{ v.rows.push((who, x)); }
+/// Ask the token to move `x` from `who` to the vault.
+#[total]
+fn pull(v: &mut Vault, who: Address, x: u128)
+    ensures { (v.new.assets ≡ v.old.assets) × (v.new.supply ≡ v.old.supply) × (v.new.rows ≡ v.old.rows) × (v.new.asks ≡ v.old.asks ++ (true, (who, x)) ∷ []) }
+{ v.asks.push((true, (who, x))); }
+/// Ask the token to move `x` from the vault to `who`.
+#[total]
+fn pay(v: &mut Vault, who: Address, x: u128)
+    ensures { (v.new.assets ≡ v.old.assets) × (v.new.supply ≡ v.old.supply) × (v.new.rows ≡ v.old.rows) × (v.new.asks ≡ v.old.asks ++ (false, (who, x)) ∷ []) }
+{ v.asks.push((false, (who, x))); }
+
+/// Mint shares to the caller, rounding in favor of the vault.
+#[total]
+pub fn deposit(v: &mut Vault, caller: Address, amount: u128) -> bool
+    ensures fair { specs.Fair v.old.assets v.old.supply v.new.assets v.new.supply }
+    ensures paid { result ≡ true → v.new.assets ≡ v.old.assets + amount }
+    ensures minted { result ≡ true → v.new.supply ≡ v.old.supply + specs.quote amount v.old.supply v.old.assets }
+    ensures credit { result ≡ true → (who : specs.Address) → specs.at v.new.rows who ≡ specs.put (specs.at v.old.rows) caller (specs.at v.old.rows caller + specs.quote amount v.old.supply v.old.assets) who }
+    ensures asked { result ≡ true → v.new.asks ≡ v.old.asks ++ (true, (caller, amount)) ∷ [] }
+    ensures nonzero { result ≡ true → 0 < specs.quote amount v.old.supply v.old.assets }
+    ensures rejected { result ≡ false → (v.new.assets ≡ v.old.assets) × (v.new.supply ≡ v.old.supply) × (v.new.rows ≡ v.old.rows) × (v.new.asks ≡ v.old.asks) }
+{
+    let cap = CAP;
+    let a = assets(v);
+    let s = supply(v);
+    let h = held(v, caller);
+    if cap < a { return false; }
+    if cap < s { return false; }
+    if s < h { return false; }
+    if cap - a < amount { return false; }
+    let minted = amount * (s + 1) / (a + 1);
+    if minted < 1 { return false; }
+    if cap - s < minted { return false; }
+    set_assets(v, a + amount);
+    set_supply(v, s + minted);
+    set_held(v, caller, h + minted);
+    pull(v, caller, amount);
+    true
+}
+
+/// Burn the caller's shares for assets, again rounding in favor of the vault.
+#[total]
+pub fn redeem(v: &mut Vault, caller: Address, shares: u128) -> bool
+    ensures fair { specs.Fair v.old.assets v.old.supply v.new.assets v.new.supply }
+    ensures paid { result ≡ true → v.new.assets + specs.quote shares v.old.assets v.old.supply ≡ v.old.assets }
+    ensures burned { result ≡ true → v.new.supply + shares ≡ v.old.supply }
+    ensures asked { result ≡ true → v.new.asks ≡ v.old.asks ++ (false, (caller, specs.quote shares v.old.assets v.old.supply)) ∷ [] }
+    ensures debit { result ≡ true → (who : specs.Address) → specs.at v.new.rows who ≡ specs.put (specs.at v.old.rows) caller (specs.at v.old.rows caller - shares) who }
+    ensures funded { result ≡ true → shares ≤ specs.at v.old.rows caller }
+    ensures rejected { result ≡ false → (v.new.assets ≡ v.old.assets) × (v.new.supply ≡ v.old.supply) × (v.new.rows ≡ v.old.rows) × (v.new.asks ≡ v.old.asks) }
+{
+    let cap = CAP;
+    let a = assets(v);
+    let s = supply(v);
+    let h = held(v, caller);
+    if cap < a { return false; }
+    if cap < s { return false; }
+    if s < h { return false; }
+    if h < shares { return false; }
+    let paid = shares * (a + 1) / (s + 1);
+    if paid < 1 { return false; }
+    set_assets(v, a - paid);
+    set_supply(v, s - shares);
+    set_held(v, caller, h - shares);
+    pay(v, caller, paid);
+    true
+}
+
+/// Move shares. Sending to oneself succeeds and changes nothing.
+#[total]
+pub fn transfer(v: &mut Vault, caller: Address, to: Address, shares: u128) -> bool
+    ensures totals { (v.new.assets ≡ v.old.assets) × (v.new.supply ≡ v.old.supply) × (v.new.asks ≡ v.old.asks) }
+    ensures moved { result ≡ true → (who : specs.Address) → specs.at v.new.rows who ≡ specs.moved (specs.at v.old.rows) caller to shares who }
+    ensures funded { result ≡ true → shares ≤ specs.at v.old.rows caller }
+    ensures rejected { result ≡ false → (who : specs.Address) → specs.at v.new.rows who ≡ specs.at v.old.rows who }
+{
+    let cap = CAP;
+    let s = supply(v);
+    let h = held(v, caller);
+    if cap < s { return false; }
+    if s < h { return false; }
+    if h < shares { return false; }
+    if same(caller, to) { return true; }
+    let t = held(v, to);
+    if s - shares < t { return false; }
+    set_held(v, caller, h - shares);
+    set_held(v, to, t + shares);
+    true
+}
+
+fn main() -> u8 {
+    let mut v = Vault { assets: 0, supply: 0, rows: Vec::new(), asks: Vec::new() };
+    let ann = (1, 0);
+    let bob = (2, 7);
+    if !deposit(&mut v, ann, 10) || held(&v, ann) != 10 { return 1; }
+    v.assets = 20;
+    if !deposit(&mut v, bob, 10) || held(&v, bob) != 5 || v.supply != 15 { return 2; }
+    if !transfer(&mut v, ann, bob, 4) || held(&v, ann) != 6 || held(&v, bob) != 9 { return 3; }
+    if !transfer(&mut v, bob, bob, 9) || held(&v, bob) != 9 { return 4; }
+    if transfer(&mut v, ann, bob, 7) || held(&v, ann) != 6 { return 5; }
+    if !redeem(&mut v, bob, 9) || held(&v, bob) != 0 || v.supply != 6 { return 6; }
+    if v.asks.len() != 3 { return 7; }
+    0
+}

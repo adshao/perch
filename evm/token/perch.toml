@@ -1,0 +1,8 @@
+name = "token"
+interface = "interface/IToken.sol"
+contract = "IToken"
+constructor = "(address holder, uint256 supply)"
+
+[texts]
+name = "Perch Token"
+symbol = "PRCH"

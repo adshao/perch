@@ -1,0 +1,356 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- What follows from the lock: a call that lets others run is one whole step.
+settle-one : (old new : Store) → (r : Reply) → (ok : Type 0) → ok ⊎ (ok → ⊥) → (x y : Outcome) → Settled old r ok new x → Settled old r ok new y → x ≡ y
+settle-one old new r ok ok? x y f g =
+  let failed : (r.good ≡ 0) ⊎ (0 < r.good) = omega in
+  elim failed [
+    inl h ↦
+      let silent : (sized r ≡ 0) ⊎ (0 < sized r) = omega in
+      elim silent [ inl z ↦ f.0 h z ∙ sym (g.0 h z) | inr z ↦ f.1 h z ∙ sym (g.1 h z) ]
+    | inr h ↦ elim (good? r) [
+      inr bad ↦ let never : Good r → ok → ⊥ = λ good k. bad good in f.3 h never ∙ sym (g.3 h never)
+      | inl good ↦ elim ok? [
+        inr miss ↦ let never : Good r → ok → ⊥ = λ y k. miss k in f.3 h never ∙ sym (g.3 h never)
+        | inl k ↦ f.2 good k ∙ sym (g.2 good k) ] ] ]
+
+goes-one : (old : Store) → (r : Reply) → (then : Outcome → Type 0) → (x y : Outcome) → Goes old r then x → Goes old r then y →
+  (then x → then y → x ≡ y) → x ≡ y
+goes-one old r then x y f g same =
+  let failed : (r.good ≡ 0) ⊎ (0 < r.good) = omega in
+  elim failed [
+    inl h ↦
+      let silent : (sized r ≡ 0) ⊎ (0 < sized r) = omega in
+      elim silent [ inl z ↦ f.0 h z ∙ sym (g.0 h z) | inr z ↦ f.1 h z ∙ sym (g.1 h z) ]
+    | inr h ↦ elim (good? r) [ inr bad ↦ f.3 h bad ∙ sym (g.3 h bad) | inl good ↦ same (f.2 good) (g.2 good) ] ]
+asking-one : (q : Request) → (here : Store) → (end : Reply → Store → Outcome → Type 0) → (x y : Outcome) →
+  Asking x q here end → Asking y q here end → ((r : Reply) → (now : Store) → (u v : Outcome) → end r now u → end r now v → u ≡ v) → x ≡ y
+asking-one q here end x y a b same =
+  a.1.0 ∙ (λ i. asked q here (λ r now. same r now (a.0 r now) (b.0 r now) (a.1.1 r now) (b.1.1 r now) i)) ∙ sym b.1.0
+
+-- The statement leaves one outcome for each call, so the two runtimes are equal.
+pub agree : (c : Call) → (db : Store) → (x y : Outcome) → Vault c db x → Vault c db y → x ≡ y
+agree c db x y f g =
+  elim (deposits? c db) [
+    inl d ↦ asking-one (pull c.self c.caller c.arg (locked db)) (locked db) (depositEnd c db) x y (f.0 d) (g.0 d)
+      (λ r now. settle-one db (opened (depositTo c now)) r (depositOK c now) (deposit? c now))
+    | inr i ↦ elim (redeems? c db) [
+      inl d ↦ asking-one (pay c.caller (quote c.arg (db 0) (db 1)) (burnt c db)) (burnt c db) (redeemEnd c db) x y (f.1 d) (g.1 d)
+        (λ r now. settle-one db (opened now) r One (inl only))
+      | inr j ↦ elim (lends? c db) [
+        inl d ↦ asking-one (pay c.caller c.arg (locked db)) (locked db) (lendPaid c db) x y (f.2 d) (g.2 d)
+          (λ r now u v m n. goes-one db r (λ o. Asking o (tell c.caller c.arg (fee c.arg)) now (lendTold c db)) u v m n
+            (λ m n. asking-one (tell c.caller c.arg (fee c.arg)) now (lendTold c db) u v m n
+              (λ r now u v m n. goes-one db r (λ o. Asking o (pull c.self c.caller (c.arg + fee c.arg) now) now (lendEnd c db)) u v m n
+                (λ m n. asking-one (pull c.self c.caller (c.arg + fee c.arg) now) now (lendEnd c db) u v m n
+                  (λ r now. settle-one db (opened (set now 0 (db 0 + fee c.arg))) r One (inl only))))))
+        | inr l ↦ f.3 i j l ∙ sym (g.3 i j l) ] ] ]
+pub equivalent : (c : Call) → (db : Store) → Separate c.keccak → c.size < 2 ^ 64 → c.caller < 2 ^ 160 →
+  invoke rattleImage c db ≡ invoke solidityImage c db
+equivalent c db sep small who =
+  agree c db (invoke rattleImage c db) (invoke solidityImage c db) (rattleMeets c db sep small who) (solidityMeets c db sep small who)
+
+-- A relation holds of every run already if it holds of runs in which the storage
+-- does not move during the requests. The lock takes care of the others.
+abbrev Quiet : (Own : Request → Reply → ℕ → ℕ → Type 0) → (R : Store → ℕ → Store → ℕ → Type 0) → Request → Store → ℕ → ℕ → Type 0
+Quiet Own R q s b b3 = (b1 : ℕ) × ((b2 : ℕ) × ((r : Reply) × (Good r × (R s b s b1 × (Own q r b1 b2 × R s b2 s b3)))))
+record Calm (hash : ℕ → ℕ → ℕ) (self : ℕ) (Own : Request → Reply → ℕ → ℕ → Type 0) (Else : ℕ → ℕ → Type 0)
+  (R : Store → ℕ → Store → ℕ → Type 0) : Type 0 where
+  idle : (s : Store) → (b : ℕ) → R s b s b
+  chain : (s s1 s2 : Store) → (b b1 b2 : ℕ) → R s b s1 b1 → R s1 b1 s2 b2 → R s b s2 b2
+  drift : (s : Store) → (b b1 : ℕ) → Else b b1 → R s b s b1
+  taking : (z g a o p w : ℕ) → z < 2 ^ 64 → w < 2 ^ 160 → w ≢ self → (s : Store) → (b b3 : ℕ) →
+    let c = calling hash self z g a o p w in deposits c s → depositOK c (locked s) →
+    Quiet Own R (pull self w a (locked s)) (locked s) b b3 → R s b (opened (depositTo c (locked s))) b3
+  paying : (z g a o p w : ℕ) → z < 2 ^ 64 → w < 2 ^ 160 → w ≢ self → (s : Store) → (b b3 : ℕ) →
+    let c = calling hash self z g a o p w in redeems c s →
+    Quiet Own R (pay w (quote a (s 0) (s 1)) (burnt c s)) (burnt c s) b b3 → R s b (opened (burnt c s)) b3
+  lending : (z g a o p w : ℕ) → z < 2 ^ 64 → w < 2 ^ 160 → w ≢ self → (s : Store) → (b b3 b6 b9 : ℕ) →
+    let c = calling hash self z g a o p w in lends c s →
+    Quiet Own R (pay w a (locked s)) (locked s) b b3 → Quiet Own R (tell w a (fee a)) (locked s) b3 b6 →
+    Quiet Own R (pull self w (a + fee a) (locked s)) (locked s) b6 b9 → R s b (opened (set (locked s) 0 (s 0 + fee a))) b9
+
+burnt-locks : (c : Call) → (s : Store) → Env c → burnt c s 4 ≡ 1
+burnt-locks c s env =
+  let p = quote c.arg (s 0) (s 1) in
+  let up : 4 < slot c c.caller = env.0.high c.caller env.1 in
+  set-other (set (set (locked s) 0 (s 0 - p)) 1 (s 1 - c.arg)) (slot c c.caller) (locked s (slot c c.caller) - c.arg) 4 omega
+
+abbrev Guarded : (Store → ℕ → Store → ℕ → Type 0) → Store → ℕ → Store → ℕ → Type 0
+Guarded R s b s1 b1 = (0 < s 4 → s1 ≡ s) × R s b s1 b1
+quieted : (Own : Request → Reply → ℕ → ℕ → Type 0) → (R : Store → ℕ → Store → ℕ → Type 0) → (q : Request) → (s s2 : Store) → (b b3 : ℕ) → 0 < s 4 →
+  Trip Own (Guarded R) q s b s2 b3 → (s2 ≡ s) × Quiet Own R q s b b3
+quieted Own R q s s2 b b3 h t =
+  let one = t.1.1.1.1.1.0 in
+  let two = t.1.1.1.1.1.1.1 in
+  let e1 : t.0 ≡ s = one.0 h in
+  let e2 : s2 ≡ s = two.0 (subst (λ x. 0 < x 4) (sym e1) h) ∙ e1 in
+  (e2, (t.1.0, (t.1.1.0, (t.1.1.1.0, (t.1.1.1.1.0, (subst (λ x. R s b x t.1.0) e1 one.1, (t.1.1.1.1.1.1.0,
+    transport (λ i. R (e1 i) t.1.1.0 (e2 i) b3) two.1)))))))
+guarded : (hash : ℕ → ℕ → ℕ) → (self : ℕ) → (Own : Request → Reply → ℕ → ℕ → Type 0) → (Else : ℕ → ℕ → Type 0) →
+  (R : Store → ℕ → Store → ℕ → Type 0) → Separate hash → Calm hash self Own Else R → Closed hash self Own Else (Guarded R)
+guarded hash self Own Else R sep calm =
+  let still = still-rules hash self Own Else in record {
+  idle = λ s b. (still.idle s b, calm.idle s b);
+  chain = λ s s1 s2 b b1 b2 one two. (still.chain s s1 s2 b b1 b2 one.0 two.0, calm.chain s s1 s2 b b1 b2 one.1 two.1);
+  drift = λ s b b1 e. (still.drift s b b1 e, calm.drift s b b1 e);
+  taking = λ z g a o p w hz hw away s s2 b b3 d ok t.
+    let c = calling hash self z g a o p w in
+    let q = quieted Own R (pull self w a (locked s)) (locked s) s2 b b3 omega t in
+    (λ h. absurd (omega (d, h)),
+      subst (λ x. R s b (opened (depositTo c x)) b3) (sym q.0)
+        (calm.taking z g a o p w hz hw away s b b3 d (subst (depositOK c) q.0 ok) q.1));
+  paying = λ z g a o p w hz hw away s s2 b b3 d t.
+    let c = calling hash self z g a o p w in
+    let q = quieted Own R (pay w (quote a (s 0) (s 1)) (burnt c s)) (burnt c s) s2 b b3 (omega (burnt-locks c s (sep, hw))) t in
+    (λ h. absurd (omega (d, h)),
+      subst (λ x. R s b (opened x) b3) (sym q.0) (calm.paying z g a o p w hz hw away s b b3 d q.1));
+  lending = λ z g a o p w hz hw away s s2 s4 s6 b b3 b6 b9 d t u v.
+    let c = calling hash self z g a o p w in
+    let one = quieted Own R (pay w a (locked s)) (locked s) s2 b b3 omega t in
+    let two = quieted Own R (tell w a (fee a)) (locked s) s4 b3 b6 omega
+      (subst (λ x. Trip Own (Guarded R) (tell w a (fee a)) x b3 s4 b6) one.0 u) in
+    let three = quieted Own R (pull self w (a + fee a) (locked s)) (locked s) s6 b6 b9 omega
+      (subst (λ x. Trip Own (Guarded R) (pull self w (a + fee a) x) x b6 s6 b9) two.0 v) in
+    (λ h. absurd (omega (d, h)),
+      subst (λ x. R s b (opened (set x 0 (s 0 + fee a))) b9) (sym three.0)
+        (calm.lending z g a o p w hz hw away s b b3 b6 b9 d one.1 two.1 three.1));
+}
+calm-run : (code : ℕ) → Meeting code → (hash : ℕ → ℕ → ℕ) → (self : ℕ) → (Own : Request → Reply → ℕ → ℕ → Type 0) → (Else : ℕ → ℕ → Type 0) →
+  Separate hash → (R : Store → ℕ → Store → ℕ → Type 0) → Calm hash self Own Else R →
+  (s s1 : Store) → (b b1 : ℕ) → Live code hash self Own Else outside s b s1 b1 → R s b s1 b1
+calm-run code meets hash self Own Else sep R calm s s1 b b1 run =
+  (every-run code hash self Own Else (Guarded R) meets sep (guarded hash self Own Else R sep calm) outside s s1 b b1 run).1
+
+-- What an ordinary call leaves, when it is not refused.
+deposit-leaves : (c : Call) → (s : Store) → (o : Outcome) → Vault c s o → deposits c s → depositOK c (locked s) → after o s ≡ opened (depositTo c (locked s))
+deposit-leaves c s o meets d ok =
+  let k = meets.0 d in
+  ap (λ x. after x s) k.1.0 ∙ ap (λ x. after x s) ((k.1.1 agreed (locked s)).2 (omega, omega, refl) ok)
+redeem-leaves : (c : Call) → (s : Store) → (o : Outcome) → Vault c s o → redeems c s → after o s ≡ opened (burnt c s)
+redeem-leaves c s o meets d =
+  let k = meets.1 d in
+  ap (λ x. after x s) k.1.0 ∙ ap (λ x. after x s) ((k.1.1 agreed (burnt c s)).2 (omega, omega, refl) only)
+lend-leaves : (c : Call) → (s : Store) → (o : Outcome) → Vault c s o → lends c s → after o s ≡ opened (set (locked s) 0 (s 0 + fee c.arg))
+lend-leaves c s o meets d =
+  let l = locked s in
+  let yes_ : Good agreed = (omega, omega, refl) in
+  let one = meets.2 d in
+  let two = (one.1.1 agreed l).2 yes_ in
+  let three = (two.1.1 agreed l).2 yes_ in
+  ap (λ x. after x s) one.1.0 ∙ ap (λ x. after x s) two.1.0 ∙ ap (λ x. after x s) three.1.0
+  ∙ ap (λ x. after x s) ((three.1.1 agreed l).2 yes_ only)
+
+-- First, overlapping calls do no more than ordinary calls, one after another.
+abbrev pub Serializes : ℕ → Type 1
+Serializes code = (hash : ℕ → ℕ → ℕ) → (self : ℕ) → (Own : Request → Reply → ℕ → ℕ → Type 0) → (Else : ℕ → ℕ → Type 0) → Separate hash →
+  (s s1 : Store) → (b b1 : ℕ) → Live code hash self Own Else outside s b s1 b1 → Serial code hash self s s1
+serializes : (code : ℕ) → Meeting code → Serializes code
+serializes code meets hash self Own Else sep =
+  calm-run code meets hash self Own Else sep (λ s b s1 b1. Serial code hash self s s1) (record {
+    idle = λ s b. (none, refl);
+    chain = λ s s1 s2 b b1 b2 one two. serially code hash self s s1 s2 one two;
+    drift = λ s b b1 e. (none, refl);
+    taking = λ z g a o p w hz hw away s b b3 d ok t.
+      let c = calling hash self z g a o p w in
+      (next z g a o p w hz hw none, deposit-leaves c s (invoke code c s) (meets c s sep hz hw) d ok);
+    paying = λ z g a o p w hz hw away s b b3 d t.
+      let c = calling hash self z g a o p w in
+      (next z g a o p w hz hw none, redeem-leaves c s (invoke code c s) (meets c s sep hz hw) d);
+    lending = λ z g a o p w hz hw away s b b3 b6 b9 d t u v.
+      let c = calling hash self z g a o p w in
+      (next z g a o p w hz hw none, lend-leaves c s (invoke code c s) (meets c s sep hz hw) d);
+  })
+
+-- Second, at every moment that other code can see, also while the vault waits
+-- for others, a share is worth no less than before and all shares are backed.
+sum-same : (f g : ℕ → ℕ) → ((b : ℕ) → b < 2 ^ 160 → g b ≡ f b) → (people : Stack) → Distinct people → sum g people ≡ sum f people
+sum-same f g e nil ok = refl
+sum-same f g e (push b rest) ok =
+  let one : g b ≡ f b = e b ok.0 in
+  let more : sum g rest ≡ sum f rest = sum-same f g e rest ok.1.1 in
+  λ i. one i + more i
+aside-backed : (hash : ℕ → ℕ → ℕ) → Separate hash → (db : Store) → (k x : ℕ) → k ≤ 4 → k ≢ 1 → Backed hash db → Backed hash (set db k x)
+aside-backed hash sep db k x low n all people ok =
+  omega (all people ok, set-other db k x 1 n, sum-same (shares hash db) (shares hash (set db k x))
+    (λ b hb. set-other db k x (hash b 2) (let up : 4 < hash b 2 = sep.high b hb in omega)) people ok)
+lock-backed : (hash : ℕ → ℕ → ℕ) → Separate hash → (db : Store) → (x : ℕ) → Backed hash db → Backed hash (set db 4 x)
+lock-backed hash sep db x = aside-backed hash sep db 4 x omega omega
+
+abbrev pub Sound : (ℕ → ℕ → ℕ) → Store → Store → Type 0
+Sound hash s s1 = Fair (s 0) (s 1) (s1 0) (s1 1) × (Backed hash s → Backed hash s1)
+sound-chain : (hash : ℕ → ℕ → ℕ) → (s s1 s2 : Store) → Sound hash s s1 → Sound hash s1 s2 → Sound hash s s2
+sound-chain hash s s1 s2 one two =
+  (fair-chain (s 0) (s 1) (s1 0) (s1 1) (s2 0) (s2 1) one.0 two.0, λ all. two.1 (one.1 all))
+sound-deposit : (c : Call) → (s : Store) → Env c → Sound c.keccak s (opened (depositTo c (locked s)))
+sound-deposit c s env =
+  (depositFair c (locked s) env,
+    λ all. lock-backed c.keccak env.0 (depositTo c (locked s)) 0 (depositBacked c (locked s) env (lock-backed c.keccak env.0 s 1 all)))
+sound-burnt : (c : Call) → (s : Store) → Env c → redeems c s → Sound c.keccak s (burnt c s)
+sound-burnt c s env d =
+  (redeemFair c (locked s) env (omega d),
+    λ all. redeemBacked c (locked s) env (omega d) (lock-backed c.keccak env.0 s 1 all))
+sound-lent : (c : Call) → (s : Store) → Env c → Sound c.keccak s (opened (set (locked s) 0 (s 0 + fee c.arg)))
+sound-lent c s env =
+  let more : s 0 + 1 ≤ s 0 + fee c.arg + 1 = omega in
+  (mul-le-mul_right (s 1 + 1) more,
+    λ all. lock-backed c.keccak env.0 (set (locked s) 0 (s 0 + fee c.arg)) 0
+      (aside-backed c.keccak env.0 (locked s) 0 (s 0 + fee c.arg) omega omega (lock-backed c.keccak env.0 s 1 all)))
+sound-run : (code : ℕ) → Meeting code → (hash : ℕ → ℕ → ℕ) → (self : ℕ) → (Own : Request → Reply → ℕ → ℕ → Type 0) → (Else : ℕ → ℕ → Type 0) →
+  Separate hash → (s s1 : Store) → (b b1 : ℕ) → Live code hash self Own Else outside s b s1 b1 → Sound hash s s1
+sound-run code meets hash self Own Else sep =
+  calm-run code meets hash self Own Else sep (λ s b s1 b1. Sound hash s s1) (record {
+    idle = λ s b. (omega, λ all. all);
+    chain = λ s s1 s2 b b1 b2 one two. sound-chain hash s s1 s2 one two;
+    drift = λ s b b1 e. (omega, λ all. all);
+    taking = λ z g a o p w hz hw away s b b3 d ok t.
+      sound-deposit (calling hash self z g a o p w) s (sep, hw);
+    lending = λ z g a o p w hz hw away s b b3 b6 b9 d t u v.
+      sound-lent (calling hash self z g a o p w) s (sep, hw);
+    paying = λ z g a o p w hz hw away s b b3 d t.
+      let c = calling hash self z g a o p w in
+      let paid = sound-burnt c s (sep, hw) d in
+      (paid.0, λ all. lock-backed hash sep (burnt c s) 0 (paid.1 all));
+  })
+
+-- While a call waits, the storage is the one with which it first waited.
+waiting-first : (code : ℕ) → (hash : ℕ → ℕ → ℕ) → (self : ℕ) → (Own : Request → Reply → ℕ → ℕ → Type 0) → (Else : ℕ → ℕ → Type 0) → Meeting code → Separate hash →
+  (q : Request) → (here there : Store) → (end : Reply → Store → Outcome → Type 0) → (o : Outcome) → (b b4 : ℕ) → 0 < here 4 →
+  Asking o q here end → Pausing code hash self Own Else o b there b4 →
+  (there ≡ here) ⊎ ((r : Reply) × ((b3 : ℕ) × ((x : Outcome) × (end r here x × Pausing code hash self Own Else x b3 there b4))))
+waiting-first code hash self Own Else meets sep q here there end o b b4 h k wait =
+  elim (paused code hash self Own Else (asked q here k.0) b there b4 (subst (λ x. Pausing code hash self Own Else x b there b4) k.1.0 wait)) [
+    inl e ↦ inl e
+    | inr t ↦
+      let r = t.1.1.1.1.1.0 in
+      let e1 : t.0 ≡ here = shut code meets hash self Own Else sep here t.0 b t.1.1.0 h t.1.1.1.1.1.1.0 in
+      let e2 : t.1.0 ≡ here = shut code meets hash self Own Else sep t.0 t.1.0 t.1.1.1.0 t.1.1.1.1.0
+        (subst (λ x. 0 < x 4) (sym e1) h) t.1.1.1.1.1.1.1.0 ∙ e1 in
+      inr (r, (t.1.1.1.1.0, (k.0 r t.1.0, (subst (λ x. end r x (k.0 r t.1.0)) e2 (k.1.1 r t.1.0), t.1.1.1.1.1.1.1.1)))) ]
+no-more : (code : ℕ) → (hash : ℕ → ℕ → ℕ) → (self : ℕ) → (Own : Request → Reply → ℕ → ℕ → Type 0) → (Else : ℕ → ℕ → Type 0) →
+  (old new : Store) → (r : Reply) → (ok : Type 0) → ok ⊎ (ok → ⊥) → (o : Outcome) → (b : ℕ) → (there : Store) → (b4 : ℕ) →
+  Settled old r ok new o → Pausing code hash self Own Else o b there b4 → ⊥
+no-more code hash self Own Else old new r ok ok? o b there b4 rules wait =
+  let P : Outcome → Type 0 = λ x. Pausing code hash self Own Else x b there b4 in
+  elim (settling P old new r ok ok? o rules wait) [
+    inl back ↦ elim back [ inl x ↦ paused code hash self Own Else (undone old) b there b4 x | inr x ↦ paused code hash self Own Else (passed old) b there b4 x ]
+    | inr on ↦ paused code hash self Own Else (delivered new 1) b there b4 on.1.1 ]
+goes-on : (code : ℕ) → (hash : ℕ → ℕ → ℕ) → (self : ℕ) → (Own : Request → Reply → ℕ → ℕ → Type 0) → (Else : ℕ → ℕ → Type 0) →
+  (old : Store) → (r : Reply) → (then : Outcome → Type 0) → (o : Outcome) → (b : ℕ) → (there : Store) → (b4 : ℕ) →
+  Goes old r then o → Pausing code hash self Own Else o b there b4 → then o
+goes-on code hash self Own Else old r then o b there b4 rules wait =
+  let P : Outcome → Type 0 = λ x. Pausing code hash self Own Else x b there b4 in
+  elim (going P old r then o rules wait) [
+    inl back ↦ elim back [ inl x ↦ absurd (paused code hash self Own Else (undone old) b there b4 x) | inr x ↦ absurd (paused code hash self Own Else (passed old) b there b4 x) ]
+    | inr on ↦ on.1 ]
+sound-waiting : (code : ℕ) → (hash : ℕ → ℕ → ℕ) → (self : ℕ) → (Own : Request → Reply → ℕ → ℕ → Type 0) → (Else : ℕ → ℕ → Type 0) → Meeting code → (c : Call) → (s there : Store) → (b b4 : ℕ) → (o : Outcome) →
+  c.keccak ≡ hash → Env c → Vault c s o → Pausing code hash self Own Else o b there b4 → Sound c.keccak s there
+sound-waiting code hash self Own Else meeting c s there b b4 o same env meets wait =
+  let sep : Separate hash = subst Separate same env.0 in
+  let held : there ≡ locked s → Sound c.keccak s there = λ e. subst (Sound c.keccak s) (sym e) (omega, λ all. lock-backed c.keccak env.0 s 1 all) in
+  elim (deposits? c s) [
+    inl d ↦ elim (waiting-first code hash self Own Else meeting sep (pull c.self c.caller c.arg (locked s)) (locked s) there (depositEnd c s) o b b4 omega (meets.0 d) wait) [
+      inl e ↦ held e
+      | inr t ↦ absurd (no-more code hash self Own Else s (opened (depositTo c (locked s))) t.0 (depositOK c (locked s)) (deposit? c (locked s))
+          t.1.1.0 t.1.0 there b4 t.1.1.1.0 t.1.1.1.1) ]
+    | inr i ↦ elim (redeems? c s) [
+      inl d ↦ elim (waiting-first code hash self Own Else meeting sep (pay c.caller (quote c.arg (s 0) (s 1)) (burnt c s)) (burnt c s) there (redeemEnd c s) o b b4
+          (omega (burnt-locks c s env)) (meets.1 d) wait) [
+        inl e ↦ subst (Sound c.keccak s) (sym e) (sound-burnt c s env d)
+        | inr t ↦ absurd (no-more code hash self Own Else s (opened (burnt c s)) t.0 One (inl only) t.1.1.0 t.1.0 there b4 t.1.1.1.0 t.1.1.1.1) ]
+      | inr j ↦ elim (lends? c s) [
+        inl d ↦ elim (waiting-first code hash self Own Else meeting sep (pay c.caller c.arg (locked s)) (locked s) there (lendPaid c s) o b b4 omega (meets.2 d) wait) [
+          inl e ↦ held e
+          | inr t ↦
+            let k = goes-on code hash self Own Else s t.0 (λ o. Asking o (tell c.caller c.arg (fee c.arg)) (locked s) (lendTold c s))
+              t.1.1.0 t.1.0 there b4 t.1.1.1.0 t.1.1.1.1 in
+            elim (waiting-first code hash self Own Else meeting sep (tell c.caller c.arg (fee c.arg)) (locked s) there (lendTold c s) t.1.1.0 t.1.0 b4 omega k t.1.1.1.1) [
+              inl e ↦ held e
+              | inr u ↦
+                let l = goes-on code hash self Own Else s u.0 (λ o. Asking o (pull c.self c.caller (c.arg + fee c.arg) (locked s)) (locked s) (lendEnd c s))
+                  u.1.1.0 u.1.0 there b4 u.1.1.1.0 u.1.1.1.1 in
+                elim (waiting-first code hash self Own Else meeting sep (pull c.self c.caller (c.arg + fee c.arg) (locked s)) (locked s) there (lendEnd c s)
+                    u.1.1.0 u.1.0 b4 omega l u.1.1.1.1) [
+                  inl e ↦ held e
+                  | inr v ↦ absurd (no-more code hash self Own Else s (opened (set (locked s) 0 (s 0 + fee c.arg))) v.0 One (inl only)
+                      v.1.1.0 v.1.0 there b4 v.1.1.1.0 v.1.1.1.1) ] ] ]
+        | inr l ↦ absurd (paused code hash self Own Else (undone s) b there b4
+            (subst (λ x. Pausing code hash self Own Else x b there b4) (meets.3 i j l) wait)) ] ] ]
+
+abbrev pub Steady : ℕ → Type 1
+Steady code = (hash : ℕ → ℕ → ℕ) → (self : ℕ) → (Own : Request → Reply → ℕ → ℕ → Type 0) → (Else : ℕ → ℕ → Type 0) → Separate hash →
+  (s s1 : Store) → (b : ℕ) → Glimpse code hash self Own Else s b s1 → Sound hash s s1
+steady : (code : ℕ) → Meeting code → Steady code
+steady code meets hash self Own Else sep _ _ _ (now s s1 b b1 run) = sound-run code meets hash self Own Else sep s s1 b b1 run
+steady code meets hash self Own Else sep _ _ _ (within s s1 here s2 b b1 b2 run z g a o p w hz hw wait more) =
+  let c = calling hash self z g a o p w in
+  sound-chain hash s s1 s2 (sound-run code meets hash self Own Else sep s s1 b b1 run)
+    (sound-chain hash s1 here s2 (sound-waiting code hash self Own Else meets c s1 here b1 b2 (invoke code c s1) refl (sep, hw) (meets c s1 sep hz hw) wait)
+      (steady code meets hash self Own Else sep here s2 b2 more))
+
+-- Third, with an honest token the vault has the assets that it records.
+abbrev Covered : ℕ → Store → ℕ → Store → ℕ → Type 0
+Covered coin s b s1 b1 = s 3 % 2 ^ 160 ≡ coin → (s1 3 % 2 ^ 160 ≡ coin) × (s1 0 + b ≤ s 0 + b1)
+covered-rules : (coin : ℕ) → (hash : ℕ → ℕ → ℕ) → (self : ℕ) → (Own : Request → Reply → ℕ → ℕ → Type 0) → (Else : ℕ → ℕ → Type 0) →
+  Separate hash → Honest coin self Own Else → Calm hash self Own Else (Covered coin)
+covered-rules coin hash self Own Else sep honest = record {
+  idle = λ s b e. (e, omega);
+  chain = λ s s1 s2 b b1 b2 one two e. let x = one e in let y = two x.0 in (y.0, omega (x.1, y.1));
+  drift = λ s b b1 h e. (e, omega (honest.spares b b1 h));
+  taking = λ z g a o p w hz hw away s b b3 d ok t e.
+    let b1 = t.0 in let b2 = t.1.0 in let r = t.1.1.0 in let good = t.1.1.1.0 in
+    let one = t.1.1.1.1.0 in let own = t.1.1.1.1.1.0 in let two = t.1.1.1.1.1.1 in
+    let c = calling hash self z g a o p w in
+    let v = locked s (slot c w) + quote a (s 1) (s 0) in
+    let mid : Store = set (set (locked s) 0 (s 0 + a)) 1 (s 1 + quote a (s 1) (s 0)) in
+    let zero : depositTo c (locked s) 0 ≡ s 0 + a = clear hash sep mid w 0 v hw omega in
+    let three : depositTo c (locked s) 3 ≡ s 3 = clear hash sep mid w 3 v hw omega in
+    let x = one e in
+    let y = two e in
+    let got : b1 + a ≤ b2 = honest.collects w a b1 b2 r away good
+      (subst (λ t. Own (record { target = t; value = 0; sig = 599290589; args = push w (push self (push a nil)) }) r b1 b2) e own) in
+    (ap (λ x. x % 2 ^ 160) three ∙ e, omega (x.1, y.1, zero, got));
+  paying = λ z g a o p w hz hw away s b b3 d t e.
+    let b1 = t.0 in let b2 = t.1.0 in let r = t.1.1.0 in let good = t.1.1.1.0 in
+    let one = t.1.1.1.1.0 in let own = t.1.1.1.1.1.0 in let two = t.1.1.1.1.1.1 in
+    let c = calling hash self z g a o p w in
+    let n = quote a (s 0) (s 1) in
+    let v = locked s (slot c w) - a in
+    let mid : Store = set (set (locked s) 0 (s 0 - n)) 1 (s 1 - a) in
+    let zero : burnt c s 0 ≡ s 0 - n = clear hash sep mid w 0 v hw omega in
+    let three : burnt c s 3 ≡ s 3 = clear hash sep mid w 3 v hw omega in
+    let there : burnt c s 3 % 2 ^ 160 ≡ coin = ap (λ x. x % 2 ^ 160) three ∙ e in
+    let x = one there in
+    let y = two there in
+    let small : n ≤ s 0 = redeem-funded (s 0) (s 1) a (omega d) in
+    let gone : b1 ≤ b2 + n = honest.pays w n b1 b2 r good
+      (subst (λ t. Own (record { target = t; value = 0; sig = 2835717307; args = push w (push n nil) }) r b1 b2) there own) in
+    (there, omega (x.1, y.1, zero, gone, small));
+  lending = λ z g a o p w hz hw away s b b3 b6 b9 d t u v e.
+    let gone : t.0 ≤ t.1.0 + a = honest.pays w a t.0 t.1.0 t.1.1.0 t.1.1.1.0
+      (subst (λ x. Own (record { target = x; value = 0; sig = 2835717307; args = push w (push a nil) }) t.1.1.0 t.0 t.1.0) e t.1.1.1.1.1.0) in
+    let kept_ : u.0 ≤ u.1.0 = honest.keeps (tell w a (fee a)) u.1.1.0 u.0 u.1.0 omega u.1.1.1.1.1.0 in
+    let got : v.0 + (a + fee a) ≤ v.1.0 = honest.collects w (a + fee a) v.0 v.1.0 v.1.1.0 away v.1.1.1.0
+      (subst (λ x. Own (record { target = x; value = 0; sig = 599290589; args = push w (push self (push (a + fee a) nil)) }) v.1.1.0 v.0 v.1.0) e v.1.1.1.1.1.0) in
+    (e, omega ((t.1.1.1.1.0 e).1, gone, (t.1.1.1.1.1.1 e).1, (u.1.1.1.1.0 e).1, kept_, (u.1.1.1.1.1.1 e).1, (v.1.1.1.1.0 e).1, got, (v.1.1.1.1.1.1 e).1));
+}
+abbrev pub Funded : ℕ → Type 1
+Funded code = (hash : ℕ → ℕ → ℕ) → (coin self : ℕ) → (Own : Request → Reply → ℕ → ℕ → Type 0) → (Else : ℕ → ℕ → Type 0) →
+  Separate hash → Honest coin self Own Else → (s s1 : Store) → (b b1 : ℕ) → s 3 % 2 ^ 160 ≡ coin → s 0 ≤ b →
+  Live code hash self Own Else outside s b s1 b1 → s1 0 ≤ b1
+funded : (code : ℕ) → Meeting code → Funded code
+funded code meets hash coin self Own Else sep honest s s1 b b1 e start run =
+  let gap = calm-run code meets hash self Own Else sep (Covered coin) (covered-rules coin hash self Own Else sep honest) s s1 b b1 run e in
+  omega (gap.1, start)
+
+pub rattleSerial : Serializes rattleImage
+rattleSerial = serializes rattleImage rattleMeets
+pub soliditySerial : Serializes solidityImage
+soliditySerial = serializes solidityImage solidityMeets
+pub rattleSteady : Steady rattleImage
+rattleSteady = steady rattleImage rattleMeets
+pub soliditySteady : Steady solidityImage
+soliditySteady = steady solidityImage solidityMeets
+pub rattleFunded : Funded rattleImage
+rattleFunded = funded rattleImage rattleMeets
+pub solidityFunded : Funded solidityImage
+solidityFunded = funded solidityImage solidityMeets
