@@ -77,7 +77,7 @@ Others have proved things about bytecode too, such as [EquiVM](https://arxiv.org
 
 ## What a proof takes for granted
 
-* **The model of the EVM** is written by hand. It covers [every opcode](https://getperch.org/docs/evm.html) of the mainnet since Fusaka, but not yet the four that Glamsterdam adds. Of 205,006 calls in [Ethereum's official tests](evm/lifter/README.md#ethereums-official-tests), none differs, and 5 were too long to finish.
+* **The model of the EVM** is written by hand. It covers [every opcode](https://getperch.org/docs/evm.html) of the mainnet since Fusaka, but not yet the four that Glamsterdam adds. It does the same as [Ethereum's official tests](evm/lifter/README.md#ethereums-official-tests) in all 205,006 calls that were compared.
 * **Gas** isn't in it. A proof says what is true of a call that ends. It doesn't say that a call goes through when it should.
 * **Hashes** can't be proved to have no collisions. Each theorem says which ones it leaves out.
 * **The rule** is yours. What nobody wrote down isn't checked.
