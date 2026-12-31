@@ -21,4 +21,5 @@ The first version.
 
 * The commands `new`, `build`, `explain`, `prove`, `link`, `writers` and `rules`.
 * In interfaces: lists of any type, also of strings, structs and other lists, and lists of a fixed length.
+* For every opcode of the mainnet that a contract can use, a function in the library. `CALLCODE`, `PC` and `MSIZE` have none.
 * In storage: `Packed`, for small numbers that share a slot.

@@ -359,6 +359,58 @@ pub fn pack(env: &mut Env, state: &mut State, a: u32, b: i64, c: bool) -> Outcom
     Ok((a, b, old.part(80, 8) != U256::ZERO, state.last.get()))
 }
 
+pub fn chain(env: &mut Env, state: &State, number: U256, who: Address) -> Outcome<Words> {
+    let mut out = Words::new(9);
+    out.set(0, env.origin().bits());
+    out.set(1, env.gas_price());
+    out.set(2, env.coinbase().bits());
+    out.set(3, env.randao());
+    out.set(4, env.gas_limit());
+    out.set(5, env.blob_base_fee());
+    out.set(6, env.block_hash(number));
+    out.set(7, env.blob_hash(number));
+    out.set(8, env.code_hash(who));
+    Ok(out)
+}
+
+pub fn code_of(env: &mut Env, state: &State, who: Address) -> Outcome<Bytes> {
+    Ok(env.code(who))
+}
+
+pub fn power(env: &mut Env, state: &State, a: U256, b: U256) -> Outcome<U256> {
+    Ok(a.pow(b))
+}
+
+pub fn bits(env: &mut Env, state: &State, a: U256, b: U256) -> Outcome<(U256, U256, U256)> {
+    // The compiler works out the last one by itself.
+    let folded = U256::from(10).wrapping_pow(U256::from(18)) + U256::from(U256::ONE.leading_zeros() as u128);
+    Ok((a.wrapping_pow(b), U256::from(a.leading_zeros() as u128), folded))
+}
+
+pub fn limited(
+    env: &mut Env,
+    state: &mut State,
+    kind: U256,
+    gas: U256,
+    other: Address,
+    data: Bytes,
+) -> Outcome<(bool, Bytes)> {
+    let value = env.value();
+    let ok = if kind == U256::ZERO {
+        env.call_with_gas(state, gas, other, value, &data)
+    } else if kind == U256::ONE {
+        env.look_with_gas(state, gas, other, &data)
+    } else {
+        env.delegate_with_gas(state, gas, other, &data)
+    };
+    Ok((ok, env.answer()))
+}
+
+pub fn finish(env: &mut Env, state: &mut State, to: Address) -> Outcome<()> {
+    state.last.set(U256::from(77));
+    env.destroy(state, to)
+}
+
 pub fn same_uint256(env: &mut Env, state: &State, a: U256) -> Outcome<U256> {
     Ok(a)
 }

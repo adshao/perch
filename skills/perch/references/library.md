@@ -77,10 +77,13 @@ pub fn multicall(env: &mut Env, state: &mut State, calls: Items<Bytes>) -> Outco
 | | |
 |---|---|
 | The call | `env.caller()`, `env.value()`, `env.this()` |
-| The block | `env.time()`, `env.block_number()`, `env.chain()`, `env.base_fee()` |
+| The transaction | `env.origin()`, `env.gas_price()`, `env.blob_hash(i)`, `env.gas()`. Never use `origin` to see whether somebody may do something |
+| The block | `env.time()`, `env.block_number()`, `env.chain()`, `env.base_fee()`, `env.blob_base_fee()`, `env.gas_limit()`, `env.coinbase()`, `env.randao()`, `env.block_hash(number)` |
+| Other accounts | `env.code_size(address)`, `env.code_hash(address)`, `env.code(address)`, which gives `Bytes` |
 | Ether | `env.balance(address)`, `env.own_balance()` |
 | Storage for one transaction | `env.temporary(slot)`, `env.set_temporary(slot, word)` |
 | Hashes | `bytes.hash()`, Keccak-256 |
+| Powers and bits | `a.pow(b)` ends the call if the result doesn't fit. `a.wrapping_pow(b)` is EXP, and cheaper. `a.leading_zeros()` is CLZ, which a chain only has since Osaka |
 
 Build bytes with `Bytes::new(len)`, `set_word(at, word)` and `put(at, &other)`.
 
@@ -100,6 +103,8 @@ if !paid {
 - `?` passes on the other contract's reason. A payable function takes the ether after the address.
 - These calls refuse an address without code, and answers that are too short. A token that gives no answer, such as USDT, needs an interface whose `transfer` returns nothing.
 - `env.call(state, to, value, &input)`, `env.look(state, to, &input)` (STATICCALL) and `env.delegate(state, to, &input)` give a `bool`. Then `env.answer()` has the bytes.
+- `env.call_with_gas(state, gas, to, value, &input)`, `env.look_with_gas(state, gas, to, &input)` and `env.delegate_with_gas(state, gas, to, &input)` give the other side at most this much gas.
+- `env.destroy(state, to)` is SELFDESTRUCT: it sends all ether to `to` and ends the call. Since Cancun the contract stays, unless it was made in the same transaction.
 - `env.create(state, value, &code)` and `env.create_at(state, value, &code, salt)` give the new address, or zero.
 - A call takes `state` as `&mut`, since the other side may call back and change it. So take no reference into `state` across a call.
 

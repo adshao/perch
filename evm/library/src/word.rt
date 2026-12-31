@@ -144,6 +144,49 @@ impl U256 {
         rest
     }
 
+    /// EVM: EXP. The result keeps its low 256 bits.
+    pub fn wrapping_pow(self, by: U256) -> U256 {
+        let (mut power, mut i) = (U256::ONE, 256);
+        while i > 0 {
+            i -= 1;
+            power = power.wrapping_mul(power);
+            if by.bit(i) {
+                power = power.wrapping_mul(self);
+            }
+        }
+        power
+    }
+
+    /// Like `**` in Solidity: a result that doesn't fit ends the call with an overflow.
+    pub fn pow(self, by: U256) -> U256 {
+        // Such a power always fits, so one EXP is enough.
+        if (self < U256::from(11) && by < U256::from(78)) || (self < U256::from(307) && by < U256::from(32)) {
+            return self.wrapping_pow(by);
+        }
+        let (mut base, mut left, mut power) = (self, by, U256::ONE);
+        while left != U256::ZERO {
+            if left & U256::ONE != U256::ZERO {
+                power = power * base;
+            }
+            left = left >> 1;
+            // The last square isn't used, so it may be too big.
+            if left != U256::ZERO {
+                base = base * base;
+            }
+        }
+        power
+    }
+
+    /// EVM: CLZ. How many zeros there are before the first one, and 256 for zero. A chain has this instruction since
+    /// Osaka. On others, it ends the call and takes all its gas.
+    pub fn leading_zeros(self) -> u32 {
+        let mut i = 256;
+        while i > 0 && !self.bit(i - 1) {
+            i -= 1;
+        }
+        256 - i
+    }
+
     /// EVM: AND
     pub fn and(self, other: U256) -> U256 {
         U256 { high: self.high & other.high, low: self.low & other.low }

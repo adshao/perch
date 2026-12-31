@@ -8,7 +8,7 @@ kept = 2
 
 [parts]
 far = ["setLabel", "labelOf", "deep", "limits"]
-further = ["mode", "echoed", "pointed"]
+further = ["mode", "echoed", "pointed", "chain", "codeOf", "power", "bits", "limited", "finish"]
 
 [texts]
 greeting = "This text is longer than the 32 bytes of a word: ä"

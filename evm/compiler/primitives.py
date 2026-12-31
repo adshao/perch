@@ -121,6 +121,18 @@ def filled(length, *copy):
     return build
 
 
+def code_of(at, results, words, generics):
+    """A new string with the code at an address."""
+    env, of = words
+    (size, here) = at.f.fresh(2)
+    return [
+        ("set", size, ("EXTCODESIZE", of)),
+        *new_bytes(at, [here], [("r", size)], generics),
+        ("do", "EXTCODECOPY", of, ("ADD", 32, ("r", here)), 0, ("r", size)),
+        *at.put(results, [("r", here)]),
+    ]
+
+
 def do(make):
     def build(at, results, words, generics):
         return [("do", *make(*words))]
@@ -307,6 +319,8 @@ FUNCTIONS = {
     WORD + "modulo": op("MOD"),
     WORD + "add_mod": op("ADDMOD"),
     WORD + "mul_mod": op("MULMOD"),
+    WORD + "wrapping_pow": op("EXP"),
+    WORD + "leading_zeros": op("CLZ"),
     WORD + "and": op("AND"),
     WORD + "or": op("OR"),
     WORD + "xor": op("XOR"),
@@ -380,10 +394,20 @@ FUNCTIONS = {
         lambda env, place, length: length, "CODECOPY", lambda env, place, length: ("ADD", ("code", "start"), place)
     ),
     ENV + "code_size": value(lambda env, of: [("AND", SHORT, ("EXTCODESIZE", of))]),
+    ENV + "code_hash": value(lambda env, of: [("EXTCODEHASH", of)]),
+    ENV + "code": code_of,
     ENV + "time": value(lambda env: [("TIMESTAMP",)]),
     ENV + "block_number": value(lambda env: [("NUMBER",)]),
     ENV + "chain": value(lambda env: [("CHAINID",)]),
     ENV + "base_fee": value(lambda env: [("BASEFEE",)]),
+    ENV + "blob_base_fee": value(lambda env: [("BLOBBASEFEE",)]),
+    ENV + "gas_limit": value(lambda env: [("GASLIMIT",)]),
+    ENV + "coinbase": value(lambda env: [("COINBASE",)]),
+    ENV + "randao": value(lambda env: [("PREVRANDAO",)]),
+    ENV + "block_hash": value(lambda env, number: [("BLOCKHASH", number)]),
+    ENV + "blob_hash": value(lambda env, i: [("BLOBHASH", i)]),
+    ENV + "origin": value(lambda env: [("ORIGIN",)]),
+    ENV + "gas_price": value(lambda env: [("GASPRICE",)]),
     ENV + "gas": value(lambda env: [("GAS",)]),
     ENV + "balance": value(lambda env, of: [("BALANCE", of)]),
     ENV + "own_balance": value(lambda env: [("SELFBALANCE",)]),
@@ -399,6 +423,16 @@ FUNCTIONS = {
     ENV + "delegate": value(
         lambda env, state, to, data: [("DELEGATECALL", ("GAS",), to, inside(data), length_of(data), 0, 0)]
     ),
+    ENV + "call_with_gas": value(
+        lambda env, state, gas, to, value, data: [("CALL", gas, to, value, inside(data), length_of(data), 0, 0)]
+    ),
+    ENV + "look_with_gas": value(
+        lambda env, state, gas, to, data: [("STATICCALL", gas, to, inside(data), length_of(data), 0, 0)]
+    ),
+    ENV + "delegate_with_gas": value(
+        lambda env, state, gas, to, data: [("DELEGATECALL", gas, to, inside(data), length_of(data), 0, 0)]
+    ),
+    ENV + "destroy": lambda at, results, words, generics: [("stop", "SELFDESTRUCT", words[2])],
     ENV + "create": value(lambda env, state, value, data: [("CREATE", value, inside(data), length_of(data))]),
     ENV + "create_at": value(
         lambda env, state, value, data, salt: [("CREATE2", value, inside(data), length_of(data), salt)]

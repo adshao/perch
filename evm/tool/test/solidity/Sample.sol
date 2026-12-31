@@ -290,6 +290,52 @@ contract Sample {
         return (old.a, old.b, old.c, last);
     }
 
+    function chain(uint256 number, address who) external view returns (uint256[] memory out) {
+        out = new uint256[](9);
+        out[0] = uint160(tx.origin);
+        out[1] = tx.gasprice;
+        out[2] = uint160(address(block.coinbase));
+        out[3] = block.prevrandao;
+        out[4] = block.gaslimit;
+        out[5] = block.blobbasefee;
+        out[6] = uint256(blockhash(number));
+        out[7] = uint256(blobhash(number));
+        out[8] = uint256(who.codehash);
+    }
+
+    function codeOf(address who) external view returns (bytes memory) {
+        return who.code;
+    }
+
+    function power(uint256 a, uint256 b) external pure returns (uint256) {
+        return a ** b;
+    }
+
+    function bits(uint256 a, uint256 b) external pure returns (uint256 p, uint256 zeros, uint256 folded) {
+        unchecked {
+            p = a ** b;
+        }
+        // This compiler doesn't know CLZ.
+        zeros = 256;
+        for (uint256 x = a; x != 0; x >>= 1) --zeros;
+        folded = 10 ** 18 + 255;
+    }
+
+    function limited(uint256 kind, uint256 gas_, address other, bytes calldata data)
+        external
+        payable
+        returns (bool ok, bytes memory out)
+    {
+        if (kind == 0) return other.call{gas: gas_, value: msg.value}(data);
+        if (kind == 1) return other.staticcall{gas: gas_}(data);
+        return other.delegatecall{gas: gas_}(data);
+    }
+
+    function finish(address to) external payable {
+        last = 77;
+        selfdestruct(payable(to));
+    }
+
     function same(uint256 a) external pure returns (uint256) {
         return a;
     }

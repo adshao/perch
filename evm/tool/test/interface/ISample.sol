@@ -87,6 +87,12 @@ interface ISample {
     function limitsHere() external view returns (uint256, address);
     function spread(uint256 a, uint256 b) external pure returns (uint256);
     function pointed(uint256 a, uint256 b) external pure returns (uint256, uint256);
+    function chain(uint256 number, address who) external view returns (uint256[] memory);
+    function codeOf(address who) external view returns (bytes memory);
+    function power(uint256 a, uint256 b) external pure returns (uint256);
+    function bits(uint256 a, uint256 b) external pure returns (uint256, uint256, uint256);
+    function limited(uint256 kind, uint256 gas_, address other, bytes calldata data) external payable returns (bool, bytes memory);
+    function finish(address to) external payable;
     function same(uint256 a) external pure returns (uint256);
     function same(address a) external pure returns (address);
 }

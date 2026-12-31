@@ -12,15 +12,17 @@ echo "Results in $out"
 export FOUNDRY_DISABLE_NIGHTLY_WARNING=1
 jobs=()
 for name in test lists; do for how in better plain; do
+  # Only the sample uses CLZ. All else has to run on Cancun.
+  evm=$([[ $name == test ]] && echo osaka || echo cancun)
   v=$name-$how
   cp -R "$name" "$out/$v"
-  cat >"$out/$v/foundry.toml" <<'T'
+  cat >"$out/$v/foundry.toml" <<T
 [profile.default]
 src = "solidity"
 test = "solidity"
 out = "forge"
 solc = "0.8.26"
-evm_version = "cancun"
+evm_version = "$evm"
 via_ir = true
 optimizer = true
 gas_limit = 9000000000

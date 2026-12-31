@@ -12,8 +12,8 @@ from mir import require
 ALL = (1 << 256) - 1
 SHORT = (1 << 32) - 1
 # These read what a statement can change.
-READS = {"MLOAD", "SLOAD", "TLOAD", "KECCAK256", "BALANCE", "SELFBALANCE", "RETURNDATASIZE", "EXTCODESIZE", "FREE"}
-SLOW = {"SLOAD", "TLOAD", "BALANCE", "EXTCODESIZE"}
+READS = {"MLOAD", "SLOAD", "TLOAD", "KECCAK256", "BALANCE", "SELFBALANCE", "RETURNDATASIZE", "EXTCODESIZE", "EXTCODEHASH", "FREE"}
+SLOW = {"SLOAD", "TLOAD", "BALANCE", "EXTCODESIZE", "EXTCODEHASH"}
 # These do more than give a value, or give another one each time.
 ACTS = {"CALL", "STATICCALL", "DELEGATECALL", "CREATE", "CREATE2", "GAS", "MSIZE"}
 
@@ -52,6 +52,8 @@ COMPUTE = {
     "SMOD": remainder,
     "ADDMOD": lambda a, b, m: (a + b) % m if m else 0,
     "MULMOD": lambda a, b, m: a * b % m if m else 0,
+    "EXP": lambda a, b: pow(a, b, 1 << 256),
+    "CLZ": lambda x: 256 - x.bit_length(),
     "SIGNEXTEND": extend,
     "LT": lambda a, b: int(a < b),
     "GT": lambda a, b: int(a > b),
@@ -89,6 +91,8 @@ def most(e, limits=None):
         return 2
     if e[0] == "LEN":
         return SHORT
+    if e[0] == "CLZ":
+        return 256
     if e[0] == "AND":
         return min(most(e[1], limits), most(e[2], limits))
     if e[0] in ("OR", "XOR"):
