@@ -1,6 +1,6 @@
 # Perch
 
-**Smart contracts you can prove. A language and a prover for the EVM.**
+**The contract language and prover for the EVM in the AI era.**
 
 [getperch.org](https://getperch.org) · [Guide](https://getperch.org/docs/) · [Skill for agents](skills/perch/SKILL.md)
 
