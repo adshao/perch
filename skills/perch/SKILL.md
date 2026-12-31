@@ -1,12 +1,12 @@
 ---
 name: perch
-description: Analyse, write and prove smart contracts for the EVM with Perch. Use for the perch command, perch.toml, contracts in Rattle (.rt) that become EVM bytecode, questions such as who can send a contract's ether, and AnTT proofs about bytecode, also of Solidity contracts.
+description: Formal verification of smart contracts for the EVM with Perch. Write down rules and prove that no call can break them, write contracts, and analyse those that exist. Use for the perch command, perch.toml, contracts in Rattle (.rt) that become EVM bytecode, questions such as who can send a contract's ether, and AnTT proofs about bytecode, also of Solidity contracts.
 license: Apache-2.0
 ---
 
 # Perch
 
-Perch proves what a contract's EVM bytecode does, for every call. Two kernels check each proof, so nobody has to trust the compiler or the scripts. Paths here start at the root of Perch's repository.
+Perch is formal verification for smart contracts: you write down the rules that a contract must keep, and prove that its EVM bytecode keeps them in every call. Two kernels check each proof, so nobody has to trust the compiler or the scripts. Paths here start at the root of Perch's repository.
 
 Choose by what you have:
 
