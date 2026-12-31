@@ -526,9 +526,13 @@ def rules(a):
         if isinstance(given, dict) and given.get("immutableReferences"):
             print("These bytes have zeros for what the constructor puts there. For the contract on a chain, give the code from there.")
         found = legs.Legs(out / "certificate", out / "legs", code, [f[1] for f in functions], pool, rest=True)
+        for at, op in sorted(set().union(*(g.strange for g, _ in found.graphs.values()))):
+            print(f"Byte {at} is the instruction {op:#x}, which Perch doesn't know. Of calls that may reach it, it proves nothing.")
         of = Rules(found, out / "look", pool)
         # What a contract does with a call that names none of its functions is looked at like a function.
-        functions += [("any call to no function", legs.OTHERS, False), ("any call without bytes" if found.old else "any call too short to name one", legs.SHORT, False)]
+        # Without functions, all calls are one.
+        rest = {legs.OTHERS: "any call to no function" if functions else "any call", legs.SHORT: "any call without bytes" if found.old else "any call too short to name one"}
+        functions += [(rest[name], name, False) for name in found.rest]
         # This may cut some functions anew, so it comes first.
         writes, places = of.written([f[1] for f in functions])
         ledgers, loose = of.ledgers(functions, writes, places)
@@ -612,7 +616,10 @@ def rules(a):
                     some = [f for f in some if f not in these]
                     if these:
                         print(f"    {told_as}: {', '.join(these)}")
-            print(f"  not proved: {failed}" if failed else "  nobody by any other call: proved")
+            if "nobody" in said.values() or any(isinstance(who, tuple) for who in said.values()):
+                print(f"  not proved: {failed}" if failed else "  nobody by any other call: proved")
+            else:
+                print("  that is every call, so nothing is proved")
         for n in sorted(n for n in {*holds.words, *a.word, *(set().union(*map(words_in, aims)) if aims else ())} if n >= PLAIN):
             print(f"\nWord {n:#x} may be the hash of a name. Then that hash is the example that a proof about this word gives, and it says nothing.")
         for (m, against, strict, _, open_, _), failed in zip(ledgers, added):
@@ -650,7 +657,9 @@ def proved(out, of, seen, i, name, lists, harmless, words, said, which, keys, pl
     """Prove the rest. Gives why there is no proof if there is none."""
     let = sorted({k for who in said.values() if isinstance(who, tuple) for k in who})
     open_ = [f for f, who in said.items() if who == "anybody"]
-    names = [n for n in (*of.found.functions, legs.OTHERS, legs.SHORT) if n not in {f[1] for f in open_}]
+    names = [n for n in (*of.found.functions, *of.found.rest) if n not in {f[1] for f in open_}]
+    if not names:
+        return None
     marks = {n: of.judged(seen, n, let, lists.index(words), which)[0] for n in names}
     found = of.found
     proofs = legs.written(f"(posts{k}, facts_of {found.calls(n)})" for k, n in enumerate(names))

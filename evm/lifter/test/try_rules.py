@@ -240,6 +240,23 @@ def attempt(i):
     return i, None
 
 
+# Bytecode without functions, and a line that `rules.py` has to say of it.
+BARE = [
+    ("hands every call on", "363d3d373d3d3d363d73" + "be" * 20 + "5af43d82803e903d91602b57fd5bf3", f"by itself it calls only: the address 0x{'be' * 20}\n  nobody by any other call: proved"),
+    ("counts zeros", "5f351e5f5260205ff3", "Who can send ether:\n  nobody by any other call: proved"),
+    ("an instruction that isn't known", "4b5f5260205ff3", "Byte 0 is the instruction 0x4b"),
+    ("an instruction that isn't known proves nothing", "5f5fe6005f5260205ff3", "Who can send ether:\n  maybe anybody: any call\n  that is every call, so nothing is proved"),
+]
+
+
+def bare(case):
+    with tempfile.TemporaryDirectory() as t:
+        file = Path(t) / "Bare.json"
+        file.write_text(json.dumps({"abi": [], "deployedBytecode": case[1]}))
+        p = subprocess.run([sys.executable, HERE.parent / "rules.py", file, "--jobs", "3"], capture_output=True, text=True)
+    return None if case[2] in p.stdout and p.returncode == 0 else p.stdout + p.stderr[-1500:]
+
+
 def main():
     chosen = [int(n) for n in sys.argv[1:]] or range(len(CASES))
     with ThreadPoolExecutor(3) as pool:
@@ -247,6 +264,9 @@ def main():
         for i, said in pool.map(attempt, chosen):
             wrong += said is not None
             print(f"{i} {CASES[i][0]}: {said or 'as expected'}", flush=True)
+        for case, said in zip(BARE, pool.map(bare, [] if sys.argv[1:] else BARE)):
+            wrong += said is not None
+            print(f"{case[0]}: {said or 'as expected'}", flush=True)
     return bool(wrong)
 
 

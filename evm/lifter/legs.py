@@ -78,6 +78,8 @@ class Graph:
         # No function has this number.
         self.selector = calls if isinstance(calls, int) else 2**32
         self.after = {}
+        # Instructions that the model doesn't have, each with its place in the code.
+        self.strange = set()
         self.root = (0, ())
 
     def fill(self):
@@ -142,6 +144,8 @@ class Graph:
                 if isinstance(test, int) and test:
                     return
             elif kind == "op":
+                if i[1] not in FINAL and i[1] not in TAKES:
+                    self.strange.add((at, i[1]))
                 if i[1] in FINAL or i[1] not in TAKES:
                     return
                 takes, gives = TAKES[i[1]]

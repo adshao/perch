@@ -261,7 +261,7 @@ It isn't said that a stretch ends, nor what it computes. So a theorem about such
 * It covers the limit of 1,024 words on the stack, and that a jump only lands on a real `JUMPDEST`.
 * It doesn't count gas. A run that has too little of it reverts instead. Only two things that no gas pays for are in the model, and they undo the call: to write a word to memory at 2^43 or further off, and to copy 2^43 bytes or more of the input or of memory. Gas is counted in 64 bits, and so much memory costs 2^67. Without that, a word might be written so far off that its place goes around and hits another one.
 * An instruction that isn't allowed, such as a write in a call that may only read, undoes the call and gives no data back. Only its caller could see that all gas is gone too.
-* It says nothing about a program that gets stuck. None of the contracts here has a block that is.
+* It says nothing about a program that gets stuck, such as at an instruction that the model doesn't have. `rules.py` names each of these that a call may reach, and proves nothing of such calls. None of the contracts here has a block that is stuck.
 * The tree assumes what is in `Fair` in `Terms.antt`: that words are below 2^256 and addresses below 2^160, that nobody sends or gives back 4 GiB, that the call may write, and that STATICCALL changes nothing.
 * It doesn't say that the program is what the source means. A model says what the contract is meant to do, and the proof leaves out the source and the compiler.
 
