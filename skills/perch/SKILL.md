@@ -87,7 +87,7 @@ pub fn withdraw(env: &mut Env, state: &mut State, amount: U256) -> Outcome<()> {
 - A function pays no attention to ether unless the interface says `payable`; the others refuse it.
 - Write storage before `env.call`: whoever is called can call back.
 
-[references/library.md](references/library.md) has the types, storage, calls and `perch.toml`. [examples/safe](../../examples/safe) is the whole of this example, [evm/token](../../evm/token) an ERC-20, and [evm/tool/test/src/contract.rt](../../evm/tool/test/src/contract.rt) uses every feature.
+[references/library.md](references/library.md) has the types, storage, calls and `perch.toml`. [examples/safe](../../examples/safe) is the whole of this example, [evm/token](../../evm/token) an ERC-20, and [evm/tool/test](../../evm/tool/test/src/contract.rt) and [evm/tool/lists](../../evm/tool/lists/src/contract.rt) use every feature.
 
 ## Prove a rule
 

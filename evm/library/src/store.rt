@@ -7,7 +7,8 @@
 //! a reference to one of them is the number of its slot.
 
 use crate::bytes::Bytes;
-use crate::refuse::{nothing_left, out_of_range};
+use crate::int::I256;
+use crate::refuse::{nothing_left, out_of_range, overflow};
 use crate::word::U256;
 
 /// One word.
@@ -78,6 +79,62 @@ impl Halves {
     pub fn set_second(&mut self, second: u128) {
         let first = self.first();
         self.set(first, second);
+    }
+}
+
+/// A number of `BITS` bits that shares its slot with its neighbours, as Solidity packs them. `AT` is how many bits of
+/// the slot are below it. The first number of a slot has 0 there, and those after it follow it in the struct:
+///
+///     pub struct State {
+///         pub owner: Packed<0, 160>,
+///         pub fee: Packed<160, 24>,
+///         pub paused: Packed<184, 8>,
+///         pub total: Slot,
+///     }
+///
+/// The compiler refuses a struct in which two of them overlap.
+#[derive(Drop)]
+pub struct Packed<const AT: usize, const BITS: usize> {
+    number: U256,
+}
+
+impl<const AT: usize, const BITS: usize> Stored for Packed<AT, BITS> {
+    fn empty() -> Packed<AT, BITS> {
+        Packed { number: U256::ZERO }
+    }
+}
+
+impl<const AT: usize, const BITS: usize> Packed<AT, BITS> {
+    /// EVM: SLOAD, and these bits of it
+    pub fn get(&self) -> U256 {
+        self.number
+    }
+
+    /// EVM: SLOAD and SSTORE. The rest of the slot stays. It has to fit.
+    fn put(&mut self, number: U256) {
+        self.number = number;
+    }
+
+    /// Like Solidity's checked casts, this ends the call if the number doesn't fit.
+    #[inline]
+    pub fn set(&mut self, number: U256) {
+        if number >> (BITS as u32) != U256::ZERO {
+            overflow();
+        }
+        self.put(number);
+    }
+
+    #[inline]
+    pub fn get_signed(&self) -> I256 {
+        I256::part(self.get(), 0, BITS as u32)
+    }
+
+    #[inline]
+    pub fn set_signed(&mut self, number: I256) {
+        if I256::part(number.bits(), 0, BITS as u32).bits() != number.bits() {
+            overflow();
+        }
+        self.put(number.bits().part(0, BITS as u32));
     }
 }
 

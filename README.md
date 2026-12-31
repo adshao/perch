@@ -92,6 +92,10 @@ make check-tool    # the command, the token and the compiler
 
 Perch is built on [Rattle](https://github.com/anthropics/rattle) and its proof assistant AnTT, which Anthropic published as an unmaintained research preview. Perch is independent of Anthropic, and not endorsed by it.
 
+## Versions
+
+Perch is at 0.1.0. A project names the version that it is for, so an update never changes its bytecode unasked. [VERSIONS.md](VERSIONS.md) has the rules and the changes.
+
 ## License
 
 [Apache 2.0](LICENSE). [NOTICE](NOTICE) names the original authors. To report a flaw, see [SECURITY.md](SECURITY.md).

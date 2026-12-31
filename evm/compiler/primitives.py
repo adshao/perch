@@ -12,16 +12,19 @@ TYPES = {
     "evm::word::U256": 1,
     "evm::int::I256": 1,
     "evm::bytes::Bytes": 1,
+    "evm::items::Items": 1,
     "evm::env::Address": 1,
     "evm::env::Env": 0,
     "evm::store::Slot": 1,
     "evm::store::Map": 1,
     "evm::store::List": 1,
     "evm::store::Text": 1,
+    # One that isn't the first in its slot takes none of its own.
+    "evm::store::Packed": lambda program, generics: int(generics[0][1] == 0),
     "evm::store::Row": lambda program, generics: generics[1][1] * program.words(generics[0]),
 }
 # Those whose references are slots.
-STORED = {"evm::store::Slot", "evm::store::Map", "evm::store::List", "evm::store::Row", "evm::store::Text"}
+STORED = {"evm::store::Slot", "evm::store::Map", "evm::store::List", "evm::store::Row", "evm::store::Text", "evm::store::Packed"}
 
 LOW = (1 << 128) - 1
 ACCOUNT = (1 << 160) - 1
@@ -142,14 +145,69 @@ def part(at, results, words, generics):
     return [*within(at, pointer, place, size), *copy(at, results, words, generics)]
 
 
+def new_items(at, results, words, generics):
+    """In memory, how many items there is room for, how many there are, and the items."""
+    (room,) = words
+    (here,) = at.f.fresh()
+    size = 32 * at.p.words(generics[0])
+    return [
+        ("set", here, ("FREE",)),
+        ("do", "FREE", ("ADD", ("r", here), ("ADD", 64, ("MUL", size, room)))),
+        ("do", "MSTORE", ("r", here), room),
+        *at.put(results, [("r", here)]),
+    ]
+
+
+def count_of(pointer):
+    """How many items there are. Unlike their room, this changes."""
+    return ("MLOAD", ("ADD", 32, ("MLOAD", pointer)))
+
+
+def item_at(at, results, words, generics):
+    """The address of an item."""
+    pointer, i = words
+    return at.put(results, [place_of(at, pointer, i, generics)])
+
+
+def place_of(at, pointer, i, generics):
+    return ("ADD", ("ADD", 64, ("MLOAD", pointer)), ("MUL", 32 * at.p.words(generics[0]), i))
+
+
+def add_item(at, results, words, generics):
+    pointer, *value = words
+    count, here = at.f.fresh(2)
+    return [
+        ("set", count, count_of(pointer)),
+        ("set", here, place_of(at, pointer, ("r", count), generics)),
+        *(("do", "MSTORE", ("ADD", 32 * i, ("r", here)), word) for i, word in enumerate(value)),
+        ("do", "MSTORE", ("ADD", 32, ("MLOAD", pointer)), ("ADD", 1, ("r", count))),
+    ]
+
+
+def packed(at, results, words, generics):
+    """One of the numbers in a slot."""
+    (slot,) = words
+    start, bits = (g[1] for g in generics)
+    return at.put(results, [("AND", (1 << bits) - 1, ("SHR", start, ("SLOAD", slot)))])
+
+
+def set_packed(at, results, words, generics):
+    slot, number = words
+    start, bits = (g[1] for g in generics)
+    others = ((1 << 256) - 1) ^ (((1 << bits) - 1) << start)
+    return [("do", "SSTORE", slot, ("OR", ("SHL", start, number), ("AND", others, ("SLOAD", slot))))]
+
+
 def entry(at, results, words, generics):
     """The slot of a map's value."""
+    at.p.first_in_slot(generics[0])
     slot, key = words
     return [("do", "MSTORE", 0, key), ("do", "MSTORE", 32, slot), *at.put(results, [("KECCAK256", 0, 64)])]
 
 
 def item(at, results, words, generics):
     """The slot of a list's item."""
+    at.p.first_in_slot(generics[0])
     slot, i = words
     size = at.p.words(generics[0])
     further = i if size == 1 else ("MUL", size, i)
@@ -164,6 +222,7 @@ def text_word(at, results, words, generics):
 
 def neighbour(at, results, words, generics):
     """The slot of a row's item."""
+    at.p.first_in_slot(generics[0])
     slot, i = words
     size = at.p.words(generics[0])
     return at.put(results, [("ADD", slot, i if size == 1 else ("MUL", size, i))])
@@ -213,12 +272,22 @@ def nothing(at, results, words, generics):
     return []
 
 
+def drop_items(at, results, words, generics):
+    """The end of a list. Memory isn't given back, so this does nothing, as long as its items do nothing then."""
+    drop = at.p.method(generics[-1], 0, ())
+    if not at.p.harmless(*drop):
+        at.fail("a list of values that do something when they are dropped")
+    return []
+
+
 WORD = "evm::word::impl-U256::"
 INT = "evm::int::impl-I256::"
 BYTES = "evm::bytes::impl-Bytes::"
 ENV = "evm::env::impl-Env::"
 ADDRESS = "evm::env::impl-Address::"
 STORE = "evm::store::"
+ITEMS = "evm::items::impl-Items-T::"
+PACKED = STORE + "impl-Packed-AT-BITS::"
 FUNCTIONS = {
     WORD + "ZERO": value(lambda: [0]),
     WORD + "ONE": value(lambda: [1]),
@@ -264,6 +333,16 @@ FUNCTIONS = {
     "evm::bytes::Bytes::impl-Drop::drop": nothing,
     STORE + "impl-Slot::get": value(lambda slot: [("SLOAD", slot)]),
     STORE + "impl-Slot::set": do(lambda slot, word: ("SSTORE", slot, word)),
+    "evm::items::Items::impl-Drop::drop": drop_items,
+    "core::ops::impl-Drop-for-T-N::drop": drop_items,
+    ITEMS + "new": new_items,
+    ITEMS + "len": value(lambda pointer: [count_of(pointer)]),
+    ITEMS + "room": value(lambda pointer: [length_of(pointer)]),
+    ITEMS + "item": item_at,
+    ITEMS + "item_mut": item_at,
+    ITEMS + "add": add_item,
+    PACKED + "get": packed,
+    PACKED + "put": set_packed,
     STORE + "impl-Map-V::at": entry,
     STORE + "impl-Map-V::at_mut": entry,
     STORE + "impl-List-V::len": value(lambda slot: [("SLOAD", slot)]),

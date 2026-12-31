@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: Apache-2.0
-# Build the sample project with the tool, and compare it with the same contract in Solidity.
+# Build the sample projects with the tool, and compare each with the same contract in Solidity.
+# `lists` has the lists of all types, and `test` has everything else.
 # It needs Foundry, and Rattle's compiler: see ../compiler/mir.sh.
 set -euo pipefail
 cd "$(dirname "$0")"
@@ -10,8 +11,9 @@ out=$(cd "$out" && pwd)
 echo "Results in $out"
 export FOUNDRY_DISABLE_NIGHTLY_WARNING=1
 jobs=()
-for v in better plain; do
-  cp -R test "$out/$v"
+for name in test lists; do for how in better plain; do
+  v=$name-$how
+  cp -R "$name" "$out/$v"
   cat >"$out/$v/foundry.toml" <<'T'
 [profile.default]
 src = "solidity"
@@ -29,16 +31,16 @@ T
   (
     cd "$out/$v"
     options=()
-    [[ $v == plain ]] && options=(--plain)
+    [[ $how == plain ]] && options=(--plain)
     python3 "$OLDPWD/perch.py" build . ${options[@]+"${options[@]}"}
-    ARTIFACT=out/ISample.json forge test -vvv >test.log 2>&1
+    ARTIFACT=out/I$([[ $name == test ]] && echo Sample || echo Lists).json forge test -vvv >test.log 2>&1
   ) &
   jobs+=($!)
-done
+done; done
 status=0
 for job in "${jobs[@]}"; do wait "$job" || status=1; done
-for v in better plain; do
+for v in {test,lists}-{better,plain}; do
   echo "$v:"
-  grep -E '^Error|^\[(PASS|FAIL)|emit (Gas|Which|Different)' "$out/$v/test.log" || tail -30 "$out/$v/test.log"
+  grep -E '^Error|^\[(PASS|FAIL)|emit (Gas|Which|Different|Rate)' "$out/$v/test.log" || tail -30 "$out/$v/test.log"
 done
 exit $status

@@ -25,6 +25,7 @@ The command is [bin/perch](../../bin/perch): put that folder on your PATH. It ne
 
 | Setting | Meaning |
 |---|---|
+| `perch` | The version that the project is for, such as `"0.1"`. [Another one refuses it](../../VERSIONS.md), since its bytecode may differ |
 | `interface` | The Solidity file, or a list of them |
 | `contract` | The interface that the contract has |
 | `constructor` | What the constructor takes, such as `"(address owner, uint256 supply) payable"` |
@@ -37,7 +38,7 @@ The command is [bin/perch](../../bin/perch): put that folder on your PATH. It ne
 | `parts` | A contract for each part of a contract that is too large: see below |
 | `remappings` | As in Foundry |
 
-[The token](../token/src/contract.rt) is an ERC-20 with approval by signature. [The sample](test/src/contract.rt) uses everything that the tool supports.
+[The token](../token/src/contract.rt) is an ERC-20 with approval by signature. Two samples use everything that the tool supports: [one for lists](lists/src/contract.rt), and [one for the rest](test/src/contract.rt).
 
 ## Contracts in parts
 
@@ -94,11 +95,12 @@ This says who can send the contract's ether, make others act, run the code of ot
 
 ## What isn't supported yet
 
-* In an interface: lists of anything but addresses, numbers and `bytes32`, lists of a fixed length, and lists of structs. The tool names the first one that it meets.
-* Small values in storage. A list, a list of a fixed length (`Row`) or a map in storage holds words, pairs of `u128` in one word (`Halves`), strings (`Text`), or structs of these. A contract has to pack other small values itself, with `U256::part` and `U256::with_part`.
+* In an interface: functions as values, and an event's indexed structs and lists if they have parts of any length, such as `string[] indexed`. With `loose`, also lists of `bool` and of `bytes4` and its kin. The tool names the first one that it meets.
+* In storage, a list takes at least a slot for each item. Solidity puts several small ones in a slot, so a `uint8[]` is laid out differently.
+* Lists of strings, structs or lists cost more gas than Solidity's: up to 2.2 times as much in the samples.
 * Verified source on block explorers, and a debugger that shows Rattle's lines.
 * Proofs that start from the source. They start from the bytecode instead, as below.
 
 ## Tests
 
-`bash evm/tool/check.sh` builds the sample twice, with and without optimization, and compares it with [the same contract in Solidity](test/solidity/Sample.sol) on random calls, some of them damaged.
+`bash evm/tool/check.sh` builds the samples twice, with and without optimization, and compares them with the same contracts in Solidity ([1](test/solidity/Sample.sol), [2](lists/solidity/Lists.sol)) on random calls, some of them damaged. `refused.py` sees that mistakes in a contract's types are refused, and `bytes.py` that [this version's bytecode](../../VERSIONS.md) hasn't changed.

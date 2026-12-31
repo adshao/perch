@@ -18,6 +18,7 @@ A project has perch.toml, an interface in Solidity, and src/contract.rt.
 """
 
 import argparse
+import hashlib
 import json
 import os
 import re
@@ -40,12 +41,14 @@ import keccak  # noqa: E402
 import lift  # noqa: E402
 import records  # noqa: E402
 import rules  # noqa: E402
+import version  # noqa: E402
 import writers  # noqa: E402
 
 import build  # noqa: E402
 import primitives  # noqa: E402
 
-KNOWN = {"name", "interface", "contract", "constructor", "calls", "texts", "reasons", "remappings", "creates", "loose", "parts", "kept"}
+KNOWN = {"perch", "name", "interface", "contract", "constructor", "calls", "texts", "reasons", "remappings", "creates"}
+KNOWN |= {"loose", "parts", "kept"}
 
 
 MADE = "PerchConstructor"
@@ -103,6 +106,10 @@ def read(project):
         raise Failure(f"{path}: {e}") from e
     if unknown := set(config) - KNOWN:
         raise Failure(f"{path}: unknown keys: {', '.join(sorted(unknown))}")
+    if "perch" not in config:
+        raise Failure(f'{path}: `perch` is missing, the version that the project is for: perch = "{version.SERIES}"')
+    if reason := version.refusal(config["perch"]):
+        raise Failure(f"{path}: {reason}")
     for key in ("name", "interface", "contract"):
         if key not in config:
             raise Failure(f"{path}: `{key}` is missing")
@@ -152,17 +159,34 @@ def bindings(project, config, codes):
 
 
 def find_compiler():
-    """Say what to do if the container with Rattle's compiler doesn't run."""
+    """Say what to do if the container with Rattle's compiler doesn't run, or has another version of it. Give the version
+    that the container says it has. One that wasn't made by `make image` says nothing, and gives None."""
     box = os.environ.get("RATTLE_CONTAINER", "perch")
     hint = "To build Rattle's compiler: make image. If you have it in another container, name that in RATTLE_CONTAINER"
+    form = f'{{{{.State.Running}}}} {{{{index .Config.Labels "{version.LABEL}"}}}}'
     try:
-        found = subprocess.run(["docker", "inspect", "-f", "{{.State.Running}}", box], capture_output=True, text=True)
+        found = subprocess.run(["docker", "inspect", "-f", form, box], capture_output=True, text=True)
     except FileNotFoundError as e:
         raise Failure(f"no docker, which runs Rattle's compiler. {hint}") from e
     if found.returncode:
         raise Failure(f"no container named {box}, or Docker isn't running. {hint}")
-    if found.stdout.strip() != "true":
+    running, _, has = found.stdout.strip().partition(" ")
+    if has and has != version.rattle():
+        raise Failure(f"the container {box} has Rattle's compiler from another version of Perch. {hint}")
+    if running != "true":
         raise Failure(f"the container {box} is stopped. To start it: docker start {box}")
+    return has or None
+
+
+def origin(project, better, rattle):
+    """What an artifact says of how it was made, so that anybody can make it again. `rattle` is the commit and the hash of
+    the changes, or None if the container didn't say."""
+    files = [project / "perch.toml", *sorted((project / "src").rglob("*.rt"))]
+    source = hashlib.sha256()
+    for path in files:
+        data = path.read_bytes()
+        source.update(f"{path.relative_to(project).as_posix()} {len(data)}\n".encode() + data)
+    return {"version": version.VERSION, "rattle": rattle, "plain": not better, "source": "0x" + source.hexdigest()}
 
 
 def compile_project(project, better=True, certified=False):
@@ -172,7 +196,7 @@ def compile_project(project, better=True, certified=False):
     name = config["name"]
     with tempfile.TemporaryDirectory() as work:
         crates = ["evm", f"{name}={project}"]
-        find_compiler()
+        rattle = find_compiler()
         result = subprocess.run(["bash", COMPILER / "mir.sh", work, *crates], capture_output=True, text=True)
         if result.returncode:
             said = re.sub(rf"/tmp/mir\.\w+/src-{name}/", "", result.stdout + result.stderr)
@@ -191,10 +215,11 @@ def compile_project(project, better=True, certified=False):
         raise Failure(f"the compiler for the EVM can't do this yet: {e}") from e
     out = project / "out"
     out.mkdir(exist_ok=True)
-    save(out / f"{config['contract']}.json", abi, creation, runtime, parts)
+    made = origin(project, better, rattle)
+    save(out / f"{config['contract']}.json", abi, creation, runtime, parts, made)
     # A part keeps its own address after its code.
     for part, (_, code, creation) in parts.items():
-        save(out / f"{config['contract']}{camel(part)}.json", [], creation, code, {}, 32)
+        save(out / f"{config['contract']}{camel(part)}.json", [], creation, code, {}, made, 32)
     if certified:
         certify_code(emitter, runtime, out)
         for part, (made, code, _) in parts.items():
@@ -224,11 +249,12 @@ def linkable(code, parts):
     return {"object": "0x" + text, "linkReferences": {SOURCE: places} if places else {}}
 
 
-def save(path, abi, creation, runtime, parts, more=0):
+def save(path, abi, creation, runtime, parts, made, more=0):
     size = len(runtime) + more
     if size > 24576:
         print(f"warning: {size} bytes are too many for Ethereum, which allows 24576", file=sys.stderr)
     artifact = {"abi": abi, "bytecode": linkable(creation, parts), "deployedBytecode": linkable(runtime, parts)}
+    artifact["perch"] = made
     path.write_text(json.dumps(artifact, indent=1))
     print(f"{path.stem}: {size} bytes, in {path}")
 
@@ -326,12 +352,13 @@ def new(folder):
     shutil.copytree(HERE / "template", folder)
     for path in folder.rglob("*"):
         if path.is_file():
-            path.write_text(path.read_text().replace("PROJECT", name))
+            path.write_text(path.read_text().replace("PROJECT", name).replace("SERIES", version.SERIES))
     print(f"Made {folder}. Its contract is in src/contract.rt. Compile it with: perch build {folder}")
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--version", action="version", version=f"perch {version.VERSION}, with Rattle {version.rattle()}")
     commands = parser.add_subparsers(dest="command", required=True)
     commands.add_parser("new").add_argument("folder", type=Path)
     for name in ("build", "explain", "prove"):

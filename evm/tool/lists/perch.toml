@@ -1,0 +1,10 @@
+perch = "0.1"
+name = "lists"
+interface = "interface/ILists.sol"
+contract = "ILists"
+constructor = "(ILists.Point[] memory points, uint256[2] memory pair, string[] memory names)"
+calls = ["IMirror"]
+
+[parts]
+far = ["batch", "batches", "nested"]
+further = ["orders", "turns", "bad", "seen"]

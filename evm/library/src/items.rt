@@ -1,0 +1,69 @@
+// SPDX-License-Identifier: Apache-2.0
+//! Lists in memory of values of any type, such as strings, structs and other lists.
+//! `Words` is for those of numbers and addresses, and takes less room.
+
+use crate::refuse::out_of_range;
+
+/// Values that are numbered from 0. How many there is room for is fixed when it is made.
+#[derive(Drop)]
+pub struct Items<T> {
+    room: u32,
+    items: Vec<T>,
+}
+
+impl<T> Items<T> {
+    /// EVM: takes memory. It has no values yet, and room for this many.
+    pub fn new(room: u32) -> Items<T> {
+        Items { room, items: Vec::new() }
+    }
+
+    /// EVM: MLOAD
+    pub fn len(&self) -> u32 {
+        self.items.len() as u32
+    }
+
+    /// EVM: MLOAD
+    pub fn room(&self) -> u32 {
+        self.room
+    }
+
+    /// EVM: ADD. It has to be inside.
+    fn item(&self, i: u32) -> &T {
+        &self.items[i as usize]
+    }
+
+    /// EVM: ADD. It has to be inside.
+    fn item_mut(&mut self, i: u32) -> &mut T {
+        &mut self.items[i as usize]
+    }
+
+    /// EVM: MSTORE. There has to be room.
+    fn add(&mut self, value: T) {
+        self.items.push(value);
+    }
+
+    #[inline]
+    pub fn at(&self, i: u32) -> &T {
+        if i >= self.len() {
+            out_of_range();
+        }
+        self.item(i)
+    }
+
+    #[inline]
+    pub fn at_mut(&mut self, i: u32) -> &mut T {
+        if i >= self.len() {
+            out_of_range();
+        }
+        self.item_mut(i)
+    }
+
+    /// Put a new last value.
+    #[inline]
+    pub fn push(&mut self, value: T) {
+        if self.len() >= self.room() {
+            out_of_range();
+        }
+        self.add(value);
+    }
+}

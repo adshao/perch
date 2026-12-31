@@ -93,6 +93,8 @@ class Program:
             self.names.setdefault(name, ident)
         self.functions = {}
         self.shapes = {}
+        # The types whose packed numbers were checked.
+        self.sound = set()
         self.active = []
         self.count = 0
 
@@ -150,8 +152,34 @@ class Program:
     def part(self, ty, variant, index):
         """A field's type, and how many words come before it."""
         variants = self.fields(ty)
+        if ty not in self.sound:
+            self.check_packed(self.name(ty[1]), variants[variant])
+            self.sound.add(ty)
         before = sum(self.words(t) for t in variants[variant][:index])
-        return variants[variant][index], before + (len(variants) != 1)
+        packed = self.packed(variants[variant][index])
+        # It is in the slot of the one before it.
+        return variants[variant][index], before + (len(variants) != 1) - bool(packed and packed[0])
+
+    def packed(self, ty):
+        """Which bits of its slot a packed number has: the first and the one after the last."""
+        if ty[0] != "Named" or self.name(ty[1]) != "evm::store::Packed":
+            return None
+        start, bits = (g[1] for g in ty[2])
+        require(0 < bits <= 256 - start, f"no {bits} bits after {start} in a slot")
+        return start, start + bits
+
+    def first_in_slot(self, ty):
+        packed = self.packed(ty)
+        require(not packed or packed[0] == 0, "a packed number that isn't the first in its slot stands alone")
+
+    def check_packed(self, name, fields):
+        """See that each packed number is after the one before it, in the same slot."""
+        end = 0
+        for ty in fields:
+            packed = self.packed(ty)
+            fits = not packed or packed[0] == 0 or 0 < end <= packed[0]
+            require(fits, f"{name}: packed numbers overlap, or the first isn't at 0")
+            end = packed[1] if packed else 0
 
     # Items.
 
@@ -176,6 +204,26 @@ class Program:
             self.active.pop()
             self.functions[key] = made
         return self.functions[key].name
+
+    def harmless(self, ident, arguments):
+        """Whether a function that gives nothing also does nothing."""
+        make = primitives.find(self.name(ident))
+        if make is primitives.drop_items:
+            return self.harmless(*self.method(arguments[-1], 0, ()))
+        if make:
+            return make is primitives.nothing
+        name = self.instance(ident, arguments)
+        return self.idle(next(f for f in self.functions.values() if f.name == name).body)
+
+    def idle(self, body):
+        """Whether these statements only set registers."""
+        named = {f.name: f for f in self.functions.values()}
+        for s in body:
+            if s[0] == "if" and self.idle(s[2]) and self.idle(s[3]) or s[0] == "block" and self.idle(s[1]):
+                continue
+            if s[0] not in ("set", "return", "exit") and not (s[0] == "call" and self.idle(named[s[1]].body)):
+                return False
+        return True
 
     def constant(self, value, env):
         """The words of a constant."""

@@ -1,0 +1,232 @@
+// SPDX-License-Identifier: Apache-2.0
+//! Lists of everything, lists of fixed length, and small numbers that share a slot.
+
+use crate::abi::{Batch, Order, Point, errors, events};
+use crate::i_mirror;
+use evm::{Address, Bytes, Env, I256, Items, Map, Outcome, Packed, Slot, U256, Words};
+
+/// `uint64 a`, `uint128 b`, `uint256 c` and `uint64 d`
+pub struct Kept {
+    pub a: Packed<0, 64>,
+    pub b: Packed<64, 128>,
+    pub c: Slot,
+    pub d: Packed<0, 64>,
+}
+
+impl evm::Stored for Kept {
+    fn empty() -> Kept {
+        Kept { a: Packed::empty(), b: Packed::empty(), c: Slot::empty(), d: Packed::empty() }
+    }
+}
+
+pub struct State {
+    pub made: Slot,
+    pub owner: Packed<0, 160>,
+    pub fee: Packed<160, 24>,
+    pub paused: Packed<184, 8>,
+    pub delta: Packed<192, 56>,
+    pub entries: Map<Kept>,
+    pub last: Slot,
+}
+
+pub fn create(env: &mut Env, state: &mut State, points: Items<Point>, pair: [U256; 2], names: Items<Bytes>) -> Outcome<Bytes> {
+    let mut sum = pair[0].wrapping_add(pair[1]);
+    let mut i = 0;
+    while i < points.len() {
+        sum = sum.wrapping_mul(U256::from(31)).wrapping_add(U256::from(points.at(i).y));
+        i += 1;
+    }
+    i = 0;
+    while i < names.len() {
+        sum = sum ^ names.at(i).hash();
+        i += 1;
+    }
+    state.made.set(sum);
+    Ok(Bytes::new(0))
+}
+
+/// Each call runs as if its sender had sent it here.
+pub fn multicall(env: &mut Env, state: &mut State, calls: Items<Bytes>) -> Outcome<Items<Bytes>> {
+    let mut out = Items::new(calls.len());
+    let mut i = 0;
+    while i < calls.len() {
+        let this = env.this();
+        if !env.delegate(state, this, calls.at(i)) {
+            return Err(env.answer());
+        }
+        out.push(env.answer());
+        i += 1;
+    }
+    Ok(out)
+}
+
+/// The list, one of its strings, and the length of all.
+pub fn strings(env: &mut Env, state: &State, a: Items<Bytes>, i: U256) -> Outcome<(Items<Bytes>, Bytes, U256)> {
+    let mut total = U256::ZERO;
+    let mut j = 0;
+    while j < a.len() {
+        total = total + U256::from(a.at(j).len() as u128);
+        j += 1;
+    }
+    if i >= U256::from(a.len() as u128) {
+        evm::refuse::out_of_range();
+    }
+    let one = a.at(i.low() as u32);
+    let one = one.slice(0, one.len());
+    Ok((a, one, total))
+}
+
+pub fn points(env: &mut Env, state: &State, a: Items<Point>, by: u128) -> Outcome<Items<Point>> {
+    let mut a = a;
+    let mut i = 0;
+    while i < a.len() {
+        let point = a.at_mut(i);
+        point.y = point.y + by;
+        i += 1;
+    }
+    Ok(a)
+}
+
+pub fn orders(env: &mut Env, state: &mut State, id: U256, a: Items<Order>) -> Outcome<(Items<Order>, U256)> {
+    let mut total = U256::ZERO;
+    let mut i = 0;
+    while i < a.len() {
+        let order = a.at(i);
+        total = total + U256::from(order.amount);
+        let mut j = 0;
+        while j < order.fees.len() {
+            total = total + order.fees.get(j);
+            j += 1;
+        }
+        i += 1;
+    }
+    state.last.set(total);
+    events::filled(env, id, &a, [[1, 2, 3], [4, 5, a.len() & 255]]);
+    Ok((a, total))
+}
+
+pub fn fixed_lists(
+    env: &mut Env,
+    state: &State,
+    a: [U256; 2],
+    b: [[u32; 3]; 2],
+    i: U256,
+) -> Outcome<([U256; 2], [[u32; 3]; 2], U256)> {
+    if i >= U256::from(3) {
+        evm::refuse::out_of_range();
+    }
+    let i = i.low() as usize;
+    let one = b[1][i] + b[0][i];
+    Ok(([a[1], a[0]], [b[1], b[0]], U256::from(one as u128)))
+}
+
+pub fn nested(
+    env: &mut Env,
+    state: &State,
+    a: Items<Words>,
+    b: Items<[U256; 2]>,
+    c: [Words; 2],
+    d: Items<Items<Words>>,
+) -> Outcome<(Items<Words>, Items<[U256; 2]>, [Words; 2], Items<Items<Words>>)> {
+    Ok((a, b, c, d))
+}
+
+pub fn flags(env: &mut Env, state: &State, a: Words, b: Words, c: Words) -> Outcome<(Words, Words, Words, U256)> {
+    let mut count = U256::ZERO;
+    let mut i = 0;
+    while i < a.len() {
+        count = count + a.get(i);
+        i += 1;
+    }
+    Ok((a, b, c, count))
+}
+
+pub fn batch(env: &mut Env, state: &State, a: Batch) -> Outcome<Batch> {
+    Ok(a)
+}
+
+pub fn batches(env: &mut Env, state: &State, a: Items<Batch>) -> Outcome<(Items<Batch>, U256)> {
+    let mut sum = U256::ZERO;
+    let mut i = 0;
+    while i < a.len() {
+        let one = a.at(i);
+        sum = sum.wrapping_add(one.id).wrapping_add(U256::from(one.corners[1].y));
+        sum = sum ^ one.names[1].hash();
+        i += 1;
+    }
+    Ok((a, sum))
+}
+
+pub fn seen(env: &mut Env, state: &mut State, a: Words, b: Point, c: [U256; 2], d: Words) -> Outcome<()> {
+    events::seen(env, &a, b, c, &d);
+    Ok(())
+}
+
+pub fn bad(env: &mut Env, state: &State, why: Items<Bytes>, corners: [Point; 2]) -> Outcome<()> {
+    Err(errors::bad(&why, corners))
+}
+
+pub fn turns(
+    env: &mut Env,
+    state: &mut State,
+    other: Address,
+    a: Items<Order>,
+    b: [U256; 2],
+) -> Outcome<(Items<Order>, [U256; 2])> {
+    i_mirror::turn(env, state, other, &a, b)
+}
+
+pub fn looks(env: &mut Env, state: &State, other: Address, a: Items<Bytes>) -> Outcome<(Items<Bytes>, Items<Point>)> {
+    i_mirror::look(env, state, other, &a)
+}
+
+pub fn many(env: &mut Env, state: &State, a: [U256; 20]) -> Outcome<[U256; 20]> {
+    let mut a = a;
+    let mut i = 0;
+    while i < 10 {
+        let other = a[19 - i];
+        a[19 - i] = a[i];
+        a[i] = other;
+        i += 1;
+    }
+    Ok(a)
+}
+
+/// More than there is room for ends the call.
+pub fn fill(env: &mut Env, state: &State, room: u32, count: u32) -> Outcome<Items<[U256; 2]>> {
+    let mut out = Items::new(room);
+    let mut i = 0;
+    while i < count {
+        out.push([U256::from(i as u128), U256::ONE]);
+        out.at_mut(i / 2)[1] = U256::from(count as u128);
+        i += 1;
+    }
+    Ok(out)
+}
+
+pub fn keep(env: &mut Env, state: &mut State, owner: Address, fee: U256, paused: bool, delta: I256) -> Outcome<()> {
+    state.owner.set(owner.bits());
+    state.paused.set(U256::from(paused as u128));
+    state.fee.set(fee);
+    state.delta.set_signed(delta);
+    Ok(())
+}
+
+pub fn kept(env: &mut Env, state: &State) -> Outcome<(Address, u32, bool, i64)> {
+    let paused = state.paused.get() != U256::ZERO;
+    Ok((Address::of(state.owner.get()), state.fee.get().low() as u32, paused, state.delta.get_signed().low() as i64))
+}
+
+pub fn keep_for(env: &mut Env, state: &mut State, id: U256, a: U256, b: U256, c: U256) -> Outcome<()> {
+    let entry = state.entries.at_mut(id);
+    entry.d.set(a);
+    entry.c.set(c);
+    entry.b.set(b);
+    entry.a.set(a);
+    Ok(())
+}
+
+pub fn kept_for(env: &mut Env, state: &State, id: U256) -> Outcome<(u64, u128, U256, u64, U256)> {
+    let entry = state.entries.at(id);
+    Ok((entry.a.get().low() as u64, entry.b.get().low(), entry.c.get(), entry.d.get().low() as u64, state.last.get()))
+}

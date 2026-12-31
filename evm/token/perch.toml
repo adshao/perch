@@ -1,3 +1,4 @@
+perch = "0.1"
 name = "token"
 interface = "interface/IToken.sol"
 contract = "IToken"

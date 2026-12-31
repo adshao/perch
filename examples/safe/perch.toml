@@ -1,3 +1,4 @@
+perch = "0.1"
 name = "safe"
 interface = "interface/ISafe.sol"
 contract = "ISafe"

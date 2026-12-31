@@ -1,0 +1,33 @@
+{
+ "series": "0.1",
+ "projects": {
+  "evm/token": {
+   "source": "404973c6857925dafdc4334e3b20571013f6c984a2fdb26e424e29da9b9a4084",
+   "code": {
+    "IToken": "0a3334835de4413515bac6b7ab917b38bc1f95ff77b891f0f360a03d487be56e"
+   }
+  },
+  "evm/tool/test": {
+   "source": "3c737bcdc1551c0b74f4f74bf98260a80e75afb22ee07ec42c7cd4d7fc95ba28",
+   "code": {
+    "ISample": "bc6ff52c790b0a166453b96b1c49cc87763fe2f7b5646b46a58f66877bce2d78",
+    "ISampleFar": "bbf55adb16c9544a664860e8f812e0b87fc116e88e9ab030cf8705061d65903b",
+    "ISampleFurther": "31469abd6017ed1879a120165d877c38e182b658e2769fcd51fb248ebc2639c0"
+   }
+  },
+  "evm/tool/lists": {
+   "source": "1d359241c452764d098685a1a2be2bc73faa2aadd6557f3c03185ae36f4e00a2",
+   "code": {
+    "ILists": "87fc5f6cdb12e936b5dfafb0791255c92e263d789111ebebc8e2b4b7d92f2a23",
+    "IListsFar": "0d7596ae4e68c05a0ce6c2039746aad80e76a40c3ddb6f99dc68bc965db9bdf0",
+    "IListsFurther": "964e2caaa0901e737e3e418db80bd199825cb32bd51cefc8388e2056062d8723"
+   }
+  },
+  "examples/safe": {
+   "source": "bbf35648fa80047726fc6eccf083393f3178801c707cb14832bc00c84d3f3261",
+   "code": {
+    "ISafe": "03f548aec0adfa8df9b80b1aa9ceff898b5763182160acc2b8df1b84f6e74b44"
+   }
+  }
+ }
+}

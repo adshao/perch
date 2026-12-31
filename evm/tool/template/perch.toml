@@ -1,3 +1,4 @@
+perch = "SERIES"
 name = "PROJECT"
 interface = "interface/ICounter.sol"
 contract = "ICounter"

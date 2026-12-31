@@ -7,5 +7,5 @@ cd "$(dirname "$0")/../.."
 bash upstream/fetch.sh
 # No files that macOS adds, and nothing that Cargo made.
 COPYFILE_DISABLE=1 tar c --no-xattrs --exclude antt/target LICENSE NOTICE CHANGES.md antt rattle x86-model evm/export/Dockerfile |
-  docker build --platform linux/amd64 --build-arg JOBS="${JOBS:-4}" -t perch -f evm/export/Dockerfile -
+  docker build --platform linux/amd64 --label "org.getperch.rattle=$(python3 evm/tool/version.py)" --build-arg JOBS="${JOBS:-4}" -t perch -f evm/export/Dockerfile -
 docker run -d --init --platform linux/amd64 --name "${RATTLE_CONTAINER:-perch}" perch

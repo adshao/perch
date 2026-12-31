@@ -17,7 +17,7 @@ To write a contract, use [the perch tool](../tool/README.md), which calls this c
 
 ## What it can't compile
 
-Recursion, trait objects, function pointers, statics that the code reads at run time, floats, and structs that mix storage with plain values. Each of these stops it with a message.
+Recursion, trait objects, function pointers, statics that the code reads at run time, floats, structs that mix storage with plain values, and lists of values that do something when they are dropped. Each of these stops it with a message.
 
 ## Checks
 

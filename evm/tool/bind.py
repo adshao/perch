@@ -31,7 +31,9 @@ def snake(name):
 class Type:
     """A Solidity type: its name in Rattle, how many words its head has, and whether a tail follows.
 
-    A struct with a part of any length is in the tail, where its own head has `inner` words."""
+    A struct or a list of fixed length that has a part of any length is in the tail, where its own head has `inner`
+    words. The kinds of lists are `words`, whose items are numbers, `items`, with an `item` of another type, and
+    `array`, of which there are `count`."""
 
     kind: str
     rattle: str
@@ -40,10 +42,27 @@ class Type:
     parts: tuple = ()
     signed: bool = False
     inner: int = 0
+    # Whether a list's values are at the left of their words.
+    left: bool = False
+    item: "Type | None" = None
+    count: int = 0
 
     @property
     def dynamic(self):
-        return self.kind in ("string", "words") or self.inner > 0
+        return self.kind in ("string", "words", "items") or self.inner > 0
+
+    @property
+    def head(self):
+        """How many words the value itself has, wherever they are."""
+        return self.inner or self.words
+
+    def pieces(self):
+        """What a struct or a list of fixed length is made of: how to name each part, and where it is after the start."""
+        parts = self.parts if self.kind == "struct" else ((i, self.item) for i in range(self.count))
+        at = 0
+        for name, part in parts:
+            yield f".{name}" if self.kind == "struct" else f"[{name}]", part, at
+            at += 32 * part.words
 
 
 def signature(item):
@@ -56,17 +75,12 @@ class Binding:
     """One interface."""
 
     def __init__(self, name, abi, loose=False):
-        self.name, self.abi, self.structs, self.loose = name, abi, {}, loose
+        self.name, self.abi, self.structs, self.loose, self.lists = name, abi, {}, loose, {}
 
     def type(self, item):
         name = item["type"]
-        if name.endswith("[]"):
-            inner = self.type(item | {"type": name[:-2]})
-            if inner.kind not in ("uint", "int", "address") and (inner.kind, inner.bits) != ("bytes", 256):
-                raise Unsupported(f"{self.name}: lists of {name[:-2]} aren't supported yet")
-            return Type("words", "Words", bits=inner.bits, signed=inner.kind == "int")
         if name.endswith("]"):
-            raise Unsupported(f"{self.name}: {name} isn't supported yet")
+            return self.list(item)
         if name == "address":
             return Type("address", "Address", bits=160)
         if name == "bool":
@@ -86,6 +100,25 @@ class Binding:
             return Type("int", f"i{size}" if size < 256 else "I256", bits=bits)
         raise Unsupported(f"{self.name}: {name} isn't supported yet")
 
+    def list(self, item):
+        """A list, whose items have the type without the last brackets."""
+        name, _, count = item["type"][:-1].rpartition("[")
+        inner = self.type(item | {"type": name, "internalType": item.get("internalType", "").rpartition("[")[0]})
+        if count:
+            count = int(count)
+            made = Type("array", f"[{inner.rattle}; {count}]", item=inner, count=count)
+            if inner.dynamic:
+                made.inner = count * inner.words
+            else:
+                made.words = count * inner.words
+            return made
+        if inner.kind in ("uint", "int", "address", "bool", "bytes"):
+            if self.loose and inner.kind in ("bool", "bytes") and inner.bits < 256:
+                raise Unsupported(f"{self.name}: with `loose`, lists of {name} aren't supported yet")
+            left = inner.kind == "bytes" and inner.bits < 256
+            return Type("words", "Words", bits=inner.bits, signed=inner.kind == "int", left=left)
+        return Type("items", f"Items<{inner.rattle}>", item=inner)
+
     def struct(self, item):
         name = item["internalType"].split()[-1].split(".")[-1]
         parts = tuple((snake(c["name"]), self.type(c)) for c in item["components"])
@@ -97,20 +130,22 @@ class Binding:
 
     # Decoding and encoding.
 
-    def decode(self, t, source, start, at):
-        """An expression for the value whose head is `at` bytes after the start."""
-        here = after(start, at)
-        if t.kind == "struct":
+    def decode(self, t, source, start, here):
+        """An expression for the value whose head is `here`. Offsets in it count from `start`."""
+        if t.kind in ("struct", "array"):
+            before = ""
             if t.inner:
                 fresh = f"start_{here}".replace(" + ", "_")
-                inside = f"let {fresh} = abi::inside({source}, {start}, {here}, {t.inner})?;"
-                parts = [self.field(name, part, source, fresh, i) for name, part, i in placed(t.parts)]
-                return f"{{ {inside} {t.rattle} {{ {', '.join(parts)} }} }}"
-            out = []
-            for name, part in t.parts:
-                out.append(f"{name}: {self.decode(part, source, start, at)}")
-                at += 32 * part.words
-            return f"{t.rattle} {{ {', '.join(out)} }}"
+                before = f"let {fresh} = abi::inside({source}, {start}, {here}, {t.inner})?; "
+                start = here = fresh
+            parts = [(name, self.decode(part, source, start, after(here, at))) for name, part, at in t.pieces()]
+            if t.kind == "struct":
+                made = f"{t.rattle} {{ {', '.join(f'{name[1:]}: {x}' for name, x in parts)} }}"
+            else:
+                made = f"[{', '.join(x for _, x in parts)}]"
+            return f"{{ {before}{made} }}" if before else made
+        if t.kind == "items":
+            return f"take_{self.list_number(t)}({source}, {start}, {here})?"
         if self.loose and t.bits < 256 and t.kind != "words":
             return self.cut(t, f"{source}.word({here})")
         if t.kind in ("address", "bool"):
@@ -121,7 +156,7 @@ class Binding:
             place = f"{source}, {start}, {here}"
             if self.loose and t.bits < 256:
                 return f"abi::words({place}, 256)?.cut({t.bits}, {str(t.signed).lower()})"
-            return f"abi::{'signed_' if t.signed else ''}words({place}, {t.bits})?"
+            return f"abi::{'signed_' if t.signed else 'leading_' if t.left else ''}words({place}, {t.bits})?"
         if t.bits == 256:
             return f"I256::of({source}.word({here}))" if t.kind == "int" else f"{source}.word({here})"
         function = {"uint": "unsigned", "int": "signed", "bytes": "leading"}[t.kind]
@@ -129,9 +164,6 @@ class Binding:
         if t.rattle in ("U256", "I256"):
             return out
         return f"{out}.low()" + ("" if t.rattle in ("u128", "i128") else f" as {t.rattle}")
-
-    def field(self, name, part, source, start, at):
-        return f"{name}: {self.decode(part, source, start, at)}"
 
     def cut(self, t, x):
         """The value of a word whose surplus bits don't count, as Solidity took it before 0.8."""
@@ -161,9 +193,9 @@ class Binding:
 
     def flat(self, t, x):
         """The words of a value without tail."""
-        if t.kind != "struct":
+        if t.kind not in ("struct", "array"):
             return [self.word(t, x)]
-        return [w for name, part in t.parts for w in self.flat(part, f"{x}.{name}")]
+        return [w for name, part, _ in t.pieces() for w in self.flat(part, x + name)]
 
     def encode(self, values, selector=None):
         """Statements that leave the encoded values in `out`."""
@@ -183,14 +215,62 @@ class Binding:
                     out.append(f"out.set_word({at}, {word});")
                     at += 32
                 continue
-            if t.inner:
-                out += self.nested(t, x, start, at, tail)
-                at, tail = at + 32, "tail"
-                continue
-            call = f"abi::put_{'string' if t.kind == 'string' else 'words'}(&mut out, {start}, {at}, {tail}, &{x});"
-            out.append(call if x == dynamic[-1] else f"let tail = {call}")
+            put = self.nested(t, x, start, at, tail)
+            if x == dynamic[-1] and len(put) == 1:
+                put = [put[0].removeprefix("let tail = ")]
+            out += put
             at, tail = at + 32, "tail"
         return out
+
+    def list_number(self, t):
+        """The number of the functions for a kind of list of anything but numbers. They are written when first needed."""
+        key = repr(t)
+        if key in self.lists:
+            return self.lists[key][0]
+        n = len(self.lists) + 1
+        self.lists[key] = n, made = n, []
+        size = 32 * t.item.words
+        loop = ["let mut i = 0;", "while i < list.len() {"]
+        made.append(
+            function(
+                f"fn take_{n}<S: abi::Source>(from: &S, start: u32, at: u32) -> Outcome<{t.rattle}>",
+                [
+                    f"let (first, count) = abi::list(from, start, at, {size})?;",
+                    "let mut list = Items::new(count);",
+                    "let mut at = first;",
+                    "let mut i = 0;",
+                    "while i < count {",
+                    f"    list.push({self.decode(t.item, 'from', 'first', 'at')});",
+                    f"    at += {size};",
+                    "    i += 1;",
+                    "}",
+                    "Ok(list)",
+                ],
+                f"The `{t.rattle}` whose place is written here",
+            )
+        )
+        if t.item.dynamic:
+            body = [f"let mut size = 32 + {size} * list.len();", *loop, "    let item = list.at(i);"]
+            body += [f"    size += {' + '.join(self.room(t.item, 'item'))};", "    i += 1;", "}", "size"]
+            made.append(function(f"fn room_{n}(list: &{t.rattle}) -> u32", body, f"How many bytes `{t.rattle}` takes"))
+        body = [
+            "out.set_word(at, U256::from((tail - start) as u128));",
+            "out.set_word(tail, U256::from(list.len() as u128));",
+            "let first = tail + 32;",
+            "let mut at = first;",
+            f"let mut next = first + {size} * list.len();",
+            *loop,
+            "    let item = list.at(i);",
+            *("    " + line for line in self.piece(t.item, "item", "first", "at", "next", "&mut *out")),
+            *(["    next = tail;"] if t.item.dynamic else []),
+            f"    at += {size};",
+            "    i += 1;",
+            "}",
+            "next",
+        ]
+        head = f"fn put_{n}(out: &mut Bytes, start: u32, at: u32, tail: u32, list: &{t.rattle}) -> u32"
+        made.append(function(head, body, f"Write `{t.rattle}` at `tail`, and its place at `at`. Gives the next tail"))
+        return n
 
     def room(self, t, x):
         """How many bytes the tail of a value has."""
@@ -198,29 +278,31 @@ class Binding:
             return [f"32 + abi::padded({x}.len())"]
         if t.kind == "words":
             return [f"32 + {x}.bytes().len()"]
+        if t.kind == "items":
+            n = self.list_number(t)
+            return [f"room_{n}(&{x})" if t.item.dynamic else f"32 + {32 * t.item.words} * {x}.len()"]
         if t.inner:
-            return [str(32 * t.inner), *(r for name, part in t.parts for r in self.room(part, f"{x}.{name}"))]
+            return [str(32 * t.inner), *(r for name, part, _ in t.pieces() for r in self.room(part, x + name))]
         return []
 
-    def nested(self, t, x, start, at, tail):
-        """Put a struct with parts of any length at the tail, and leave the next tail in `tail`."""
+    def nested(self, t, x, start, at, tail, to="&mut out"):
+        """Put a value that has a tail there, and leave the next tail in `tail`."""
         x = x.removeprefix("&")
+        if t.kind in ("string", "words", "items"):
+            put = f"put_{self.list_number(t)}" if t.kind == "items" else f"abi::put_{t.kind}"
+            return [f"let tail = {put}({to}, {start}, {at}, {tail}, &{x});"]
         inner = f"inner_{at}".replace(" + ", "_")
         out = [f"let {inner} = {tail};", f"out.set_word({at}, U256::from(({inner} - {start}) as u128));"]
         out.append(f"let tail = {inner} + {32 * t.inner};")
-        for name, part, i in placed(t.parts):
-            place = after(inner, i)
-            if part.inner:
-                out += self.nested(part, f"{x}.{name}", inner, place, "tail")
-            elif part.dynamic:
-                kind = "string" if part.kind == "string" else "words"
-                out.append(f"let tail = abi::put_{kind}(&mut out, {inner}, {place}, tail, &{x}.{name});")
-            else:
-                for word in self.flat(part, f"{x}.{name}"):
-                    out.append(f"out.set_word({place}, {word});")
-                    i += 32
-                    place = after(inner, i)
+        for name, part, i in t.pieces():
+            out += self.piece(part, x + name, inner, after(inner, i), "tail", to)
         return out
+
+    def piece(self, t, x, start, at, tail, to):
+        """Put a part of something in a tail."""
+        if t.dynamic:
+            return self.nested(t, x, start, at, tail, to)
+        return [f"out.set_word({after(at, 32 * i)}, {word});" for i, word in enumerate(self.flat(t, x))]
 
     # Parts of the module.
 
@@ -259,15 +341,27 @@ class Binding:
             return types, types[0].rattle
         return types, "(" + ", ".join(t.rattle for t in types) + ")"
 
+    def topic(self, t, x):
+        """What an event has for an indexed value: the hash of what doesn't fit in a word."""
+        if t.kind == "string":
+            return f"{x}.hash()"
+        if t.kind == "words":
+            return f"{x}.bytes().hash()"
+        if t.dynamic:
+            raise Unsupported(f"{self.name}: an indexed {t.rattle} isn't supported yet")
+        if t.kind not in ("struct", "array"):
+            return self.word(t, x)
+        words = self.flat(t, x)
+        put = " ".join(f"flat.set_word({32 * i}, {word});" for i, word in enumerate(words))
+        return f"{{ let mut flat = Bytes::new({32 * len(words)}); {put} flat.hash() }}"
+
     def event(self, name, item):
         names = self.names(item["inputs"])
         values = [(self.type(i), n, i["indexed"]) for i, n in zip(item["inputs"], names)]
         topics = []
         for t, x, indexed in values:
             if indexed:
-                if t.kind in ("words", "struct"):
-                    raise Unsupported(f"{self.name}: an indexed {t.rattle} isn't supported yet")
-                topics.append(f"{x}.hash()" if t.kind == "string" else self.word(t, x))
+                topics.append(self.topic(t, x))
         if not item.get("anonymous"):
             topics.insert(0, constant(self.hash(item)))
         body = self.encode([(t, x) for t, x, indexed in values if not indexed])
@@ -293,7 +387,7 @@ class Binding:
             body.append(f"abi::need(env, 4, {sum(t.words for t in types)})?;")
         at = 0
         for t, x in zip(types, names):
-            body.append(f"let {x} = {self.decode(t, 'env', 4, at)};")
+            body.append(f"let {x} = {self.decode(t, 'env', 4, 4 + at)};")
             at += 32 * t.words
         call = f"crate::contract::{name}({', '.join(['env', 'state', *names])})?"
         types, _ = self.results(item)
@@ -430,6 +524,7 @@ class Binding:
             parts += [self.part("codes", [code(*c) for c in codes])]
         else:
             parts += [self.caller(n, i) for n, i in self.of("function")]
+        parts += [text for _, made in self.lists.values() for text in made]
         same = [name for name, fields in self.structs.items() if dict(shared).get(name) == fields]
         for name, fields in self.structs.items():
             if name in same:
@@ -438,6 +533,8 @@ class Binding:
             derived = "Drop" if any(t.dynamic for _, t in fields) else "Clone, Copy"
             parts.insert(0, f"#[derive({derived})]\npub struct {name} {{\n{lines}}}\n")
         uses = ["use evm::abi::{self, Outcome, Words};", "use evm::{Address, Bytes, Env, I256, U256};"]
+        if any("Items" in p for p in parts):
+            uses.append("use evm::Items;")
         if own:
             uses.insert(0, "use crate::contract::State;")
         # The contract's own interface has them already.
@@ -460,15 +557,11 @@ CREATE_PART = "pub fn create_part(env: &mut Env, state: &mut State) -> Outcome<B
 
 def after(start, at):
     """The sum of a number or name and a number."""
-    return start + at if isinstance(start, int) else f"{start} + {at}" if at else start
-
-
-def placed(parts):
-    """The parts of a struct, each with how far after the struct's start it is."""
-    at = 0
-    for name, part in parts:
-        yield name, part, at
-        at += 32 * part.words
+    if isinstance(start, int):
+        return start + at
+    name, _, more = start.partition(" + ")
+    at += int(more or 0)
+    return f"{name} + {at}" if at else name
 
 
 def address_of(part, number):

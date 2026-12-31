@@ -10,7 +10,9 @@
 | `bool` | `bool` |
 | `bytes4`, `bytes32` | `U256`, with the bytes at the top, as in the EVM |
 | `string`, `bytes` | `Bytes` |
-| `uint256[]`, `address[]`, `bytes32[]` | `Words`: `len`, `get(i)`, `set(i, x)`, `Words::new(count)` |
+| Lists of numbers, `address`, `bool` or `bytes32` | `Words`: `len`, `get(i)`, `set(i, x)`, `Words::new(count)`. Each item is a `U256` |
+| Lists of anything else: `string[]`, `Order[]`, `uint256[][]` | `Items<Bytes>`, `Items<Order>`, `Items<Words>`: `len`, `at(i)`, `at_mut(i)`, `Items::new(room)`, `push(x)` |
+| `uint256[2]`, `Point[2]` | `[U256; 2]`, `[Point; 2]` |
 | `enum` | The number, of the smallest type with room (`u32`) |
 | `struct Point` | `crate::abi::Point`, with fields in snake case |
 | Several results | A tuple: `Outcome<(U256, Address)>` |
@@ -27,13 +29,48 @@ The fields of `State` take slots in order, as in Solidity.
 |---|---|
 | `Slot` | One word: `get()`, `set(x)` |
 | `Halves` | Two `u128` in one word: `first()`, `second()`, `set(a, b)`, `set_first(a)`, `set_second(b)` |
+| `Packed<AT, BITS>` | A number of `BITS` bits that shares its slot, with `AT` bits below it: `get()`, `set(x)`, `get_signed()`, `set_signed(x)` |
 | `Map<V>` | `at(key)` to read, `at_mut(key)` to write. The key is a `U256`: `who.bits()`. `Map<Map<Slot>>` works |
 | `List<V>` | `len()`, `at(i)`, `at_mut(i)`, `push()`, and `pop()` for words |
 | `Row<V, N>` | Solidity's `V[N]`: `at(i)`, `at_mut(i)` |
 | `Text` | A string: `get()`, `set(&bytes)`, `len()` |
 | A struct of these | Needs `impl evm::Stored`, with `empty()` for each field |
 
-Pack smaller values by hand, in a `Slot`: `word.part(at, bits)` and `word.with_part(at, bits, x)`, where `at` counts bits from the lowest.
+Small numbers share a slot as in Solidity, the first one lowest. The first has `AT` 0, and the others follow it in the struct:
+
+```rattle
+pub struct State {
+    pub owner: Packed<0, 160>,
+    pub fee: Packed<160, 24>,
+    pub paused: Packed<184, 8>,
+    pub total: Slot,
+}
+
+state.fee.set(U256::from(30));
+let paused = state.paused.get() != U256::ZERO;
+```
+
+`set` ends the call with an overflow if the number doesn't fit. The compiler refuses numbers that overlap. A `bool` takes 8 bits, and an `address` 160. To write several at once with one SSTORE, use a `Slot` with `word.part(at, bits)` and `word.with_part(at, bits, x)`.
+
+## Lists of strings, structs and lists
+
+```rattle
+pub fn multicall(env: &mut Env, state: &mut State, calls: Items<Bytes>) -> Outcome<Items<Bytes>> {
+    let mut out = Items::new(calls.len());
+    let mut i = 0;
+    while i < calls.len() {
+        let this = env.this();
+        if !env.delegate(state, this, calls.at(i)) {
+            return Err(env.answer());
+        }
+        out.push(env.answer());
+        i += 1;
+    }
+    Ok(out)
+}
+```
+
+`Items::new(n)` has no items yet, and room for `n`. One more `push` than that ends the call. `at(i)` gives a reference. An item can't be taken out, so copy bytes with `x.slice(0, x.len())`. Pass lists to `events`, `errors` and other contracts as `&list`.
 
 ## What a contract can ask
 
@@ -70,6 +107,7 @@ if !paid {
 
 | Setting | Meaning |
 |---|---|
+| `perch` | The version that the project is for. If `perch build` refuses it, ask the user before you change it: the bytecode may change, and every proof has to run again |
 | `name`, `interface`, `contract` | The crate's name, the Solidity file or files, and which interface the contract has |
 | `constructor` | `"(address owner, uint256 supply) payable"`. `create` gets these arguments |
 | `calls` | Interfaces of other contracts |
@@ -83,4 +121,4 @@ if !paid {
 
 ## What doesn't work
 
-Recursion, trait objects, function pointers, floats, lists of structs or of strings, and lists of a fixed length in an interface. `perch build` stops with a message that names the first one.
+Recursion, trait objects, function pointers and floats. In an interface: functions as values, and indexed structs or lists of an event that have parts of any length. `perch build` stops with a message that names the first one.

@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
 # Rattle's compiler, built from this repository. The build takes hours. See evm/export/image.sh.
-FROM ubuntu:24.04 AS tools
+FROM ubuntu:24.04@sha256:008173c23f95b170204355c12626cb5a965d779a7e1283b09e9cffbb1bf33ca3 AS tools
 RUN apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -qq -y --no-install-recommends \
       ca-certificates curl gcc g++ libc6-dev git unzip python3 \
     && rm -rf /var/lib/apt/lists/*

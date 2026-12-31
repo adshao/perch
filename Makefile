@@ -33,6 +33,8 @@ check-rattle:
 	bash evm/export/run.sh lockvault
 
 check-tool:
+	python3 evm/tool/bytes.py
+	python3 evm/tool/refused.py
 	bash evm/tool/check.sh
 	python3 evm/tool/perch.py prove evm/token
 	python3 evm/token/plant.py
