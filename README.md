@@ -10,7 +10,7 @@ Perch is a Rust-like language for smart contracts, and a prover for rules about 
 - **Little to trust**: two independent kernels check each proof. The compiler, the scripts that search for proofs and the AI that writes them can all be wrong without a false rule passing.
 - **For any contract**: new ones are written in Rattle, a language like Rust. For those in Solidity, also when they are on the chain already, the bytecode is enough.
 
-We built Perch because AI writes more and more code, faster than people can read it, while contracts hold money and are hard to change once they are deployed. Tests cover the calls that somebody thought of. A rule such as “nobody else can lower your deposit” is short enough for a person to read, and a machine can check its proof. Such proofs used to take experts a long time. Now AI can write them.
+Perch is [Rattle](https://github.com/anthropics/rattle) for EVM smart contracts. We built it because formal verification is key to correct and safe code when AI writes most of it. AI writes faster than people can read, while contracts hold money and are hard to change once they are deployed. Tests cover the calls that somebody thought of. A rule such as “nobody else can lower your deposit” is short enough for a person to read, and a machine can check its proof. Such proofs used to take experts a long time. Now AI can write them.
 
 > [!WARNING]
 > This is a research prototype without a security audit. Don't use it as the only protection for funds.
