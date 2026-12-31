@@ -1,16 +1,16 @@
 # Perch
 
-**The contract language and prover for the EVM in the AI era.**
+**Rattle for EVM smart contracts.**
 
 [getperch.org](https://getperch.org) · [Guide](https://getperch.org/docs/) · [Skill for agents](skills/perch/SKILL.md)
 
-Perch is a Rust-like language for smart contracts, and a prover for rules about them. You set the rules, and AI writes the code and the proofs. It has these goals:
+[Rattle](https://github.com/anthropics/rattle) is a Rust-like language for code that comes with a mathematical proof. Perch brings it to the EVM, with a compiler, a contract library and proofs about the bytecode. You set the rules, and AI writes the code and the proofs. It has these goals:
 
 - **Correctness**: a rule is proved of the EVM bytecode that runs on the chain, for every caller, every input and every state that it covers. Each proof says what it assumes.
 - **Little to trust**: two independent kernels check each proof. The compiler, the scripts that search for proofs and the AI that writes them can all be wrong without a false rule passing.
 - **For any contract**: new ones are written in Rattle, a language like Rust. For those in Solidity, also when they are on the chain already, the bytecode is enough.
 
-Perch is [Rattle](https://github.com/anthropics/rattle) for EVM smart contracts. We built it because formal verification is key to correct and safe code when AI writes most of it. AI writes faster than people can read, while contracts hold money and are hard to change once they are deployed. Tests cover the calls that somebody thought of. A rule such as “nobody else can lower your deposit” is short enough for a person to read, and a machine can check its proof. Such proofs used to take experts a long time. Now AI can write them.
+We built Perch because formal verification is key to correct and safe code when AI writes most of it. AI writes faster than people can read, while contracts hold money and are hard to change once they are deployed. Tests cover the calls that somebody thought of. A rule such as “nobody else can lower your deposit” is short enough for a person to read, and a machine can check its proof. Such proofs used to take experts a long time. Now AI can write them.
 
 > [!WARNING]
 > This is a research prototype without a security audit. Don't use it as the only protection for funds.
