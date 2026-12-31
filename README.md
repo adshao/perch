@@ -19,6 +19,17 @@ Tests cover the calls that somebody thought of. With Perch you write the rules t
 
 `perch rules` asks fixed questions, and most flaws are elsewhere. In two [blind tests](evm/lifter/BLIND.md) with ten contracts each that had lost money, it led to the flaw in two of the first ten and in none of the second. A good report doesn't mean that a contract is safe.
 
+## Next to the tools you have
+
+| | With Perch |
+| --- | --- |
+| Solidity | Keep it. Perch proves rules about the bytecode that it compiles to. For new contracts there is also Rattle |
+| Foundry | Use both. Forge checks the calls that it tries, and Perch proves all of them |
+| Certora, Halmos and others | The same kind of tool. Solvers do more by themselves and show an example when a rule is wrong. Perch has a written proof that two kernels check, so no solver has to be trusted |
+| Audits | Use both. Auditors also see what no rule covers |
+
+[The full comparison](https://getperch.org/docs/compare.html) says when another tool fits better.
+
 ## Start
 
 You need [rustup](https://rustup.rs), Python 3.11 or later and [Foundry](https://getfoundry.sh).
