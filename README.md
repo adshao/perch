@@ -49,7 +49,7 @@ export PATH="$PWD/bin:$PATH"
 perch rules path/to/out/MyContract.json
 ```
 
-To write contracts you also need Rattle's compiler. It runs in Docker, and building it takes hours and about 16 GiB of memory:
+To write contracts you also need Rattle's compiler. It runs in Docker, and building it takes hours (about 7 on a Mac with Apple silicon) and about 16 GiB of memory:
 
 ```sh
 make image

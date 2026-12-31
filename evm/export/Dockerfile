@@ -16,9 +16,23 @@ COPY antt/rust-toolchain.toml /work/antt/
 WORKDIR /work/antt
 RUN rustup toolchain install --profile minimal && rustup target add x86_64-unknown-linux-musl
 
-FROM tools
+# Rattle as Anthropic published it, without this project's changes.
+FROM tools AS published
 COPY . /work
+RUN cd /work && git apply -R --whitespace=nowarn upstream/perch.patch && rm -rf upstream evm LICENSE NOTICE CHANGES.md
+
+# AnTT can only build the published compiler: the proofs of the small backend that it uses for this don't know the
+# integers of 256 bits that the changes add. So the published compiler builds the changed one.
+# Docker keeps the first and longest step when only the changes differ.
+FROM tools
+COPY --from=published /work /work
 WORKDIR /work/rattle
 ARG JOBS=4
-RUN JOBS=$JOBS ./bootstrap.sh
+RUN JOBS=$JOBS ./bootstrap.sh && rm -rf build/stage*
+COPY LICENSE NOTICE CHANGES.md upstream/perch.patch /work/
+RUN (cd /work && git apply --whitespace=nowarn perch.patch) && ./bootstrap.sh build/rattle && rm -rf build/stage*
+# evm/compiler/mir.sh uses the compiler and the libraries' interfaces from here.
+RUN bazel build --jobs=$JOBS //:bootstrapped \
+    && bazel build --jobs=$JOBS --output_groups=code //library/core //library/std \
+    && cd bazel-out/k8-fastbuild/bin && ls rattle library/core/core.rti library/core/core.rtc library/std/std.rti library/std/std.rtc
 CMD ["sleep", "infinity"]
