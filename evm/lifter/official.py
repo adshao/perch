@@ -33,6 +33,9 @@ from core import ROOT, TOOLS  # noqa: E402
 SEEN = 4096
 # What is too long for AnTT at first may take so many times as much, with so few cases at once.
 MORE, FEW = 40, 8
+# What is still too long is asked in pieces. Each is about the whole run, but compares only so many bytes of what others are
+# given with a request, or those of one request. Together they compare all. AnTT doesn't compute what nothing asks for.
+PIECE = 250_000
 
 HEAD = """from Prim.Native.Nat use ℕ, zero, suc, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌%◌, ◌^◌
 from lifter.Machine use Code, State, at, ended, failed, len, nth, run
@@ -63,6 +66,8 @@ same _ _ = false
 -- What another contract did when it was asked for something, and what it was asked for.
 record Reply : Type 0 where
   asked : List ℕ
+  -- Whether the bytes that it was given are compared too. They are last in `asked` then.
+  whole : Bool
   result : ℕ
   size : ℕ
   bytes : ℕ
@@ -79,7 +84,7 @@ calls rs r c = go (nth c.rest rs)
   where
     go : Option Reply → Answer ℕ
     go none = wrong c
-    go (some q) = cond (same (r.kind ∷ r.gas ∷ r.target ∷ r.value ∷ r.size ∷ r.input ∷ r.salt ∷ []) q.asked)
+    go (some q) = cond (same (r.kind ∷ r.gas ∷ r.target ∷ r.value ∷ r.size ∷ r.salt ∷ cond q.whole (r.input ∷ []) []) q.asked)
       (record { result = q.result; size = q.size; bytes = bytes_of q.size q.bytes;
         chain = record { storage = look q.stored c.storage; transient = look q.passing c.transient; logs = q.said ++ c.logs; rest = suc c.rest } })
       (wrong c)
@@ -172,22 +177,36 @@ def logs(some):
     return listed(f"record {{ topics = {listed(t)}; size = {len(x)}; bytes = {packed(x)} }}" for _, t, x in some)
 
 
-def reply(call):
-    asked, result, back, stored, passing, said = call
+def reply(call, whole=True):
+    (kind, gas, target, value, size, given, salt), result, back, stored, passing, said = call
+    asked = [kind, gas, target, value, size, salt, *([given] if whole else [])]
     return (
-        f"record {{ asked = {listed(asked)}; result = {result}; size = {len(back)}; bytes = {packed(back)}; "
+        f"record {{ asked = {listed(asked)}; whole = {str(whole).lower()}; result = {result}; size = {len(back)}; bytes = {packed(back)}; "
         f"stored = {places(stored)}; passing = {places(passing)}; said = {logs(said)} }}"
     )
 
 
-def case(note):
-    """What AnTT is asked about this call: its two sides, and whether its last instruction is compared too."""
+def pieces(note):
+    """Which requests to compare whole in each piece, if one isn't enough."""
+    out, size = [set()], 0
+    for i, (asked, *_) in enumerate(note.calls):
+        if out[-1] and size + asked[4] > PIECE:
+            out.append(set())
+            size = 0
+        out[-1].add(i)
+        size += asked[4]
+    return out if len(out) > 1 else []
+
+
+def case(note, whole=None):
+    """What AnTT is asked about this call: its two sides, and whether its last instruction is compared too. `whole` has the
+    requests whose bytes are compared, if not all are."""
     n, kind, back = note, *note.end
     room, heard, keys, passing = min(len(n.memory), SEEN), min(len(n.reply), SEEN), sorted(n.final), sorted(n.final_transient)
     given = (
         f"record {{ size = {len(n.code)}; code = {packed(n.code)}; input_size = {len(n.input)}; input = {packed(n.input)}; caller = {n.caller}; "
         f"value = {n.value}; self = {n.self}; reads = {str(n.static).lower()}; stored = {places(n.storage)}; passing = {places(n.transient)}; "
-        f"replies = {listed(map(reply, n.calls))}; looks = {listed(f'({listed(k)}, {x})' for k, x in n.asked.items())}; "
+        f"replies = {listed(reply(x, whole is None or i in whole) for i, x in enumerate(n.calls))}; looks = {listed(f'({listed(k)}, {x})' for k, x in n.asked.items())}; "
         f"codes = {listed(f'({listed(k)}, ({len(x)}, {packed(x)}))' for k, x in n.codes.items())}; "
         f"hashed = {listed(f'({listed(k)}, {x})' for k, x in n.hashes.items())}; room = {room}; heard = {heard}; "
         f"keys = {listed(keys)}; passing_keys = {listed(passing)} }}"
@@ -200,10 +219,10 @@ def case(note):
     for _, topics, x in n.said:
         want += [len(topics), *topics, len(x), packed(x)]
     # The model doesn't count gas, and it has CLZ, which came after Cancun.
-    whole = kind != "no gas" and last != 0x1E
-    if whole:
+    ends = kind != "no gas" and last != 0x1E
+    if ends:
         want += {"gave": [1, len(back), packed(back), len(n.calls)], "reverted": [0, len(back), packed(back)]}.get(kind) or ([0, 0, 0] if kind == "not allowed" or last == 0xFE else [2])
-    return f"{n.steps - 1} {int(whole)}", given, listed(want), whole, n.steps
+    return f"{n.steps - 1} {int(ends)}", given, listed(want), ends, n.steps
 
 
 def study(work):
@@ -232,7 +251,7 @@ def study(work):
                         continue
                     how, given, want, whole, n = case(note)
                     key = hashlib.sha256(f"{how}{given}{want}".encode()).digest()
-                    cases.setdefault(key, (how, given, want, whole, n, f"{file.stem} {post['indexes']}"))
+                    cases.setdefault(key, (how, given, want, whole, n, f"{file.stem} {post['indexes']}", [case(note, some)[1] for some in pieces(note)]))
 
     failed = []
 
@@ -335,16 +354,26 @@ def main():
             return long
 
         long = ask(ask(chosen, 150, a.limit), FEW, MORE * a.limit)
+        # Each piece goes alone, since what the pieces need of memory adds up.
+        parts = [(c[0], given, *c[2:6], c) for c in long for given in c[6]]
+        missed = {id(x[6]) for x in ask(parts, 1, MORE * a.limit)} if parts else set()
+        # A case with a wrong piece is wrong, once.
+        found = {id(c[6]): (c[6], line) for c, line in wrong if isinstance(c[6], tuple)}
+        wrong = [x for x in wrong if not isinstance(x[0][6], tuple)] + list(found.values())
+        cut = len({id(c[6]) for c in parts} - missed - found.keys())
+        long = [c for c in long if not c[6] or id(c) in missed - found.keys()]
     proved = len(chosen) - len({id(c) for c, _ in wrong}) - len(long)
     whole = sum(c[3] for c in chosen)
     if other:
         sys.exit("something else went wrong, so nothing is said of the model:\n" + "\n".join(other[:3]))
     print(f"{proved:>9,} proved the same, {len(long):,} too long for AnTT, {len(wrong):,} differ")
+    if cut:
+        print(f"{cut:>9,} of them in pieces")
     print(f"{whole:>9,} of them to the end, {len(chosen) - whole:,} up to where the gas ran out or a newer instruction came")
     if long:
         print("          too long:", ", ".join(f"{x} ({m})" for x, m in collections.Counter(c[5].split(" {")[0] for c in long).most_common(8)))
     if a.keep:
-        a.keep.write_text(json.dumps([[*c, line] for c, line in wrong], indent=1))
+        a.keep.write_text(json.dumps([[*c[:6], line] for c, line in wrong], indent=1))
     for c, line in wrong[:8]:
         print(c[5], c[0], line[:300])
     return bool(wrong)
