@@ -85,16 +85,33 @@ SOLC = "0.8.30"
 
 
 def find_solc():
-    """The compiler in $SOLC, one that svm or Foundry installed, or the one on the path."""
-    names = [os.environ.get("SOLC")]
-    for home in (".svm", ".local/share/svm", "Library/Application Support/svm"):
-        names.append(Path.home() / home / SOLC / f"solc-{SOLC}")
-    for name in (*names, shutil.which("solc")):
-        if name and Path(name).is_file():
-            p = subprocess.run([name, "--version"], capture_output=True, text=True, check=True)
-            if f"Version: {SOLC}+" in p.stdout:
-                return str(name)
+    """The compiler in $SOLC, one that svm or Foundry installed, or the one on the path. If there is none, Foundry gets it."""
+    for fetched in (False, True):
+        if fetched:
+            fetch_solc()
+        names = [os.environ.get("SOLC")]
+        for home in (".svm", ".local/share/svm", "Library/Application Support/svm"):
+            names.append(Path.home() / home / SOLC / f"solc-{SOLC}")
+        for name in (*names, shutil.which("solc")):
+            if name and Path(name).is_file():
+                p = subprocess.run([name, "--version"], capture_output=True, text=True, check=True)
+                if f"Version: {SOLC}+" in p.stdout:
+                    return str(name)
     raise SystemExit(f"solc {SOLC} not found. Install it or name it in SOLC.")
+
+
+def fetch_solc():
+    """Foundry installs a compiler that a project asks for."""
+    if not shutil.which("forge"):
+        return
+    print(f"Foundry gets solc {SOLC}", file=sys.stderr, flush=True)
+    with tempfile.TemporaryDirectory() as folder:
+        (Path(folder) / "src").mkdir()
+        (Path(folder) / "foundry.toml").write_text(f'[profile.default]\nsrc = "src"\nsolc = "{SOLC}"\n')
+        (Path(folder) / "src/Empty.sol").write_text("// SPDX-License-Identifier: Apache-2.0\npragma solidity ^0.8.0;\ncontract Empty {}\n")
+        p = subprocess.run(["forge", "build"], cwd=folder, capture_output=True, text=True)
+        if p.returncode:
+            print((p.stdout + p.stderr)[-1000:], file=sys.stderr)
 
 
 def solc(source):
