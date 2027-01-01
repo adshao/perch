@@ -58,7 +58,7 @@ perch build counter && (cd counter && forge test)
 perch prove counter
 ```
 
-[The guide](https://getperch.org/docs/) goes on from here. macOS on Apple Silicon and Linux on x86-64 are the intended hosts. So far only the first has been tested.
+[The guide](https://getperch.org/docs/) goes on from here. macOS on Apple Silicon and Linux on x86-64 are the intended hosts. The first has been tested. On Linux, so far only the installation and `perch rules` were tried, in a container.
 
 ## What was proved with it
 

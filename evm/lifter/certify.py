@@ -13,7 +13,7 @@ sys.path[:0] = [str(HERE), str(HERE.parent / "prover")]
 sys.set_int_max_str_digits(0)
 
 # Scripts of others take the tools and the limits from here.
-from core import JOBS, ROOT, TOOLS, antt, kernel, strip  # noqa: E402, F401
+from core import JOBS, ROOT, TOOLS, antt, deep, kernel, strip  # noqa: E402, F401
 from lift import Block, instructions, width  # noqa: E402
 
 # So many instructions are checked in one declaration.

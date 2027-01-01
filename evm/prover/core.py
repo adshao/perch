@@ -7,7 +7,9 @@ import os
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
+import threading
 import time
 from contextlib import contextmanager
 from hashlib import sha256
@@ -190,3 +192,24 @@ def finish(out, source, codes, constants, theorems, paths, modules=None):
     (out / "report.json").write_text(json.dumps(report, indent=2) + "\n")
     print(log, end="")
     print("runtimes", ", ".join(f"{k} {len(v)} bytes" for k, v in codes.items()))
+
+
+def deep(main):
+    """Run a script whose terms are deep, and end it. `main` says whether something went wrong.
+
+    Python ends a thread without a word at `sys.exit`, so what that says is passed on."""
+    came = []
+
+    def run():
+        try:
+            came.append(main())
+        except SystemExit as e:
+            came.append(e.code)
+
+    sys.setrecursionlimit(10**6)
+    threading.stack_size(512 << 20)
+    thread = threading.Thread(target=run)
+    thread.start()
+    thread.join()
+    # After an exception, or a `main` that says nothing, it isn't known that all is well.
+    sys.exit(came[0] if came and came[0] is not None else True)
