@@ -15,7 +15,7 @@ Each file in `out` says under `perch` how it was made: the version, the commit o
 
 Each release has a tag, such as `v0.1.0`. To make an old contract again, check out its tag. The tag also has the commit of Rattle's, the changes to it, and the versions of Bazel and Rust for the image.
 
-## 0.1.0, not released yet
+## 0.1.0, 1 January 2027
 
 The first version.
 
