@@ -12,7 +12,6 @@ import argparse
 import collections
 import hashlib
 import json
-import os
 import re
 import subprocess
 import sys
@@ -27,7 +26,7 @@ sys.path[:0] = [str(HERE), str(HERE.parent / "prover")]
 sys.set_int_max_str_digits(0)
 
 import reference  # noqa: E402
-from core import ROOT, TOOLS  # noqa: E402
+from core import JOBS, ROOT, TOOLS  # noqa: E402
 
 # Of memory and of a reply, so many bytes are compared.
 SEEN = 4096
@@ -318,7 +317,7 @@ def main():
     parser.add_argument("--bytes", type=int, default=2_000_000, help="leave out calls with more code, memory and data")
     parser.add_argument("--most", type=int, default=4000, help="of each test, take at most so many calls that differ")
     parser.add_argument("--limit", type=int, default=50_000_000, help="how much AnTT may do for one case")
-    parser.add_argument("--jobs", type=int, default=max(1, (os.cpu_count() or 2) // 2))
+    parser.add_argument("--jobs", type=int, default=JOBS)
     parser.add_argument("--only", default="", help="only files with this in their path")
     parser.add_argument("--keep", type=Path, help="write the cases that differ into this file")
     a = parser.parse_args()

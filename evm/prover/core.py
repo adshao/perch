@@ -1,11 +1,15 @@
 # SPDX-License-Identifier: Apache-2.0
 """Compile the Solidity version and check proofs with AnTT and its two kernels."""
 
+import fcntl
 import json
 import os
 import re
 import shutil
 import subprocess
+import tempfile
+import time
+from contextlib import contextmanager
 from hashlib import sha256
 from pathlib import Path
 
@@ -26,6 +30,55 @@ def find_tools():
 
 
 TOOLS = find_tools()
+CPUS, MEMORY = os.cpu_count() or 2, os.sysconf("SC_PHYS_PAGES") * os.sysconf("SC_PAGE_SIZE") >> 30
+# By itself AnTT uses all processors, and lets what each thread works on take 8 GiB. Large proofs need that, and a computer with
+# 64 GiB then runs out of memory. So all that runs on this computer shares these threads, one for each 16 GiB.
+THREADS = max(1, min(CPUS // 2, round(MEMORY / 16)))
+# How many searches for a proof run at the same time. Each takes one thread and up to about 2 GiB.
+JOBS = max(1, min(CPUS // 2, MEMORY // 4))
+
+
+@contextmanager
+def threads(most=THREADS):
+    """Wait for a thread, and take up to so many. The system frees them when this process ends, however it does."""
+    folder = Path(tempfile.gettempdir()) / f"perch-threads-{os.getuid()}"
+    folder.mkdir(mode=0o700, exist_ok=True)
+    held = []
+    try:
+        while not held:
+            for i in range(THREADS):
+                file = open(folder / str(i), "w")
+                try:
+                    fcntl.flock(file, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    held.append(file)
+                except BlockingIOError:
+                    file.close()
+                if len(held) == most:
+                    break
+            if not held:
+                time.sleep(0.05)
+        yield len(held)
+    finally:
+        for file in held:
+            file.close()
+
+
+def antt(command, *args, most=THREADS, small=False, check=False, **how):
+    """Run a command of AnTT that checks whole modules, with the threads that are free. One that is likely small needn't wait for
+    them: it may take 1 GiB for each of two threads, and only if that is too little it runs again like the others."""
+
+    def run(threads, *limit):
+        return subprocess.run([TOOLS / "antt", command, "-j", str(threads), *limit, *args], capture_output=True, text=True, **how)
+
+    p = run(2, "--memory-limit", "1GiB") if small else None
+    if p is None or p.returncode and "ResourceLimit" in p.stdout + p.stderr:
+        with threads(most) as n:
+            p = run(n)
+    if check:
+        p.check_returncode()
+    return p
+
+
 SOLC = "0.8.30"
 
 
@@ -93,19 +146,11 @@ def export(out, source, modules=None):
     for name, text in (modules or {}).items():
         (out / f"src/{name}.antt").write_text(text)
     (out / "src/Lib.antt").write_text(source)
-    log = subprocess.run(
-        [TOOLS / "antt", "check", "--no-cache", "src"], cwd=out, capture_output=True, text=True
-    )
+    log = antt("check", "--no-cache", "src", cwd=out)
     (out / "check.log").write_text(log.stdout + log.stderr)
     if log.returncode:
         raise ValueError(log.stdout + log.stderr)
-    core = subprocess.run(
-        [TOOLS / "antt", "print", "--standalone", "--no-cache", "src/Lib.antt"],
-        cwd=out,
-        capture_output=True,
-        text=True,
-        check=True,
-    ).stdout
+    core = antt("print", "--standalone", "--no-cache", "src/Lib.antt", cwd=out, check=True).stdout
     (out / "vault.core.antt").write_text(strip(core))
 
 

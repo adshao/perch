@@ -4,14 +4,13 @@
 `explore` in `src/Walk.antt` computes the tree, which `src/Follow.antt` proves right. This file only prints it.
 """
 
-import os
 import re
 import subprocess
 import sys
 import threading
 from concurrent.futures import ThreadPoolExecutor
 
-from core import TOOLS
+from core import JOBS, TOOLS
 from lift import NAMES
 
 SOURCE = """from contract use table
@@ -271,5 +270,5 @@ def explain(certificate, functions, fuel=200):
         body = ["  NOT KNOWN: there are too many ways to go"] if tree is None else lines(tree, 1, functions)
         return "\n".join([f"{name}:", *body]) + "\n"
 
-    with ThreadPoolExecutor(max(1, (os.cpu_count() or 2) // 2)) as pool:
+    with ThreadPoolExecutor(JOBS) as pool:
         return "\n".join(pool.map(one, enumerate(cases)))

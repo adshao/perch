@@ -2,13 +2,12 @@
 """Change one instruction or record byte at a time. Both kernels must refuse."""
 
 import json
-import os
 import re
 import sys
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-from core import kernel
+from core import JOBS, kernel
 from symbolic import le
 
 out = Path(sys.argv[1]).resolve()
@@ -93,7 +92,7 @@ for name in [t[:-4] for t in report["theorems"] if t.endswith("Wire")]:
     for at in range(0, len(data), 13):
         cases.append((name + "Record", name + "Wire", data, at, data[at] ^ 1))
 PARTS = {t: upto(t) for t in dict.fromkeys(c[1] for c in cases)}
-with ThreadPoolExecutor(min(8, max(1, (os.cpu_count() or 2) * 3 // 4))) as pool:
+with ThreadPoolExecutor(JOBS) as pool:
     if not all(pool.map(stands, PARTS)):
         sys.exit("the unchanged proof is not accepted")
     results = list(pool.map(refused, cases))

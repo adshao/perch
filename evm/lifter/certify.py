@@ -4,7 +4,6 @@
 import json
 import re
 import shutil
-import subprocess
 import sys
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -13,7 +12,8 @@ HERE = Path(__file__).resolve().parent
 sys.path[:0] = [str(HERE), str(HERE.parent / "prover")]
 sys.set_int_max_str_digits(0)
 
-from core import ROOT, TOOLS, kernel, strip  # noqa: E402
+# Scripts of others take the tools and the limits from here.
+from core import JOBS, ROOT, TOOLS, antt, kernel, strip  # noqa: E402, F401
 from lift import Block, instructions, width  # noqa: E402
 
 # So many instructions are checked in one declaration.
@@ -189,9 +189,14 @@ def project(folder, name, **mounts):
 STEPS = 400_000_000
 
 
+def small(folder):
+    """Whether a project has only one module. Proofs that `perch rules` writes do, and take little memory."""
+    return len(list((folder / "src").glob("*.antt"))) == 1
+
+
 def elaborate(folder):
     """Check all modules of a project."""
-    log = subprocess.run([TOOLS / "antt", "check", "--no-cache", "--step-limit", str(STEPS), "src"], cwd=folder, capture_output=True, text=True)
+    log = antt("check", "--no-cache", "--step-limit", str(STEPS), "src", small=small(folder), cwd=folder)
     if log.returncode:
         said = [x for x in (log.stdout + log.stderr).splitlines() if not x.startswith("antt: cache:")]
         refused = [x[:300] for x in said if re.match(r"\S+\.antt:\d+:\d+: (?!note|warning)", x)]
@@ -200,8 +205,8 @@ def elaborate(folder):
 
 def judge(folder, module, core):
     """Check the core terms of a module, and of all that it rests on, with both kernels."""
-    command = [TOOLS / "antt", "print", "--standalone", "--no-cache", "--step-limit", str(STEPS), f"src/{module}.antt"]
-    core.write_text(strip(subprocess.run(command, cwd=folder, capture_output=True, text=True, check=True).stdout))
+    said = antt("print", "--standalone", "--no-cache", "--step-limit", str(STEPS), f"src/{module}.antt", most=2, small=small(folder), cwd=folder, check=True)
+    core.write_text(strip(said.stdout))
     p = kernel("both", core, STEPS)
     if p.returncode or not {"kernel: new", "kernel: proved", "passed"} <= set((p.stdout + p.stderr).splitlines()):
         raise ValueError((p.stdout + p.stderr)[-2000:])

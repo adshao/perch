@@ -46,7 +46,7 @@ Read the report like this:
 - A line that is missing says nothing. The tool found no such books, and doesn't claim that there are none.
 - It asks only these questions. It knows nothing of prices, debts or what the contract is for. Never report "safe" because the report is clean.
 
-It takes seconds for a small contract and up to half an hour for one like Uniswap's. It leaves processors free by itself; `--jobs` sets how many it uses.
+It takes seconds for a small contract and up to half an hour for one like Uniswap's. It leaves processors and memory free by itself: all commands that run at the same time share one limit on large proofs, one for each 16 GiB. `--jobs` sets how many searches run at once.
 
 ## Write a contract
 

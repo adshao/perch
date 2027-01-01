@@ -13,7 +13,6 @@ by seconds, so the same bytecode gives the same score on any computer.
 import argparse
 import collections
 import json
-import os
 import sys
 import tempfile
 from concurrent.futures import ThreadPoolExecutor
@@ -23,6 +22,7 @@ HERE = Path(__file__).resolve().parent
 sys.path[:0] = [str(HERE), *(str(HERE.parent / d) for d in ("compiler", "prover", "tool"))]
 
 import certify  # noqa: E402
+import core  # noqa: E402
 import explain  # noqa: E402
 import legs  # noqa: E402
 from emit import CODES  # noqa: E402
@@ -112,7 +112,7 @@ def main():
     a.add_argument("--only", help="only functions whose signature has this in it")
     a.add_argument("--out", type=Path, help="keep the legs and `score.json` in this new folder")
     a.add_argument("--steps", type=int, default=40_000_000, help="AnTT's steps for one leg")
-    a.add_argument("--jobs", type=int, default=max(1, (os.cpu_count() or 2) // 2))
+    a.add_argument("--jobs", type=int, default=core.JOBS)
     a = a.parse_args()
     # Only a guard against a computer that is too busy.
     explain.STEPS, explain.SECONDS = a.steps, 600

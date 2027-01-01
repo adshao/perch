@@ -8,7 +8,6 @@ import json
 import random
 import re
 import shutil
-import subprocess
 import sys
 import tempfile
 from concurrent.futures import ThreadPoolExecutor
@@ -17,7 +16,7 @@ from pathlib import Path
 sys.path.append(str(Path(__file__).resolve().parent.parent / "prover"))
 sys.set_int_max_str_digits(0)
 
-from core import TOOLS  # noqa: E402
+from core import antt  # noqa: E402
 
 
 def refused(certificate, change):
@@ -27,7 +26,7 @@ def refused(certificate, change):
         (work / "src").mkdir()
         shutil.copy(certificate / "antt-project.json", work)
         (work / "src/Lib.antt").write_text(change((certificate / "src/Lib.antt").read_text()))
-        p = subprocess.run([TOOLS / "antt", "check", "--no-cache", "src"], cwd=work, capture_output=True, text=True)
+        p = antt("check", "--no-cache", "src", small=True, cwd=work)
         return p.returncode == 1 and "in `placed" in p.stdout + p.stderr
 
 

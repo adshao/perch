@@ -18,7 +18,6 @@ about the caller. A function that is said to have a power may be harmless: the t
 import argparse
 import collections
 import json
-import os
 import shutil
 import sys
 import tempfile
@@ -29,6 +28,7 @@ HERE = Path(__file__).resolve().parent
 sys.path[:0] = [str(HERE), *(str(HERE.parent / d) for d in ("compiler", "prover", "tool"))]
 
 import certify  # noqa: E402
+import core  # noqa: E402
 import explain  # noqa: E402
 import legs  # noqa: E402
 from keccak import keccak  # noqa: E402
@@ -512,7 +512,7 @@ def options(parser):
     parser.add_argument("artifact", type=Path)
     parser.add_argument("--word", type=int, action="append", default=[], help="also say who can change this word of storage")
     parser.add_argument("--out", type=Path, help="keep the certificate and the proofs in this new folder")
-    parser.add_argument("--jobs", type=int, default=max(1, (os.cpu_count() or 2) // 2))
+    parser.add_argument("--jobs", type=int, default=core.JOBS)
 
 
 def rules(a):

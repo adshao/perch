@@ -38,7 +38,7 @@ We built Perch because formal verification is key to correct and safe code when 
 
 ## Start
 
-You need [rustup](https://rustup.rs), Python 3.11 or later and [Foundry](https://getfoundry.sh).
+You need [rustup](https://rustup.rs), Python 3.11 or later, [Foundry](https://getfoundry.sh) and 16 GB of memory.
 
 ```sh
 git clone https://github.com/adshao/perch

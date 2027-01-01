@@ -16,7 +16,7 @@ HERE = Path(__file__).resolve().parent
 sys.path[:0] = [str(HERE), str(HERE.parent / "prover"), str(HERE.parent / "compiler")]
 sys.set_int_max_str_digits(0)
 
-from core import ROOT, TOOLS  # noqa: E402
+from core import ROOT, antt  # noqa: E402
 from emit import CODES, push  # noqa: E402
 from lift import VALUED  # noqa: E402
 
@@ -324,7 +324,7 @@ def main():
                 )
                 tests.append(f"\ntest{i} : ran {' '.join(map(str, args))} ≡ {want} ∷ []\n{OPEN}test{i} = refl\n")
             (work / "src/Lib.antt").write_text(head + "".join(tests))
-            p = subprocess.run([TOOLS / "antt", "check", "--no-cache", "src"], cwd=work, capture_output=True, text=True)
+            p = antt("check", "--no-cache", "src", small=True, cwd=work)
             said = p.stdout + p.stderr
             failed = [i for i in range(k, count, 6) if f"in `test{i}`" in said]
             return failed, "" if p.returncode == 0 or failed else said[:3000]
